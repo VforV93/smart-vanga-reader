@@ -49,12 +49,27 @@ pip install -e ".[label,eval,dev]"
 svr-download mha --chapter 1 --out data/raw/mha/chapter-1
 
 # Launch LabelMe on downloaded pages
-labelme data/raw/mha/chapter-1 --labels src/svr/labels/classes.txt \
-        --output data/labels/mha/chapter-1 --nodata
+labelme data/raw/mha/chapter-1 \
+        --labels src/svr/labels/classes.txt \
+        --flags src/svr/labels/page-flags.txt \
+        --labelflags "$(cat src/svr/labels/labelflags.json)" \
+        --output data/labels/mha/chapter-1 \
+        --nodata --autosave
 
 # Evaluate predictions against ground truth
 svr-eval --gt data/labels/mha/chapter-1 --pred data/predictions/<run>
 ```
+
+### Labeling conventions
+
+- **Classes (draw a box)**: `panel`, `speech_balloon`, `thought_balloon`,
+  `narration_box`, `sfx`, `character`.
+- **Per-box flag `bleed`**: tick when the element crosses a panel border or
+  extends off the page.
+- **Page-level flags**: `splash` (one panel dominates the page),
+  `double_spread` (page is half of a two-page spread).
+- **Not annotated**: panel borders (== the panel box outline), gutters
+  (derivable from panel complement).
 
 ## Data & copyright
 

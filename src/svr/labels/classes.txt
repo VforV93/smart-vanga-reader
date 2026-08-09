@@ -4,3 +4,4 @@ speech_balloon
 thought_balloon
 narration_box
 sfx
+character
