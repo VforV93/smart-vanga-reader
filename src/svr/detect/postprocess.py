@@ -141,7 +141,7 @@ def classify_balloon_shape(
     mask: np.ndarray,
     *,
     rectangularity_threshold: float = 0.92,
-    convexity_threshold: float = 0.85,
+    convexity_threshold: float = 0.75,
 ) -> str:
     """Map a binary balloon-interior mask to a text-container class.
 
