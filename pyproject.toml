@@ -1,0 +1,49 @@
+[project]
+name = "smart-vanga-reader"
+version = "0.0.1"
+description = "Smart online manga reader: parse pages into panels + text regions, render intelligently."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = [
+  "requests>=2.31",
+  "beautifulsoup4>=4.12",
+  "pillow>=10.0",
+  "numpy>=1.26",
+  "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+label = [
+  # LabelMe-style annotation tool. Produces per-image JSON with polygons.
+  "labelme>=5.4",
+]
+eval = [
+  "opencv-python>=4.9",
+  "matplotlib>=3.8",
+]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.6",
+]
+
+[project.scripts]
+svr-download = "svr.download.cli:main"
+svr-eval = "svr.eval.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/svr"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
