@@ -44,6 +44,7 @@ dev = [
 svr-download = "svr.download.cli:main"
 svr-detect = "svr.detect.cli:main"
 svr-eval = "svr.eval.cli:main"
+svr-viz = "svr.eval.viz:main"
 
 [build-system]
 requires = ["hatchling"]
