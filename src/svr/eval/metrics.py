@@ -53,14 +53,17 @@ class EvalReport:
     per_class: dict[str, ClassMetrics]
     map: float  # mean AP over classes that had any GT
 
-    def format(self) -> str:
+    def format(self, only: Iterable[str] | None = None) -> str:
+        classes = tuple(only) if only is not None else CLASSES
         lines = [
             f"{'class':<16} {'gt':>5} {'pred':>5} {'tp':>5} {'fp':>5} "
             f"{'P':>6} {'R':>6} {'AP':>6}",
             "-" * 60,
         ]
-        for cls in CLASSES:
-            m = self.per_class[cls]
+        for cls in classes:
+            m = self.per_class.get(cls)
+            if m is None:
+                continue
             lines.append(
                 f"{cls:<16} {m.n_gt:>5} {m.n_pred:>5} {m.tp:>5} {m.fp:>5} "
                 f"{m.precision:>6.3f} {m.recall:>6.3f} {m.ap:>6.3f}"

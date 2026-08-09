@@ -40,6 +40,17 @@ CLASSES: tuple[str, ...] = (
 
 CLASS_SET = frozenset(CLASSES)
 
+# All classes that carry text — used by the text-agnostic eval mode.
+TEXT_CLASSES: frozenset[str] = frozenset(
+    {"speech_balloon", "thought_balloon", "narration_box", "sfx"}
+)
+
+# Eval-only pseudo-classes. Boxes with these names are never produced by
+# labelers or detectors directly — they only appear after evaluator-side
+# transforms (e.g. --text-any collapses all text classes into "text").
+_EVAL_PSEUDO_CLASSES: frozenset[str] = frozenset({"text"})
+_VALID_BOX_CLASSES: frozenset[str] = CLASS_SET | _EVAL_PSEUDO_CLASSES
+
 # Page-level flags are the only thing labelers tick manually. Loaders
 # silently drop unknown flag names so mistyped checkboxes don't become
 # "features".
@@ -53,7 +64,7 @@ class Box:
     score: float = 1.0
 
     def __post_init__(self) -> None:
-        if self.cls not in CLASS_SET:
+        if self.cls not in _VALID_BOX_CLASSES:
             raise ValueError(f"unknown class {self.cls!r}; expected one of {CLASSES}")
         x1, y1, x2, y2 = self.xyxy
         if not (x2 > x1 and y2 > y1):

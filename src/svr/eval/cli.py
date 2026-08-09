@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from dataclasses import replace
+
 from svr.eval.metrics import evaluate
-from svr.labels.schema import load_dir
+from svr.labels.schema import TEXT_CLASSES, Annotation, Box, load_dir
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,6 +27,15 @@ def main(argv: list[str] | None = None) -> int:
         default=[0.5, 0.75],
         help="IoU threshold(s) to report (default: 0.5 0.75)",
     )
+    parser.add_argument(
+        "--text-any",
+        action="store_true",
+        help=(
+            "Merge text sub-classes (speech_balloon/thought_balloon/narration_box/sfx) "
+            "into a single 'text' super-class before matching. Isolates raw text-region "
+            "detection quality from the balloon-type classification problem."
+        ),
+    )
     args = parser.parse_args(argv)
 
     gt = load_dir(args.gt, kind="labelme")
@@ -36,11 +47,30 @@ def main(argv: list[str] | None = None) -> int:
     # (chapter 1 has 59 pages, we labeled 10) would otherwise inflate FPs.
     pred = {k: v for k, v in pred.items() if k in gt}
 
+    if args.text_any:
+        gt = {k: _collapse_text(v) for k, v in gt.items()}
+        pred = {k: _collapse_text(v) for k, v in pred.items()}
+        classes = ("panel", "text", "character")
+    else:
+        classes = None
+
     for iou in args.iou:
-        report = evaluate(gt, pred, iou_threshold=iou)
-        print(f"\n=== IoU >= {iou} ===")
-        print(report.format())
+        kwargs = {"iou_threshold": iou}
+        if classes is not None:
+            kwargs["classes"] = classes
+        report = evaluate(gt, pred, **kwargs)
+        header = f"IoU >= {iou}" + ("  (text-any)" if args.text_any else "")
+        print(f"\n=== {header} ===")
+        print(report.format(only=classes))
     return 0
+
+
+def _collapse_text(ann: Annotation) -> Annotation:
+    """Rewrite every text-class Box to a single ``text`` super-class."""
+    new_boxes = [
+        replace(b, cls="text") if b.cls in TEXT_CLASSES else b for b in ann.boxes
+    ]
+    return replace(ann, boxes=new_boxes)
 
 
 if __name__ == "__main__":
