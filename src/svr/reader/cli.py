@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import http.server
+import shutil
+import socketserver
+import webbrowser
 from pathlib import Path
 
 from svr.reader.manifest import build_manifest, write_manifest
+
+_WEB_DIR = Path(__file__).resolve().parent.parent.parent.parent / "web"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,6 +29,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_build.add_argument("--chapter", default=None, help="Chapter label")
 
+    p_serve = sub.add_parser(
+        "serve",
+        help="Serve the web reader (static files + manifest + pages) over HTTP.",
+    )
+    p_serve.add_argument(
+        "--manifest", type=Path, required=True, help="Manifest JSON file"
+    )
+    p_serve.add_argument(
+        "--pages", type=Path, required=True, help="Page images directory"
+    )
+    p_serve.add_argument("--port", type=int, default=8000)
+    p_serve.add_argument(
+        "--no-open", action="store_true", help="Don't auto-open a browser tab."
+    )
+
     args = parser.parse_args(argv)
 
     if args.command == "build":
@@ -35,8 +56,50 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote manifest -> {path} ({pages_ct} pages, {panels_ct} panels)")
         return 0
 
+    if args.command == "serve":
+        return _serve(args.manifest, args.pages, args.port, open_browser=not args.no_open)
+
     parser.error(f"unknown command {args.command!r}")
     return 2
+
+
+def _serve(manifest_path: Path, pages_dir: Path, port: int, *, open_browser: bool) -> int:
+    """Stage web/ + manifest + pages into a temp dir under the same origin and serve it."""
+    import tempfile
+
+    if not manifest_path.exists():
+        raise SystemExit(f"manifest not found: {manifest_path}")
+    if not pages_dir.exists():
+        raise SystemExit(f"pages dir not found: {pages_dir}")
+    if not _WEB_DIR.exists():
+        raise SystemExit(f"web/ not found at {_WEB_DIR}")
+
+    root = Path(tempfile.mkdtemp(prefix="svr-reader-"))
+    for f in _WEB_DIR.iterdir():
+        if f.is_file():
+            shutil.copy2(f, root / f.name)
+    shutil.copy2(manifest_path, root / "manifest.json")
+    # Symlink pages dir so we don't copy 10 MB of images.
+    (root / "pages").symlink_to(pages_dir.resolve())
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=str(root), **k)
+
+        def log_message(self, format, *args):  # keep the terminal quiet
+            pass
+
+    url = f"http://localhost:{port}/reader.html"
+    with socketserver.TCPServer(("", port), Handler) as httpd:
+        print(f"serving {root} at {url}")
+        print("press Ctrl+C to stop")
+        if open_browser:
+            webbrowser.open(url)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\nstopped")
+    return 0
 
 
 if __name__ == "__main__":

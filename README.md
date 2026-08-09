@@ -42,22 +42,56 @@ source .venv/bin/activate
 pip install -e ".[label,eval,dev]"
 ```
 
-## Commands
+## End-to-end pipeline
 
 ```bash
-# Download a chapter (see src/svr/download for available sources)
+# 1. Download a chapter
 svr-download mha --chapter 1 --out data/raw/mha/chapter-1
 
-# Launch LabelMe on downloaded pages
+# 2. Label a handful of pages (LabelMe)
 labelme data/raw/mha/chapter-1 \
         --labels src/svr/labels/classes.txt \
         --flags src/svr/labels/page-flags.txt \
         --output data/labels/mha/chapter-1 \
         --nodata --autosave
 
-# Evaluate predictions against ground truth
-svr-eval --gt data/labels/mha/chapter-1 --pred data/predictions/<run>
+# 3. Run a detector (Magi v2, with the full postprocess stack)
+svr-detect magi_v2 \
+        --pages data/raw/mha/chapter-1 \
+        --out data/predictions/magi_v2_pp/chapter-1 \
+        --character-nms-iou 0.4 --text-nms-iou 0.4 --reclassify-balloons
+
+# 4. Evaluate against ground truth
+svr-eval --gt data/labels/mha/chapter-1 --pred data/predictions/magi_v2_pp/chapter-1
+svr-eval --gt data/labels/mha/chapter-1 --pred data/predictions/magi_v2_pp/chapter-1 --text-any
+
+# 5. Render GT vs prediction overlays for eyeballing
+svr-viz --pages data/raw/mha/chapter-1 \
+        --gt data/labels/mha/chapter-1 \
+        --pred data/predictions/magi_v2_pp/chapter-1 \
+        --out data/overlays/magi_v2_pp/chapter-1
+
+# 6. Build a reader manifest and open the guided reader
+svr-reader build \
+        --pred data/predictions/magi_v2_pp/chapter-1 \
+        --pages data/raw/mha/chapter-1 \
+        --out data/reader/mha-chapter-1/manifest.json \
+        --chapter "MHA chapter 1"
+
+svr-reader serve \
+        --manifest data/reader/mha-chapter-1/manifest.json \
+        --pages data/raw/mha/chapter-1
+# opens http://localhost:8000/reader.html
 ```
+
+### Reader keybindings
+
+| key | action |
+|---|---|
+| `→` / `Space` / `↓` / click | next bubble (or next panel, or next page) |
+| `←` / `↑` | previous |
+| `F` | toggle full-page view |
+| `R` | restart current panel |
 
 ### Labeling conventions
 

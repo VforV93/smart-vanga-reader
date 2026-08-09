@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart Vanga Reader</title>
+  <link rel="stylesheet" href="reader.css">
+</head>
+<body>
+  <div id="viewport">
+    <div id="page-canvas">
+      <img id="page-image" alt="">
+      <!-- .bubble overlays inserted dynamically -->
+    </div>
+  </div>
+  <div id="hud">
+    <span id="progress">loading…</span>
+    <span id="hint">→ / Space: next · ← : back · F: full page · R: restart panel</span>
+  </div>
+  <div id="error" hidden></div>
+  <script src="reader.js" type="module"></script>
+</body>
+</html>

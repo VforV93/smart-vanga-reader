@@ -1,0 +1,79 @@
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #0e0e10;
+  color: #e5e5e7;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+#viewport {
+  position: absolute;
+  inset: 0 0 44px 0;
+  overflow: hidden;
+}
+
+#page-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  transition: transform 380ms cubic-bezier(.4, 0, .2, 1);
+  will-change: transform;
+}
+
+#page-image {
+  display: block;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* Each bubble is an opaque overlay sitting on top of the page image, in
+   image-coordinate space. It fades out when we advance to reveal that
+   particular balloon. */
+.bubble {
+  position: absolute;
+  background: #f5f5f0;
+  border: 2px dashed rgba(0, 0, 0, .35);
+  border-radius: 6px;
+  transition: opacity 280ms ease;
+  opacity: .93;
+  pointer-events: none;
+}
+
+.bubble.narration_box { background: #f0efe8; }
+.bubble.thought_balloon { background: #f5f5f0; border-style: dotted; }
+.bubble.sfx { background: rgba(255, 210, 130, .85); }
+
+.bubble.revealed { opacity: 0; }
+
+#hud {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  background: #050506;
+  border-top: 1px solid #1a1a1c;
+  font-size: 13px;
+  color: #9a9aa2;
+}
+
+#progress { font-variant-numeric: tabular-nums; }
+#hint { opacity: .6; }
+
+#error {
+  position: absolute;
+  inset: 20px;
+  background: #4b1f1f;
+  color: #ffdada;
+  padding: 20px;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+}
