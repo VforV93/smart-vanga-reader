@@ -84,6 +84,18 @@ function updateTransform() {
   const dx = (els.viewport.clientWidth - boxW * scale) / 2 - vx1 * scale;
   const dy = (els.viewport.clientHeight - boxH * scale) / 2 - vy1 * scale;
   els.canvas.style.transform = `translate(${dx}px, ${dy}px) scale(${scale})`;
+  // Clip the canvas to the current panel so adjacent panels don't bleed
+  // into the letterbox space around it. inset() values are in the
+  // canvas's local (image-pixel) coordinate space.
+  if (state.fullPage) {
+    els.canvas.style.clipPath = "none";
+  } else {
+    const t = vy1;
+    const r = page.width - vx2;
+    const b = page.height - vy2;
+    const l = vx1;
+    els.canvas.style.clipPath = `inset(${t}px ${r}px ${b}px ${l}px)`;
+  }
 }
 
 function updateHUD() {

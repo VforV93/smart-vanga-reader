@@ -58,10 +58,37 @@ def test_assign_texts_uses_containment():
     assert total_assigned == 3
 
 
-def test_within_panel_text_order_is_top_to_bottom():
+def test_within_panel_disjoint_rows_read_top_to_bottom():
     p = _panel(0, 0, 200, 300)
     top = _text(10, 10, 50, 40)
     middle = _text(120, 100, 180, 130)
     bottom = _text(10, 200, 60, 240)
     buckets = assign_texts_to_panels([p], [middle, bottom, top])
     assert [t.xyxy for t in buckets[0]] == [top.xyxy, middle.xyxy, bottom.xyxy]
+
+
+def test_within_panel_same_row_reads_right_to_left():
+    # Four narration boxes strung across the top of a wide panel, at
+    # slightly different y1s (as real balloons usually are).
+    p = _panel(0, 0, 800, 400)
+    a = _text(20, 10, 120, 200)    # far left
+    b = _text(200, 15, 300, 200)   # left-center
+    c = _text(400, 5, 500, 200)    # right-center
+    d = _text(600, 20, 700, 200)   # far right
+    buckets = assign_texts_to_panels([p], [a, c, b, d])
+    # All in the same visual row -> right-to-left.
+    assert [t.xyxy for t in buckets[0]] == [d.xyxy, c.xyxy, b.xyxy, a.xyxy]
+
+
+def test_within_panel_two_rows_top_row_first_each_r_to_l():
+    p = _panel(0, 0, 800, 800)
+    top_right = _text(600, 20, 700, 100)
+    top_left = _text(50, 30, 150, 100)
+    bottom_right = _text(600, 500, 700, 600)
+    bottom_left = _text(50, 510, 150, 600)
+    buckets = assign_texts_to_panels(
+        [p], [bottom_left, top_left, bottom_right, top_right]
+    )
+    assert [t.xyxy for t in buckets[0]] == [
+        top_right.xyxy, top_left.xyxy, bottom_right.xyxy, bottom_left.xyxy,
+    ]

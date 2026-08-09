@@ -91,6 +91,10 @@ def assign_texts_to_panels(
     text box, it's dropped (i.e. it lives in the gutter / bleed / outside
     any panel and would be shown separately by the reader — not our
     problem here).
+
+    Within-panel order follows manga convention: bubbles are grouped into
+    rows by vertical overlap, then within each row read right-to-left,
+    with the top row first. Same logic as panel ordering.
     """
     buckets: list[list[Box]] = [[] for _ in panels]
     for t in texts:
@@ -106,7 +110,12 @@ def assign_texts_to_panels(
                 best_i = i
         if best_i >= 0 and best_frac >= containment_threshold:
             buckets[best_i].append(t)
-    # Within-panel order: top-to-bottom, then right-to-left as a tiebreaker.
-    for bucket in buckets:
-        bucket.sort(key=lambda b: (b.xyxy[1], -b.xyxy[2]))
+    for i, bucket in enumerate(buckets):
+        # Text rows are looser than panel rows — balloons rarely align
+        # perfectly at their top edges.
+        ordered: list[Box] = []
+        for row in _row_group(bucket, row_tolerance_frac=0.3):
+            row.sort(key=lambda b: -b.xyxy[2])  # right to left
+            ordered.extend(row)
+        buckets[i] = ordered
     return buckets
