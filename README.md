@@ -52,7 +52,6 @@ svr-download mha --chapter 1 --out data/raw/mha/chapter-1
 labelme data/raw/mha/chapter-1 \
         --labels src/svr/labels/classes.txt \
         --flags src/svr/labels/page-flags.txt \
-        --labelflags "$(cat src/svr/labels/labelflags.json)" \
         --output data/labels/mha/chapter-1 \
         --nodata --autosave
 
@@ -64,12 +63,11 @@ svr-eval --gt data/labels/mha/chapter-1 --pred data/predictions/<run>
 
 - **Classes (draw a box)**: `panel`, `speech_balloon`, `thought_balloon`,
   `narration_box`, `sfx`, `character`.
-- **Per-box flag `bleed`**: tick when the element crosses a panel border or
-  extends off the page.
 - **Page-level flags**: `splash` (one panel dominates the page),
   `double_spread` (page is half of a two-page spread).
 - **Not annotated**: panel borders (== the panel box outline), gutters
-  (derivable from panel complement).
+  (derivable from panel complement), and bleed (derivable from the
+  intersection of element boxes with panel/page geometry).
 
 ## Data & copyright
 

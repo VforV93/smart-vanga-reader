@@ -12,17 +12,14 @@ We keep the internal representation deliberately small:
         cls          one of CLASSES
         xyxy         (x1, y1, x2, y2) in absolute pixels
         score        confidence in [0, 1]  (1.0 for ground truth)
-        flags        frozenset[str]        (per-box flags, e.g. "bleed")
-
-Everything else (polygons, source tool metadata, per-box IDs) is deliberately
-excluded until a concrete use case appears.
 
 Design notes on what is NOT a class:
 
     * panel_border / frame  — the panel box's outline is the border.
     * gutter                — derivable from the complement of panel boxes.
-    * bleed                 — a per-box flag; a bleeding panel/balloon/sfx is
-                              still that class, just crossing a border.
+    * bleed                 — derivable from geometry (an element bleeds iff
+                              its box crosses a panel boundary or the page
+                              edge). Computed post-hoc, never labeled by hand.
     * splash / double_spread — page-level flags, not detectable regions.
 """
 
@@ -43,9 +40,9 @@ CLASSES: tuple[str, ...] = (
 
 CLASS_SET = frozenset(CLASSES)
 
-# Flag vocabularies. Loaders silently drop unknown flag names so mistyped
-# LabelMe checkboxes don't quietly become "features".
-BOX_FLAGS: frozenset[str] = frozenset({"bleed"})
+# Page-level flags are the only thing labelers tick manually. Loaders
+# silently drop unknown flag names so mistyped checkboxes don't become
+# "features".
 PAGE_FLAGS: frozenset[str] = frozenset({"splash", "double_spread"})
 
 
@@ -54,7 +51,6 @@ class Box:
     cls: str
     xyxy: tuple[float, float, float, float]
     score: float = 1.0
-    flags: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.cls not in CLASS_SET:
@@ -64,9 +60,6 @@ class Box:
             raise ValueError(f"invalid box {self.xyxy}: must be x2>x1 and y2>y1")
         if not 0.0 <= self.score <= 1.0:
             raise ValueError(f"score {self.score} out of [0, 1]")
-        bad = self.flags - BOX_FLAGS
-        if bad:
-            raise ValueError(f"unknown box flag(s) {sorted(bad)}; expected {sorted(BOX_FLAGS)}")
 
 
 @dataclass
@@ -78,15 +71,11 @@ class Annotation:
     flags: frozenset[str] = field(default_factory=frozenset)
 
 
-def _true_flags(raw: object, allowed: frozenset[str]) -> frozenset[str]:
-    """Extract flag names set to True from a LabelMe-style flags dict.
-
-    Silently drops entries whose name isn't in ``allowed`` (typos, deprecated
-    flags) so downstream code can trust the vocabulary.
-    """
+def _true_page_flags(raw: object) -> frozenset[str]:
+    """Extract True keys from a LabelMe-style top-level flags dict."""
     if not isinstance(raw, dict):
         return frozenset()
-    return frozenset(name for name, value in raw.items() if value and name in allowed)
+    return frozenset(name for name, value in raw.items() if value and name in PAGE_FLAGS)
 
 
 def load_labelme(path: Path) -> Annotation:
@@ -95,8 +84,7 @@ def load_labelme(path: Path) -> Annotation:
     LabelMe stores shapes with either "rectangle" (2 points) or "polygon"
     (N points). Polygons are collapsed to their axis-aligned bounding box.
     Shapes whose label is not in ``CLASSES`` are silently skipped.
-    Per-shape ``flags`` and top-level ``flags`` are preserved, filtered to
-    the known ``BOX_FLAGS`` / ``PAGE_FLAGS`` vocabularies.
+    Top-level ``flags`` are preserved (filtered to ``PAGE_FLAGS``).
     """
     raw = json.loads(path.read_text())
     boxes: list[Box] = []
@@ -113,19 +101,13 @@ def load_labelme(path: Path) -> Annotation:
         y1, y2 = min(ys), max(ys)
         if x2 <= x1 or y2 <= y1:
             continue
-        boxes.append(
-            Box(
-                cls=label,
-                xyxy=(x1, y1, x2, y2),
-                flags=_true_flags(shape.get("flags"), BOX_FLAGS),
-            )
-        )
+        boxes.append(Box(cls=label, xyxy=(x1, y1, x2, y2)))
     return Annotation(
         image=raw.get("imagePath", path.stem),
         width=int(raw["imageWidth"]),
         height=int(raw["imageHeight"]),
         boxes=boxes,
-        flags=_true_flags(raw.get("flags"), PAGE_FLAGS),
+        flags=_true_page_flags(raw.get("flags")),
     )
 
 
@@ -137,25 +119,20 @@ def load_predictions(path: Path) -> Annotation:
         {"image": "003.jpg", "width": 1200, "height": 1800,
          "flags": ["splash"],       # optional, page-level
          "boxes": [
-           {"cls": "panel", "xyxy": [x1,y1,x2,y2], "score": 0.9,
-            "flags": ["bleed"]},    # optional, per-box
+           {"cls": "panel", "xyxy": [x1,y1,x2,y2], "score": 0.9},
            ...
          ]}
     """
     raw = json.loads(path.read_text())
-    boxes: list[Box] = []
-    for b in raw.get("boxes", []):
-        if b.get("cls") not in CLASS_SET:
-            continue
-        flags = frozenset(f for f in b.get("flags", []) if f in BOX_FLAGS)
-        boxes.append(
-            Box(
-                cls=b["cls"],
-                xyxy=tuple(b["xyxy"]),  # type: ignore[arg-type]
-                score=float(b.get("score", 1.0)),
-                flags=flags,
-            )
+    boxes = [
+        Box(
+            cls=b["cls"],
+            xyxy=tuple(b["xyxy"]),  # type: ignore[arg-type]
+            score=float(b.get("score", 1.0)),
         )
+        for b in raw.get("boxes", [])
+        if b.get("cls") in CLASS_SET
+    ]
     page_flags = frozenset(f for f in raw.get("flags", []) if f in PAGE_FLAGS)
     return Annotation(
         image=raw["image"],
