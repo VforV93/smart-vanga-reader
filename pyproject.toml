@@ -22,6 +22,19 @@ eval = [
   "opencv-python>=4.9",
   "matplotlib>=3.8",
 ]
+detect = [
+  # Magi v2 baseline. Pinned to transformers 4.x because v5 dropped the
+  # slow-tokenizer conversion path that Magi's bundled TrOCR processor
+  # relies on. timm/pulp/sentencepiece are transitive requirements pulled
+  # in by the model's trust_remote_code modules.
+  "torch>=2.2",
+  "torchvision>=0.17",
+  "transformers>=4.40,<5",
+  "timm>=1.0",
+  "pulp>=2.7",
+  "sentencepiece>=0.2",
+  "einops>=0.7",
+]
 dev = [
   "pytest>=8.0",
   "ruff>=0.6",
@@ -29,6 +42,7 @@ dev = [
 
 [project.scripts]
 svr-download = "svr.download.cli:main"
+svr-detect = "svr.detect.cli:main"
 svr-eval = "svr.eval.cli:main"
 
 [build-system]
