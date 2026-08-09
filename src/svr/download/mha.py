@@ -3,6 +3,12 @@
 The chapter reader page renders every page as a plain ``<img src="...">``, so
 scraping is straightforward: fetch the HTML, keep img elements whose src points
 at the CDN, and download each in order.
+
+The CDN (Cloudflare in front of ``cache.imagemanga.online``) rejects plain
+``requests`` calls: it TLS-fingerprints the client and returns 403 to anything
+that doesn't look like a real browser. We use ``curl_cffi`` to impersonate a
+Chrome TLS handshake, and pin ``Referer`` to the exact chapter URL (setting it
+to the series root also 403s).
 """
 
 from __future__ import annotations
@@ -13,19 +19,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-import requests
 from bs4 import BeautifulSoup
+from curl_cffi import requests as cffi_requests
 from tqdm import tqdm
 
 BASE_URL = "https://themyheroacademia.com/manga/my-hero-academia-3"
 CDN_HOST = "cache.imagemanga.online"
-
-# Some sites 403 the default requests UA.
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/126.0 Safari/537.36"
-)
+BROWSER_IMPERSONATE = "chrome"
 
 
 @dataclass(frozen=True)
@@ -38,9 +38,9 @@ def chapter_url(chapter: int) -> str:
     return f"{BASE_URL}/chapter-{chapter}/"
 
 
-def fetch_page_urls(chapter: int, session: requests.Session | None = None) -> list[PageRef]:
+def fetch_page_urls(chapter: int, session: cffi_requests.Session | None = None) -> list[PageRef]:
     """Scrape the chapter reader page and return one PageRef per manga page."""
-    sess = session or _session()
+    sess = session or _session(chapter=chapter)
     resp = sess.get(chapter_url(chapter), timeout=30)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
@@ -71,7 +71,7 @@ def download_chapter(
     Writes a ``manifest.json`` next to the images recording source URLs.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    sess = _session()
+    sess = _session(chapter=chapter)
     refs = fetch_page_urls(chapter, session=sess)
     if not refs:
         raise RuntimeError(f"no page images found for chapter {chapter}")
@@ -85,15 +85,15 @@ def download_chapter(
         "pages": [],
     }
     for ref in tqdm(refs, desc=f"chapter {chapter}", unit="page"):
-        ext = _guess_ext(ref.url)
-        dest = out_dir / f"{ref.index:0{width}d}{ext}"
-        if dest.exists() and not overwrite:
+        stem = f"{ref.index:0{width}d}"
+        existing = next((p for p in out_dir.glob(f"{stem}.*") if p.suffix != ".part"), None)
+        if existing is not None and not overwrite:
             manifest["pages"].append(
-                {"index": ref.index, "file": dest.name, "url": ref.url, "skipped": True}
+                {"index": ref.index, "file": existing.name, "url": ref.url, "skipped": True}
             )
-            saved.append(dest)
+            saved.append(existing)
             continue
-        _download(sess, ref.url, dest)
+        dest = _download(sess, ref.url, out_dir, stem)
         manifest["pages"].append({"index": ref.index, "file": dest.name, "url": ref.url})
         saved.append(dest)
         time.sleep(delay)
@@ -102,26 +102,29 @@ def download_chapter(
     return saved
 
 
-def _session() -> requests.Session:
-    s = requests.Session()
-    s.headers.update({"User-Agent": USER_AGENT, "Referer": BASE_URL + "/"})
+def _session(chapter: int | None = None) -> cffi_requests.Session:
+    referer = chapter_url(chapter) if chapter is not None else BASE_URL + "/"
+    s = cffi_requests.Session(impersonate=BROWSER_IMPERSONATE)
+    s.headers.update({"Referer": referer})
     return s
 
 
-def _guess_ext(url: str) -> str:
-    path = urlparse(url).path.lower()
-    for ext in (".webp", ".jpg", ".jpeg", ".png"):
-        if path.endswith(ext) or ext in path:
-            return ext if ext != ".jpeg" else ".jpg"
-    return ".img"
+_CONTENT_TYPE_EXT = {
+    "image/webp": ".webp",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+}
 
 
-def _download(sess: requests.Session, url: str, dest: Path) -> None:
-    with sess.get(url, timeout=60, stream=True) as r:
-        r.raise_for_status()
-        tmp = dest.with_suffix(dest.suffix + ".part")
-        with tmp.open("wb") as f:
-            for chunk in r.iter_content(chunk_size=1 << 15):
-                if chunk:
-                    f.write(chunk)
-        tmp.rename(dest)
+def _download(sess: cffi_requests.Session, url: str, out_dir: Path, stem: str) -> Path:
+    r = sess.get(url, timeout=60)
+    r.raise_for_status()
+    ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+    ext = _CONTENT_TYPE_EXT.get(ctype, ".img")
+    dest = out_dir / f"{stem}{ext}"
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    tmp.write_bytes(r.content)
+    tmp.rename(dest)
+    return dest
