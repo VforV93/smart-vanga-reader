@@ -23,13 +23,14 @@ Notes:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 from PIL import Image
 
+from svr.detect.postprocess import nms_per_class, refine_text_boxes
 from svr.labels.schema import Annotation, Box, CLASSES  # noqa: F401 (schema contract)
 
 
@@ -99,10 +100,13 @@ def _to_annotation(
 @dataclass
 class MagiV2Predictor:
     device: str = "auto"
-
-    def __post_init__(self) -> None:
-        self._model = None
-        self._device = None
+    # Postprocess knobs. None / False = disabled for a fair "raw Magi" baseline.
+    character_nms_iou: float | None = None
+    text_nms_iou: float | None = None
+    expand_balloons: bool = False
+    reclassify_balloons: bool = False
+    _model: object = field(default=None, init=False, repr=False)
+    _device: str | None = field(default=None, init=False, repr=False)
 
     def _ensure_loaded(self) -> None:
         if self._model is None:
@@ -122,25 +126,47 @@ class MagiV2Predictor:
         if not page_list:
             return []
 
-        images_np: list[np.ndarray] = []
+        images_rgb: list[np.ndarray] = []
+        images_gray: list[np.ndarray] = []
         sizes: list[tuple[int, int]] = []
         for p in page_list:
-            img = Image.open(p).convert("L").convert("RGB")
-            sizes.append(img.size)  # (w, h)
-            images_np.append(np.array(img))
+            pil_gray = Image.open(p).convert("L")
+            pil_rgb = pil_gray.convert("RGB")
+            sizes.append(pil_gray.size)  # (w, h)
+            images_rgb.append(np.array(pil_rgb))
+            images_gray.append(np.array(pil_gray))
 
         with torch.no_grad():
             results = self._model.do_chapter_wide_prediction(
-                images_np,
+                images_rgb,
                 {"images": [], "names": []},
                 use_tqdm=False,
                 do_ocr=False,
             )
 
         anns: list[Annotation] = []
-        for p, size, r in zip(page_list, sizes, results, strict=True):
-            anns.append(_to_annotation(p.name, size, r))
+        for p, size, gray, r in zip(page_list, sizes, images_gray, results, strict=True):
+            ann = _to_annotation(p.name, size, r)
+            ann.boxes = self._postprocess(ann.boxes, gray)
+            anns.append(ann)
         return anns
+
+    def _postprocess(self, boxes: list[Box], gray: np.ndarray) -> list[Box]:
+        if self.expand_balloons:
+            boxes = refine_text_boxes(gray, boxes, classify=self.reclassify_balloons)
+        if self.character_nms_iou is not None:
+            char = nms_per_class(
+                [b for b in boxes if b.cls == "character"], self.character_nms_iou
+            )
+            boxes = [b for b in boxes if b.cls != "character"] + char
+        if self.text_nms_iou is not None:
+            from svr.labels.schema import TEXT_CLASSES
+
+            text = nms_per_class(
+                [b for b in boxes if b.cls in TEXT_CLASSES], self.text_nms_iou
+            )
+            boxes = [b for b in boxes if b.cls not in TEXT_CLASSES] + text
+        return boxes
 
 
 def annotation_to_json(ann: Annotation) -> dict:

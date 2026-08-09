@@ -25,8 +25,29 @@ def main(argv: list[str] | None = None) -> int:
     p_magi.add_argument(
         "--device", default="auto", choices=["auto", "cuda", "mps", "cpu"],
     )
+    p_magi.add_argument(
+        "--character-nms-iou", type=float, default=None,
+        help="If set, apply per-class NMS to character boxes at this IoU (e.g., 0.4).",
+    )
+    p_magi.add_argument(
+        "--text-nms-iou", type=float, default=None,
+        help="If set, apply per-class NMS to text-class boxes at this IoU (e.g., 0.4).",
+    )
+    p_magi.add_argument(
+        "--expand-balloons", action="store_true",
+        help="Expand each essential-text box outward to the enclosing balloon region.",
+    )
+    p_magi.add_argument(
+        "--reclassify-balloons", action="store_true",
+        help=(
+            "After --expand-balloons, reclassify each balloon by shape into "
+            "narration_box / thought_balloon / speech_balloon. Implies --expand-balloons."
+        ),
+    )
 
     args = parser.parse_args(argv)
+    if args.model == "magi_v2" and args.reclassify_balloons:
+        args.expand_balloons = True
 
     pages = _collect_pages(args.pages)
     if not pages:
@@ -36,7 +57,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.model == "magi_v2":
         from svr.detect.magi_v2 import MagiV2Predictor, write_predictions
 
-        predictor = MagiV2Predictor(device=args.device)
+        predictor = MagiV2Predictor(
+            device=args.device,
+            character_nms_iou=args.character_nms_iou,
+            text_nms_iou=args.text_nms_iou,
+            expand_balloons=args.expand_balloons,
+            reclassify_balloons=args.reclassify_balloons,
+        )
         anns = predictor.predict_pages(pages)
         written = write_predictions(anns, args.out)
         total_boxes = sum(len(a.boxes) for a in anns)
