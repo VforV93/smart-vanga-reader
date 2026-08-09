@@ -86,36 +86,74 @@ def assign_texts_to_panels(
 ) -> list[list[Box]]:
     """For each panel (in the given order), return its text boxes in reading order.
 
-    A text box is assigned to the panel that contains the largest fraction
-    of it. If no panel contains at least ``containment_threshold`` of a
-    text box, it's dropped (i.e. it lives in the gutter / bleed / outside
-    any panel and would be shown separately by the reader — not our
-    problem here).
-
-    Within-panel order follows manga convention: bubbles are grouped into
-    rows by vertical overlap, then within each row read right-to-left,
-    with the top row first. Same logic as panel ordering.
+    Thin wrapper around :func:`assign_texts_with_bridges` that drops the
+    bridge metadata — kept for callers that only need panel buckets.
     """
-    buckets: list[list[Box]] = [[] for _ in panels]
+    with_bridges = assign_texts_with_bridges(panels, texts, containment_threshold)
+    return [[box for box, _ in bucket] for bucket in with_bridges]
+
+
+def assign_texts_with_bridges(
+    panels: list[Box],
+    texts: list[Box],
+    containment_threshold: float = 0.5,
+    bridge_threshold: float = 0.2,
+) -> list[list[tuple[Box, int | None]]]:
+    """Like :func:`assign_texts_to_panels`, but each entry is ``(box, bridge_to)``.
+
+    ``bridge_to`` is the index of a second panel that the box also
+    overlaps by at least ``bridge_threshold`` of its own area. It's the
+    non-primary panel with the highest containment (typically the
+    reading-order neighbour). ``None`` for ordinary single-panel bubbles.
+
+    A text box is assigned to its **primary** panel — the one containing
+    the largest fraction of it — as long as that fraction is at least
+    ``containment_threshold``. Bridge annotation is additive: the bubble
+    still appears once, in its primary panel's bucket, with the sibling
+    panel index recorded so the reader can pause on it during the
+    transition.
+    """
+    primary_of: list[int] = []
+    bridge_of: list[int | None] = []
+    valid_texts: list[Box] = []
     for t in texts:
         t_area = _area(t.xyxy)
         if t_area <= 0:
             continue
-        best_i = -1
-        best_frac = 0.0
-        for i, p in enumerate(panels):
-            frac = _intersection_area(t.xyxy, p.xyxy) / t_area
-            if frac > best_frac:
-                best_frac = frac
-                best_i = i
-        if best_i >= 0 and best_frac >= containment_threshold:
-            buckets[best_i].append(t)
-    for i, bucket in enumerate(buckets):
+        fracs = [_intersection_area(t.xyxy, p.xyxy) / t_area for p in panels]
+        if not fracs:
+            continue
+        best_i = max(range(len(fracs)), key=lambda i: fracs[i])
+        if fracs[best_i] < containment_threshold:
+            continue
+        # Bridge = highest-fraction non-primary panel above bridge_threshold.
+        bridge_i: int | None = None
+        bridge_frac = 0.0
+        for i, f in enumerate(fracs):
+            if i == best_i:
+                continue
+            if f >= bridge_threshold and f > bridge_frac:
+                bridge_frac = f
+                bridge_i = i
+        primary_of.append(best_i)
+        bridge_of.append(bridge_i)
+        valid_texts.append(t)
+
+    buckets: list[list[tuple[Box, int | None]]] = [[] for _ in panels]
+    for t, pi, bi in zip(valid_texts, primary_of, bridge_of, strict=True):
+        buckets[pi].append((t, bi))
+
+    ordered_buckets: list[list[tuple[Box, int | None]]] = []
+    for bucket in buckets:
         # Text rows are looser than panel rows — balloons rarely align
-        # perfectly at their top edges.
-        ordered: list[Box] = []
-        for row in _row_group(bucket, row_tolerance_frac=0.3):
+        # perfectly at their top edges. Row-group on boxes only, then
+        # re-attach bridge metadata.
+        boxes = [b for b, _ in bucket]
+        meta = {id(b): bi for b, bi in bucket}
+        ordered: list[tuple[Box, int | None]] = []
+        for row in _row_group(boxes, row_tolerance_frac=0.3):
             row.sort(key=lambda b: -b.xyxy[2])  # right to left
-            ordered.extend(row)
-        buckets[i] = ordered
-    return buckets
+            for b in row:
+                ordered.append((b, meta[id(b)]))
+        ordered_buckets.append(ordered)
+    return ordered_buckets

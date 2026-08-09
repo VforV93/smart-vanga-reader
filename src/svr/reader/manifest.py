@@ -34,7 +34,7 @@ import json
 from pathlib import Path
 
 from svr.labels.schema import Annotation, load_dir
-from svr.reader.order import assign_texts_to_panels, order_panels
+from svr.reader.order import assign_texts_with_bridges, order_panels
 
 
 def build_manifest(
@@ -75,17 +75,20 @@ def _page_entry(image_name: str, ann: Annotation) -> dict:
     texts = [b for b in ann.boxes if b.cls != "panel" and b.cls != "character"]
 
     ordered_panels = order_panels(panels)
-    per_panel_texts = assign_texts_to_panels(ordered_panels, texts)
+    per_panel_texts = assign_texts_with_bridges(ordered_panels, texts)
 
     panels_out: list[dict] = []
     for panel, texts_here in zip(ordered_panels, per_panel_texts, strict=True):
+        text_entries: list[dict] = []
+        for t, bridge_to in texts_here:
+            entry: dict = {"cls": t.cls, "xyxy": [float(v) for v in t.xyxy]}
+            if bridge_to is not None:
+                entry["bridge_to"] = bridge_to
+            text_entries.append(entry)
         panels_out.append(
             {
                 "xyxy": [float(v) for v in panel.xyxy],
-                "texts": [
-                    {"cls": t.cls, "xyxy": [float(v) for v in t.xyxy]}
-                    for t in texts_here
-                ],
+                "texts": text_entries,
             }
         )
     return {

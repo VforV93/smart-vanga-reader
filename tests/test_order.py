@@ -1,5 +1,9 @@
 from svr.labels.schema import Box
-from svr.reader.order import assign_texts_to_panels, order_panels
+from svr.reader.order import (
+    assign_texts_to_panels,
+    assign_texts_with_bridges,
+    order_panels,
+)
 
 
 def _panel(x1, y1, x2, y2):
@@ -78,6 +82,34 @@ def test_within_panel_same_row_reads_right_to_left():
     buckets = assign_texts_to_panels([p], [a, c, b, d])
     # All in the same visual row -> right-to-left.
     assert [t.xyxy for t in buckets[0]] == [d.xyxy, c.xyxy, b.xyxy, a.xyxy]
+
+
+def test_bridge_bubble_straddles_two_panels():
+    # Two side-by-side panels in reading order: right one is index 0, left is 1.
+    right = _panel(120, 0, 220, 100)
+    left = _panel(0, 0, 100, 100)
+    panels = order_panels([left, right])  # [right, left]
+    # A bubble straddling the gutter: 60% in right panel, 40% in left panel.
+    # xyxy=(60, 20, 180, 60): area 120*40 = 4800; right ∩ = 60*40 = 2400 (50%);
+    # left ∩ = 40*40 = 1600 (33%). Both >= 0.2 threshold.
+    bridge = _text(60, 20, 180, 60)
+    buckets = assign_texts_with_bridges(panels, [bridge])
+    # Primary is right (panel 0), bridge sibling is left (panel 1).
+    assert len(buckets[0]) == 1
+    assert buckets[0][0][0].xyxy == bridge.xyxy
+    assert buckets[0][0][1] == 1
+    assert buckets[1] == []
+
+
+def test_bridge_ignored_when_sibling_overlap_below_threshold():
+    right = _panel(120, 0, 220, 100)
+    left = _panel(0, 0, 100, 100)
+    panels = order_panels([left, right])
+    # Bubble squarely in right panel, only nicks the left one:
+    # xyxy=(90, 20, 180, 60): area 90*40=3600; left ∩ = 10*40=400 (11%).
+    almost = _text(90, 20, 180, 60)
+    buckets = assign_texts_with_bridges(panels, [almost])
+    assert buckets[0][0][1] is None
 
 
 def test_within_panel_two_rows_top_row_first_each_r_to_l():
