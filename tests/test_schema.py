@@ -47,6 +47,18 @@ def test_labelme_loader_reads_page_flags(tmp_path):
     assert {b.cls for b in ann.boxes} == {"panel", "character"}
 
 
+def test_labelme_loader_normalizes_image_path_to_basename(tmp_path):
+    doc = {
+        "imagePath": "../../raw/mha/chapter-1/010.webp",
+        "imageWidth": 800,
+        "imageHeight": 1200,
+        "shapes": [{"label": "panel", "points": [[0, 0], [10, 10]]}],
+    }
+    p = tmp_path / "010.json"
+    p.write_text(json.dumps(doc))
+    assert load_labelme(p).image == "010.webp"
+
+
 def test_labelme_loader_collapses_polygon_to_bbox(tmp_path):
     doc = {
         "imagePath": "004.webp",

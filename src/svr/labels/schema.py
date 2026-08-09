@@ -102,8 +102,13 @@ def load_labelme(path: Path) -> Annotation:
         if x2 <= x1 or y2 <= y1:
             continue
         boxes.append(Box(cls=label, xyxy=(x1, y1, x2, y2)))
+    # LabelMe stores imagePath relative to the JSON file's directory, so
+    # when --output points somewhere other than the image dir the value can
+    # look like "../../raw/foo/003.webp". Normalize to basename so eval
+    # matching against predictions (keyed by filename) just works.
+    image_path = raw.get("imagePath", path.stem)
     return Annotation(
-        image=raw.get("imagePath", path.stem),
+        image=Path(image_path).name,
         width=int(raw["imageWidth"]),
         height=int(raw["imageHeight"]),
         boxes=boxes,
