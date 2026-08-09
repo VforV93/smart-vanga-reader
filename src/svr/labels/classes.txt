@@ -1,0 +1,6 @@
+__ignore__
+panel
+speech_balloon
+thought_balloon
+narration_box
+sfx
