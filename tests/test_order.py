@@ -200,7 +200,11 @@ def test_bridge_ignored_when_sibling_overlap_below_threshold():
     assert buckets[0][0][1] is None
 
 
-def test_within_panel_two_rows_top_row_first_each_r_to_l():
+def test_within_panel_two_by_two_grid_reads_column_first():
+    # For a clean 2x2 grid of balloons with equally-clean row and column
+    # cuts, we prefer column-first: right-column top→bottom, then left-
+    # column top→bottom. Matches the primacy of manga's R-to-L direction
+    # for text within a panel.
     p = _panel(0, 0, 800, 800)
     top_right = _text(600, 20, 700, 100)
     top_left = _text(50, 30, 150, 100)
@@ -210,26 +214,43 @@ def test_within_panel_two_rows_top_row_first_each_r_to_l():
         [p], [bottom_left, top_left, bottom_right, top_right]
     )
     assert [t.xyxy for t in buckets[0]] == [
-        top_right.xyxy, top_left.xyxy, bottom_right.xyxy, bottom_left.xyxy,
+        top_right.xyxy, bottom_right.xyxy, top_left.xyxy, bottom_left.xyxy,
+    ]
+
+
+def test_within_panel_row_wins_when_row_gap_is_large():
+    # When the horizontal gap dwarfs the vertical one — e.g. two wide
+    # narration boxes across the top, with a tiny sfx sitting far
+    # below-left of them — the row cut should win and we read the two
+    # top boxes R-to-L before descending.
+    p = _panel(0, 0, 800, 800)
+    top_right = _text(400, 20, 780, 80)
+    top_left = _text(20, 20, 380, 80)
+    lone = _text(50, 700, 90, 730)
+    buckets = assign_texts_to_panels([p], [lone, top_left, top_right])
+    assert [t.xyxy for t in buckets[0]] == [
+        top_right.xyxy, top_left.xyxy, lone.xyxy,
     ]
 
 
 def test_within_panel_tall_left_bubble_reads_column_first():
-    # Regression: BnHA chapter 1 page 17, single-panel page with 4
-    # balloons. The tall left balloon vertically overlaps both right-
-    # column balloons; naive row-grouping merges the three into one row
-    # and reads top-right → top-left → middle-right, breaking the
-    # sentence flow ("THE AIM TO PASS! AMERICAN DREAM PLAN" continues
-    # into "WAS SUPPOSED TO GET YOU TO..."). Column-first cutting
-    # correctly reads down the right column before jumping left.
-    p = _panel(0, 0, 750, 1400)
-    top_right = _text(430, 80, 690, 380)   # "THE AIM TO PASS…"
-    top_left = _text(30, 80, 350, 550)     # "YOU'RE NOT FOLLOWING…" (tall)
-    mid_right = _text(400, 440, 640, 900)  # "WAS SUPPOSED TO GET YOU TO…"
-    small = _text(130, 720, 200, 830)      # small SFX-shape balloon
+    # Regression: BnHA chapter 2 page 17 panel 10 (bottom-left panel of
+    # the page, 4 balloons). Real coords from the manifest. The tall
+    # left balloon "YOU'RE NOT FOLLOWING…" (B2) ends exactly where the
+    # middle-right balloon "WAS SUPPOSED TO GET YOU TO…" (B3) begins,
+    # so a strict horizontal cut succeeds at y=835 and the old row-
+    # first algorithm reads top-right → top-left → middle-right →
+    # bottom-left, breaking the sentence flow. Column-first (via the
+    # center-gap heuristic) reads top-right → middle-right → top-left →
+    # bottom-left, matching what a human would read.
+    p = _panel(0, 634, 298, 1246)
+    top_right = _text(200, 679, 282, 785)   # "THE AIM TO PASS…"
+    top_left = _text(18, 746, 134, 835)     # "YOU'RE NOT FOLLOWING…"
+    mid_right = _text(169, 835, 288, 1019)  # "WAS SUPPOSED TO GET YOU TO…"
+    tiny = _text(57, 991, 77, 1040)         # small SFX
     buckets = assign_texts_to_panels(
-        [p], [top_left, small, top_right, mid_right]
+        [p], [top_left, tiny, top_right, mid_right]
     )
     assert [t.xyxy for t in buckets[0]] == [
-        top_right.xyxy, mid_right.xyxy, top_left.xyxy, small.xyxy,
+        top_right.xyxy, mid_right.xyxy, top_left.xyxy, tiny.xyxy,
     ]

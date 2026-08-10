@@ -11,14 +11,19 @@ Two functions live here:
     assign_texts_to_panels(panels, texts)      -> list[list[Box]] per panel,
                                                   each already in reading order
 
-Both panel ordering and text ordering use the same **recursive X-Y cut**
-(aka recursive projection profile). At each step we look for a
-horizontal gap that cleanly splits the boxes into top vs bottom groups
-(top first), or, failing that, a vertical gap that splits into right vs
-left (right first). We recurse into each side. This naturally handles
-the tall-neighbour case where one box spans multiple rows of the
-opposite column — a naive row-grouping heuristic lumps everything into
-one row and interleaves wrong.
+Both panel ordering and text ordering use **recursive X-Y cut** (aka
+recursive projection profile), but with different priorities:
+
+* Panels prefer horizontal cuts (rows of panels first), falling back
+  to vertical and finally to a soft center-gap cut.
+* Text within a panel prefers whichever cut has the larger normalized
+  gap — manga reads R-to-L, and short-form dialogue balloons often
+  cluster into columns even when they also happen to line up as rows.
+  A 2x2 grid gets read column-first; a widely-spaced row-of-balloons
+  gets read row-first (the horizontal gap wins).
+
+Both fall back to sorting by ``(-x2, y1)`` — right-edge-first, then
+top-edge — when no cut is separable.
 """
 
 from __future__ import annotations
@@ -155,6 +160,38 @@ def order_panels(panels: list[Box]) -> list[Box]:
     return _recursive_cut(list(panels))
 
 
+def _order_texts(boxes: list[Box]) -> list[Box]:
+    """Order text bubbles within a single panel.
+
+    Text-within-panel differs from panel layout: manga reads
+    right-to-left first, so when a column boundary and a row boundary
+    both exist, we prefer the split whose gap is *larger* (normalized
+    by the median box size on that axis). This picks column-first when
+    columns are more clearly separated and row-first when rows are.
+
+    Panel ordering, by contrast, hard-prefers rows because manga pages
+    are laid out as rows of panels. See :func:`_recursive_cut`.
+    """
+    if len(boxes) <= 1:
+        return list(boxes)
+
+    soft = _find_center_gap_cut(boxes)
+    if soft is not None:
+        axis, cut = soft
+        if axis == "horizontal":
+            top = [t for t in boxes if _cy(t) < cut]
+            bot = [t for t in boxes if _cy(t) >= cut]
+            if top and bot:
+                return _order_texts(top) + _order_texts(bot)
+        else:
+            right = [t for t in boxes if _cx(t) >= cut]
+            left = [t for t in boxes if _cx(t) < cut]
+            if right and left:
+                return _order_texts(right) + _order_texts(left)
+
+    return sorted(boxes, key=lambda b: (-b.xyxy[2], b.xyxy[1]))
+
+
 def _center(box: Box) -> tuple[float, float]:
     x1, y1, x2, y2 = box.xyxy
     return ((x1 + x2) / 2, (y1 + y2) / 2)
@@ -259,13 +296,8 @@ def assign_texts_with_bridges(
 
     ordered_buckets: list[list[tuple[Box, int | None]]] = []
     for bucket in buckets:
-        # Reuse the panel ordering algorithm — a tall left balloon can
-        # overlap two right-column balloons vertically, so row grouping
-        # merges the three into one row and interleaves wrong. Column-
-        # first recursive cutting reads down each column before moving
-        # left, which matches manga convention.
         boxes = [b for b, _ in bucket]
         meta = {id(b): bi for b, bi in bucket}
-        ordered = [(b, meta[id(b)]) for b in _recursive_cut(boxes)]
+        ordered = [(b, meta[id(b)]) for b in _order_texts(boxes)]
         ordered_buckets.append(ordered)
     return ordered_buckets
