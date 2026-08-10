@@ -5,6 +5,7 @@ from svr.detect.postprocess import (
     expand_text_to_balloon,
     nms_per_class,
     refine_text_boxes,
+    suppress_contained_boxes,
 )
 from svr.labels.schema import Box
 
@@ -31,6 +32,42 @@ def test_nms_does_not_suppress_across_classes():
     b = Box("character", (5, 5, 95, 95), score=0.8)
     kept = nms_per_class([a, b], iou_threshold=0.5)
     assert set(kept) == {a, b}
+
+
+# --- Containment suppression ---------------------------------------------
+
+
+def test_containment_drops_smaller_when_nested():
+    # Regression: page 19 panel 4 — a thought_balloon detected around a
+    # nested speech_balloon (cross-class). We keep the larger, safer box.
+    outer = Box("thought_balloon", (519.0, 627.0, 800.0, 794.0), score=1.0)
+    inner = Box("speech_balloon", (519.0, 721.0, 608.0, 796.0), score=1.0)
+    kept = suppress_contained_boxes([outer, inner], containment_threshold=0.8)
+    assert kept == [outer]
+
+
+def test_containment_keeps_partial_overlap():
+    a = Box("speech_balloon", (0, 0, 100, 100), score=1.0)
+    b = Box("speech_balloon", (50, 50, 150, 150), score=1.0)  # 25% of a inside b
+    kept = suppress_contained_boxes([a, b], containment_threshold=0.8)
+    assert set(kept) == {a, b}
+
+
+def test_containment_fires_across_text_classes():
+    # A speech_balloon fully inside a thought_balloon should be dropped —
+    # a real Magi failure mode (nested duplicate at two shape classes).
+    inner = Box("speech_balloon", (10, 10, 40, 40), score=1.0)
+    outer = Box("thought_balloon", (0, 0, 100, 100), score=1.0)
+    kept = suppress_contained_boxes([inner, outer], containment_threshold=0.8)
+    assert kept == [outer]
+
+
+def test_containment_collapses_nested_chain_to_largest():
+    a = Box("speech_balloon", (10, 10, 30, 30), score=1.0)  # smallest
+    b = Box("speech_balloon", (5, 5, 50, 50), score=1.0)    # contains a
+    c = Box("speech_balloon", (0, 0, 100, 100), score=1.0)  # contains a and b
+    kept = suppress_contained_boxes([c, b, a], containment_threshold=0.8)
+    assert kept == [c]
 
 
 # --- Balloon expansion ----------------------------------------------------

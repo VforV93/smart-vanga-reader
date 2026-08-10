@@ -48,6 +48,58 @@ def nms_per_class(boxes: list[Box], iou_threshold: float) -> list[Box]:
     return kept
 
 
+def _box_area(xyxy: tuple[float, float, float, float]) -> float:
+    x1, y1, x2, y2 = xyxy
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1)
+
+
+def _box_intersection(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> float:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    iw = max(0.0, min(ax2, bx2) - max(ax1, bx1))
+    ih = max(0.0, min(ay2, by2) - max(ay1, by1))
+    return iw * ih
+
+
+def suppress_contained_boxes(
+    boxes: list[Box], containment_threshold: float = 0.8
+) -> list[Box]:
+    """Nested-duplicate suppression: drop the smaller when it lies mostly
+    inside a larger box.
+
+    Rule: for each pair (S, L) with area(S) <= area(L), if
+    ``intersection(S, L) / area(S) >= containment_threshold`` we drop S.
+
+    Rationale: the larger box may cover additional legitimate content
+    beyond S (e.g., a second bubble that Magi merged into a single
+    detection), so dropping L would create a coverage hole. The smaller
+    nested box is safe to drop because L already covers its region.
+
+    Not class-partitioned — a ``thought_balloon`` swallowing a nested
+    ``speech_balloon`` triggers the rule too. Callers that want per-class
+    behavior should pre-filter.
+    """
+    ordered = sorted(boxes, key=lambda b: _box_area(b.xyxy))
+    dropped: set[int] = set()
+    for i, small in enumerate(ordered):
+        if i in dropped:
+            continue
+        small_area = _box_area(small.xyxy)
+        if small_area <= 0:
+            dropped.add(i)
+            continue
+        for j in range(i + 1, len(ordered)):
+            if j in dropped:
+                continue
+            inter = _box_intersection(small.xyxy, ordered[j].xyxy)
+            if inter / small_area >= containment_threshold:
+                dropped.add(i)
+                break
+    return [b for k, b in enumerate(ordered) if k not in dropped]
+
+
 # --- Balloon expansion ----------------------------------------------------
 
 

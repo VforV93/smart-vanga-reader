@@ -34,6 +34,14 @@ def main(argv: list[str] | None = None) -> int:
         help="If set, apply per-class NMS to text-class boxes at this IoU (e.g., 0.4).",
     )
     p_magi.add_argument(
+        "--text-containment-suppression", type=float, default=None,
+        help=(
+            "If set, drop the larger of two same-class text boxes when the "
+            "smaller is contained in it by at least this fraction of its own "
+            "area (e.g., 0.8). Catches nested duplicate detections."
+        ),
+    )
+    p_magi.add_argument(
         "--expand-balloons", action="store_true",
         help="Expand each essential-text box outward to the enclosing balloon region.",
     )
@@ -42,6 +50,14 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "After --expand-balloons, reclassify each balloon by shape into "
             "narration_box / thought_balloon / speech_balloon. Implies --expand-balloons."
+        ),
+    )
+    p_magi.add_argument(
+        "--upsample", type=float, default=1.0,
+        help=(
+            "Resize pages by this factor before running Magi (e.g., 2.0). "
+            "Boxes are rescaled back to original coordinates. Higher values "
+            "may recover small text but increase inference time."
         ),
     )
 
@@ -61,8 +77,10 @@ def main(argv: list[str] | None = None) -> int:
             device=args.device,
             character_nms_iou=args.character_nms_iou,
             text_nms_iou=args.text_nms_iou,
+            text_containment_suppression=args.text_containment_suppression,
             expand_balloons=args.expand_balloons,
             reclassify_balloons=args.reclassify_balloons,
+            upsample=args.upsample,
         )
         anns = predictor.predict_pages(pages)
         written = write_predictions(anns, args.out)
