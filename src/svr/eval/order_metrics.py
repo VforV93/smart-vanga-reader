@@ -36,7 +36,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from svr.eval.metrics import iou
-from svr.labels.schema import TEXT_CLASSES, Annotation, Box
+from svr.labels.schema import ORDER_TEXT_CLASSES, Annotation, Box
 from svr.reader.order import assign_texts_to_panels, order_panels
 
 
@@ -234,8 +234,9 @@ def _evaluate_page(
     """Score a single page. Returns None if no relevant GT ordering exists."""
     gt_panels = [b for b in gt_ann.boxes if b.cls == "panel"]
     pred_panels = [b for b in pred_ann.boxes if b.cls == "panel"]
-    gt_texts = [b for b in gt_ann.boxes if b.cls in TEXT_CLASSES]
-    pred_texts = [b for b in pred_ann.boxes if b.cls in TEXT_CLASSES]
+    # SFX is intentionally excluded from ordering — see ORDER_TEXT_CLASSES.
+    gt_texts = [b for b in gt_ann.boxes if b.cls in ORDER_TEXT_CLASSES]
+    pred_texts = [b for b in pred_ann.boxes if b.cls in ORDER_TEXT_CLASSES]
 
     has_panel_order = any(p.order is not None for p in gt_panels)
     has_text_order = any(

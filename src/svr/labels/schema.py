@@ -45,6 +45,14 @@ TEXT_CLASSES: frozenset[str] = frozenset(
     {"speech_balloon", "thought_balloon", "narration_box", "sfx"}
 )
 
+# Text classes whose reading order is actually annotated / evaluated.
+# SFX is excluded: it's part of the artwork rather than dialogue, has
+# no meaningful reading position, and isn't labeled with a group_id/
+# order in the LabelMe files. Detection metrics still consider sfx.
+ORDER_TEXT_CLASSES: frozenset[str] = frozenset(
+    {"speech_balloon", "thought_balloon", "narration_box"}
+)
+
 # Eval-only pseudo-classes. Boxes with these names are never produced by
 # labelers or detectors directly — they only appear after evaluator-side
 # transforms (e.g. --text-any collapses all text classes into "text").
