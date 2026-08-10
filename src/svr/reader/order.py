@@ -11,17 +11,19 @@ Two functions live here:
     assign_texts_to_panels(panels, texts)      -> list[list[Box]] per panel,
                                                   each already in reading order
 
-Panel ordering uses a **recursive X-Y cut** (aka recursive projection
-profile). At each step we look for a horizontal gap that cleanly splits
-the panels into top vs bottom groups (top first), or, failing that, a
-vertical gap that splits into right vs left (right first). We recurse
-into each side. This naturally handles the tall-panel case where a
-right-column panel spans multiple rows on the left — a naive row-grouping
-heuristic lumps everything into one row and interleaves wrong.
+Both panel ordering and text ordering use **recursive X-Y cut** (aka
+recursive projection profile), but with different priorities:
 
-Text ordering keeps the simpler row-group approach: dialogue boxes are
-small enough that the pathological tall-neighbour case doesn't arise, and
-the tolerance is looser to accommodate hand-drawn balloons.
+* Panels prefer horizontal cuts (rows of panels first), falling back
+  to vertical and finally to a soft center-gap cut.
+* Text within a panel prefers whichever cut has the larger normalized
+  gap — manga reads R-to-L, and short-form dialogue balloons often
+  cluster into columns even when they also happen to line up as rows.
+  A 2x2 grid gets read column-first; a widely-spaced row-of-balloons
+  gets read row-first (the horizontal gap wins).
+
+Both fall back to sorting by ``(-x2, y1)`` — right-edge-first, then
+top-edge — when no cut is separable.
 """
 
 from __future__ import annotations
@@ -34,35 +36,6 @@ from svr.labels.schema import Box
 # relative to typical panels (>100 px) but wide enough to survive the
 # noise we see in Magi outputs.
 _CUT_TOLERANCE = 15.0
-
-
-def _row_group(panels: list[Box], row_tolerance_frac: float = 0.5) -> list[list[Box]]:
-    """Bucket boxes into rows by vertical overlap.
-
-    Two boxes belong to the same row if the vertical overlap between them
-    exceeds ``row_tolerance_frac`` of the shorter box's height.
-    """
-    remaining = sorted(panels, key=lambda b: b.xyxy[1])
-    rows: list[list[Box]] = []
-    for p in remaining:
-        py1, py2 = p.xyxy[1], p.xyxy[3]
-        ph = py2 - py1
-        placed = False
-        for row in rows:
-            for q in row:
-                qy1, qy2 = q.xyxy[1], q.xyxy[3]
-                qh = qy2 - qy1
-                overlap = min(py2, qy2) - max(py1, qy1)
-                if overlap >= row_tolerance_frac * min(ph, qh):
-                    row.append(p)
-                    placed = True
-                    break
-            if placed:
-                break
-        if not placed:
-            rows.append([p])
-    rows.sort(key=lambda r: min(b.xyxy[1] for b in r))
-    return rows
 
 
 def _find_horizontal_cut(panels: list[Box]) -> float | None:
@@ -187,6 +160,38 @@ def order_panels(panels: list[Box]) -> list[Box]:
     return _recursive_cut(list(panels))
 
 
+def _order_texts(boxes: list[Box]) -> list[Box]:
+    """Order text bubbles within a single panel.
+
+    Text-within-panel differs from panel layout: manga reads
+    right-to-left first, so when a column boundary and a row boundary
+    both exist, we prefer the split whose gap is *larger* (normalized
+    by the median box size on that axis). This picks column-first when
+    columns are more clearly separated and row-first when rows are.
+
+    Panel ordering, by contrast, hard-prefers rows because manga pages
+    are laid out as rows of panels. See :func:`_recursive_cut`.
+    """
+    if len(boxes) <= 1:
+        return list(boxes)
+
+    soft = _find_center_gap_cut(boxes)
+    if soft is not None:
+        axis, cut = soft
+        if axis == "horizontal":
+            top = [t for t in boxes if _cy(t) < cut]
+            bot = [t for t in boxes if _cy(t) >= cut]
+            if top and bot:
+                return _order_texts(top) + _order_texts(bot)
+        else:
+            right = [t for t in boxes if _cx(t) >= cut]
+            left = [t for t in boxes if _cx(t) < cut]
+            if right and left:
+                return _order_texts(right) + _order_texts(left)
+
+    return sorted(boxes, key=lambda b: (-b.xyxy[2], b.xyxy[1]))
+
+
 def _center(box: Box) -> tuple[float, float]:
     x1, y1, x2, y2 = box.xyxy
     return ((x1 + x2) / 2, (y1 + y2) / 2)
@@ -291,15 +296,8 @@ def assign_texts_with_bridges(
 
     ordered_buckets: list[list[tuple[Box, int | None]]] = []
     for bucket in buckets:
-        # Text rows are looser than panel rows — balloons rarely align
-        # perfectly at their top edges. Row-group on boxes only, then
-        # re-attach bridge metadata.
         boxes = [b for b, _ in bucket]
         meta = {id(b): bi for b, bi in bucket}
-        ordered: list[tuple[Box, int | None]] = []
-        for row in _row_group(boxes, row_tolerance_frac=0.3):
-            row.sort(key=lambda b: -b.xyxy[2])  # right to left
-            for b in row:
-                ordered.append((b, meta[id(b)]))
+        ordered = [(b, meta[id(b)]) for b in _order_texts(boxes)]
         ordered_buckets.append(ordered)
     return ordered_buckets
