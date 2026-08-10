@@ -62,6 +62,16 @@ class Box:
     cls: str
     xyxy: tuple[float, float, float, float]
     score: float = 1.0
+    # Optional reading-order annotations (ground truth only).
+    #   panel_group: for panels, the panel's own index (1..P); for text boxes,
+    #                the index of the panel that contains them.
+    #   order:       reading position of this box within its group. For panels
+    #                the group is the whole page; for texts the group is their
+    #                containing panel.
+    # Predictions leave both None — the eval derives them via
+    # svr.reader.order.{order_panels, assign_texts_to_panels}.
+    panel_group: int | None = None
+    order: int | None = None
 
     def __post_init__(self) -> None:
         if self.cls not in _VALID_BOX_CLASSES:
@@ -96,6 +106,18 @@ def load_labelme(path: Path) -> Annotation:
     (N points). Polygons are collapsed to their axis-aligned bounding box.
     Shapes whose label is not in ``CLASSES`` are silently skipped.
     Top-level ``flags`` are preserved (filtered to ``PAGE_FLAGS``).
+
+    Reading-order annotations (optional) are read from labelme's built-in
+    fields:
+
+    * ``group_id`` — for a panel shape, the panel's reading position on
+      the page (1..P). For a text shape (speech_balloon/thought_balloon/
+      narration_box/sfx), the index of the panel that contains it.
+    * ``description`` — for a text shape only, the reading position of
+      this text within its panel (integer string like ``"1"``, ``"2"``).
+
+    Shapes without these fields simply get ``panel_group=None`` /
+    ``order=None`` and are ignored by the order evaluator.
     """
     raw = json.loads(path.read_text())
     boxes: list[Box] = []
@@ -112,7 +134,30 @@ def load_labelme(path: Path) -> Annotation:
         y1, y2 = min(ys), max(ys)
         if x2 <= x1 or y2 <= y1:
             continue
-        boxes.append(Box(cls=label, xyxy=(x1, y1, x2, y2)))
+
+        group_id = shape.get("group_id")
+        group_id = int(group_id) if isinstance(group_id, int) else None
+        if label == "panel":
+            panel_group = group_id
+            order = group_id
+        elif label in TEXT_CLASSES:
+            panel_group = group_id
+            desc = shape.get("description", "")
+            try:
+                order = int(desc) if isinstance(desc, str) and desc.strip() else None
+            except ValueError:
+                order = None
+        else:
+            panel_group = None
+            order = None
+        boxes.append(
+            Box(
+                cls=label,
+                xyxy=(x1, y1, x2, y2),
+                panel_group=panel_group,
+                order=order,
+            )
+        )
     # LabelMe stores imagePath relative to the JSON file's directory, so
     # when --output points somewhere other than the image dir the value can
     # look like "../../raw/foo/003.webp". Normalize to basename so eval
