@@ -1,9 +1,10 @@
-import { BookOpen } from "lucide-react";
 import { useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { ErrorCard } from "@/components/error-card";
+import { HelpPanel } from "@/components/help-panel";
 import { JobStatusCard } from "@/components/job-status-card";
+import { RecentChapters } from "@/components/recent-chapters";
 import { UrlForm } from "@/components/url-form";
 import { ApiError, submitChapter } from "@/lib/api";
 import type { JobError } from "@/types/api";
@@ -61,6 +62,7 @@ export function HomePage() {
 
   return (
     <div className="flex min-h-full flex-col">
+      <HelpPanel />
       <Header />
       <main className="grid flex-1 place-items-center px-4">
         <div className="w-full max-w-2xl space-y-8">
@@ -80,6 +82,7 @@ export function HomePage() {
           {phase.kind === "error" && (
             <ErrorCard error={phase.err} jobId={phase.jobId} />
           )}
+          <RecentChapters />
         </div>
       </main>
       <Footer />
@@ -89,10 +92,16 @@ export function HomePage() {
 
 function Header() {
   return (
-    <header className="flex items-center gap-2 px-6 py-4">
-      <BookOpen className="h-5 w-5 text-primary" />
-      <span className="text-sm font-semibold tracking-tight">
-        Smart Vanga Reader
+    <header className="flex flex-col items-center gap-2 pt-8 pb-4">
+      <img
+        src="/logo.png"
+        alt=""
+        className="h-24 w-24 drop-shadow-sm"
+        width={96}
+        height={96}
+      />
+      <span className="text-sm font-semibold tracking-tight text-muted-foreground">
+        Vanga - eManga Reader
       </span>
     </header>
   );
@@ -100,15 +109,52 @@ function Header() {
 
 function Hero() {
   return (
-    <div className="space-y-2 text-center">
-      <h1 className="text-3xl font-semibold tracking-tight">
-        Paste a MangaKatana chapter
-      </h1>
+    <div className="space-y-3 text-center">
+      <div className="flex items-center justify-center gap-3 text-3xl font-bold tracking-tight sm:text-4xl">
+        <span>Paste</span>
+        <MangaArrow />
+        <span>Breathe</span>
+        <MangaArrow />
+        <span className="text-primary">Enjoy!</span>
+      </div>
       <p className="text-sm text-muted-foreground">
-        The reader downloads the pages, detects panels, and opens a
-        panel-by-panel view — no manual setup.
+        Panels and speech balloons, auto-detected.
       </p>
     </div>
+  );
+}
+
+/**
+ * Bold, forward-slanted arrow with a small motion line above — echoes
+ * the SFX-style arrows you see between manga panels. Sized to sit
+ * inline with heading text.
+ */
+function MangaArrow() {
+  return (
+    <svg
+      viewBox="0 0 40 18"
+      width={36}
+      height={16}
+      aria-hidden
+      className="text-primary shrink-0"
+    >
+      <g transform="skewX(-10)">
+        <line
+          x1="4"
+          y1="4"
+          x2="20"
+          y2="4"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          opacity="0.55"
+        />
+        <path
+          d="M0 11 h22 v-4 l14 6 l-14 6 v-4 h-22 z"
+          fill="currentColor"
+        />
+      </g>
+    </svg>
   );
 }
 

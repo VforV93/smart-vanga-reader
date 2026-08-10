@@ -1,0 +1,175 @@
+import { HelpCircle, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { cn } from "@/lib/utils";
+
+/**
+ * Top-right "?" chip that reveals a centred info panel explaining how
+ * the app works. Hover opens transiently; click pins it (with an X to
+ * close, plus ESC / outside-click). The 150 ms grace window between
+ * the button and the panel lets the mouse travel to it without the
+ * hover collapsing.
+ */
+export function HelpPanel() {
+  const [pinned, setPinned] = useState(false);
+  const [hovering, setHovering] = useState(false);
+  const open = pinned || hovering;
+
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<number | null>(null);
+
+  const startHover = () => {
+    if (closeTimer.current) window.clearTimeout(closeTimer.current);
+    setHovering(true);
+  };
+  const endHover = () => {
+    if (closeTimer.current) window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setHovering(false), 150);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPinned(false);
+        setHovering(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  useEffect(() => {
+    if (!pinned) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (btnRef.current?.contains(t) || panelRef.current?.contains(t)) return;
+      setPinned(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [pinned]);
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={() => setPinned((p) => !p)}
+        onMouseEnter={startHover}
+        onMouseLeave={endHover}
+        aria-label="How it works"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        className={cn(
+          "fixed right-4 top-4 z-30 inline-flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors",
+          "hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+          (pinned || open) && "border-primary/50 text-primary"
+        )}
+      >
+        <HelpCircle className="h-5 w-5" />
+      </button>
+
+      {open && (
+        <div
+          className="pointer-events-none fixed inset-0 z-20 grid place-items-center px-4"
+        >
+          {/* Backdrop only appears when pinned — hover should feel light. */}
+          {pinned && (
+            <div className="pointer-events-auto absolute inset-0 bg-black/40 backdrop-blur-sm" />
+          )}
+          <div
+            ref={panelRef}
+            role="dialog"
+            aria-modal={pinned}
+            aria-label="How it works"
+            onMouseEnter={startHover}
+            onMouseLeave={endHover}
+            className={cn(
+              "pointer-events-auto relative z-10 w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-xl",
+              "duration-150 animate-in fade-in zoom-in-95"
+            )}
+          >
+            {pinned && (
+              <button
+                type="button"
+                onClick={() => setPinned(false)}
+                aria-label="Close"
+                className="absolute right-3 top-3 rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+
+            <h2 className="text-lg font-semibold tracking-tight">
+              How it works
+            </h2>
+
+            <ol className="mt-4 space-y-3 text-sm">
+              <Step n={1} title="Paste a chapter link">
+                Only MangaKatana chapter URLs are supported today.
+              </Step>
+              <Step n={2} title="Breathe">
+                The chapter is downloaded and every panel + speech
+                balloon is detected automatically.
+              </Step>
+              <Step n={3} title="Read panel by panel">
+                The reader zooms into each panel and reveals bubbles
+                one at a time — no more hunting for the next line.
+              </Step>
+            </ol>
+
+            <div className="mt-5 border-t border-border pt-4">
+              <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Keyboard
+              </p>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+                <Key>→ · Space</Key>
+                <span className="text-muted-foreground">next bubble / panel</span>
+                <Key>←</Key>
+                <span className="text-muted-foreground">back</span>
+                <Key>Shift + ← / →</Key>
+                <span className="text-muted-foreground">previous / next page</span>
+                <Key>F</Key>
+                <span className="text-muted-foreground">toggle full-page view</span>
+                <Key>R</Key>
+                <span className="text-muted-foreground">restart panel</span>
+              </dl>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Step({
+  n,
+  title,
+  children,
+}: {
+  n: number;
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <li className="flex gap-3">
+      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
+        {n}
+      </span>
+      <div>
+        <p className="font-medium">{title}</p>
+        <p className="text-muted-foreground">{children}</p>
+      </div>
+    </li>
+  );
+}
+
+function Key({ children }: { children: React.ReactNode }) {
+  return (
+    <kbd className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[11px] leading-none text-foreground">
+      {children}
+    </kbd>
+  );
+}
