@@ -11,7 +11,8 @@ from pathlib import Path
 
 from svr.reader.manifest import build_manifest, write_manifest
 
-_WEB_DIR = Path(__file__).resolve().parent.parent.parent.parent / "web"
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+_WEB_DIR = _REPO_ROOT / "apps" / "web" / "public" / "reader"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -31,3 +31,16 @@ htmlcov/
 .idea/
 .vscode/
 *.swp
+
+# Node / frontend
+node_modules/
+*.tsbuildinfo
+.vite/
+
+# Local env files — commit *.example instead
+.env
+.env.local
+.env.*.local
+
+# Generated OpenAPI schema — regenerate with `make codegen`
+apps/api/openapi.json
