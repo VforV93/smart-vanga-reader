@@ -36,6 +36,25 @@ detect = [
   "sentencepiece>=0.2",
   "einops>=0.7",
 ]
+finetune = [
+  # Datasets are pulled from HuggingFace (Manga109-s, MS92) and prepared
+  # into our native Annotation JSON format. pycocotools is retained for
+  # any future RLE mask work (MS92 currently uses precomputed bboxes).
+  # wandb wires the training loop into the "smart-vanga-reader" project
+  # for loss/metric logging; the API key is read from WANDB_API_KEY.
+  # peft + accelerate power the LoRA fine-tune of magiv3 (0.8B params);
+  # peft keeps base weights frozen so magiv3's native tail head is
+  # preserved when the adapter is toggled off at inference.
+  "huggingface_hub>=0.24",
+  "datasets>=2.19",
+  "pycocotools>=2.0",
+  "wandb>=0.17",
+  "peft>=0.11",
+  "accelerate>=0.30",
+  # magiv3's trust_remote_code modelling file imports this at load time,
+  # even though we don't use its metric-learning ops during fine-tuning.
+  "pytorch_metric_learning>=2.3",
+]
 dev = [
   "pytest>=8.0",
   "ruff>=0.6",
@@ -47,6 +66,7 @@ svr-detect = "svr.detect.cli:main"
 svr-eval = "svr.eval.cli:main"
 svr-viz = "svr.eval.viz:main"
 svr-reader = "svr.reader.cli:main"
+svr-finetune = "svr.finetune.cli:main"
 
 [build-system]
 requires = ["hatchling"]

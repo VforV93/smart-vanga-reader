@@ -1,0 +1,243 @@
+"""Training loop for the magiv3 LoRA fine-tune.
+
+Deliberately hand-rolled instead of pulling in HF ``Trainer``: our
+forward pass isn't the one HF expects (we bypass the top-level
+``forward`` to reach the language model's LM loss), and we want the
+freedom to log arbitrary things to wandb without wrestling
+``TrainingArguments``. The loop is small enough that this pays off.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from svr.finetune.train.dataset import (
+    Manga109sDataset,
+    Manga109sTrainConfig,
+    load_samples,
+    train_val_split,
+)
+from svr.finetune.train.format import TRAIN_PROMPT
+from svr.finetune.train.model import (
+    Magi3Collator,
+    MagiV3ModelConfig,
+    compute_loss,
+    load_magiv3,
+)
+
+
+@dataclass
+class TrainConfig:
+    out_dir: Path
+    epochs: int = 1
+    batch_size: int = 1
+    lr: float = 1e-4
+    weight_decay: float = 0.0
+    warmup_ratio: float = 0.03
+    grad_accum_steps: int = 8       # effective batch = batch_size * grad_accum_steps
+    log_every: int = 10             # steps between train-loss logs
+    eval_every: int = 200           # steps between val-loss logs (0 disables)
+    save_every: int = 0             # steps between checkpoints (0 = only at end)
+    val_fraction: float = 0.02
+    wandb_project: str = "smart-vanga-reader"
+    wandb_run_name: str | None = None
+    seed: int = 0
+
+
+def _init_wandb(train_cfg: TrainConfig, model_cfg: MagiV3ModelConfig, data_cfg: Manga109sTrainConfig):
+    """Best-effort wandb init. Returns the run or None."""
+    if not os.environ.get("WANDB_API_KEY") and not os.environ.get("WANDB_MODE"):
+        print("[wandb] WANDB_API_KEY not set — running without wandb.")
+        return None
+    try:
+        import wandb
+    except ImportError:
+        print("[wandb] not installed — running without wandb.")
+        return None
+    return wandb.init(
+        project=train_cfg.wandb_project,
+        name=train_cfg.wandb_run_name,
+        config={
+            "model": model_cfg.__dict__,
+            "train": train_cfg.__dict__,
+            "data": {k: str(v) if isinstance(v, Path) else v for k, v in data_cfg.__dict__.items()},
+            "prompt": TRAIN_PROMPT,
+        },
+    )
+
+
+def _make_scheduler(optimizer, total_steps: int, warmup_ratio: float):
+    """Linear warmup → cosine decay to 10% of peak."""
+    import torch
+
+    warmup = max(1, int(total_steps * warmup_ratio))
+
+    def lr_lambda(step: int) -> float:
+        if step < warmup:
+            return step / warmup
+        progress = (step - warmup) / max(1, total_steps - warmup)
+        return 0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress))
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+
+
+def _iter_batches(dataset, collator, batch_size: int, shuffle: bool, seed: int):
+    """Minimal, deterministic batcher that avoids a torch DataLoader worker.
+
+    Florence-2's processor is single-threaded and PIL images don't
+    parallelise across worker processes cheaply on macOS. A synchronous
+    loop keeps the smoke test simple and the memory footprint predictable.
+    """
+    import torch
+
+    order = list(range(len(dataset)))
+    if shuffle:
+        g = torch.Generator().manual_seed(seed)
+        order = [order[i] for i in torch.randperm(len(order), generator=g).tolist()]
+    for start in range(0, len(order), batch_size):
+        chunk = [dataset[order[i]] for i in order[start : start + batch_size]]
+        if not chunk:
+            continue
+        yield collator(chunk)
+
+
+def run(
+    data_cfg: Manga109sTrainConfig,
+    model_cfg: MagiV3ModelConfig,
+    train_cfg: TrainConfig,
+) -> None:
+    """End-to-end training loop. Logs to wandb if configured, saves the
+    (LoRA) adapter + tokenizer + processor to ``train_cfg.out_dir``.
+    """
+    import torch
+
+    train_cfg.out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"[data] loading samples from {data_cfg.data_root}")
+    samples = load_samples(data_cfg)
+    print(f"[data] {len(samples)} pages with supervised boxes")
+    if not samples:
+        raise RuntimeError("no samples to train on — check --data-root")
+
+    train_samples, val_samples = train_val_split(
+        samples, train_cfg.val_fraction, train_cfg.seed
+    )
+    print(f"[data] train={len(train_samples)} val={len(val_samples)}")
+
+    train_ds = Manga109sDataset(train_samples)
+    val_ds = Manga109sDataset(val_samples) if val_samples else None
+
+    print(f"[model] loading {model_cfg.model_id} (lora={model_cfg.lora})")
+    model, processor, device, dtype = load_magiv3(model_cfg)
+    print(f"[model] device={device} dtype={dtype}")
+
+    collator = Magi3Collator(processor, dtype)
+
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    n_trainable = sum(p.numel() for p in trainable)
+    n_total = sum(p.numel() for p in model.parameters())
+    print(f"[model] trainable={n_trainable/1e6:.1f}M / total={n_total/1e6:.1f}M")
+
+    optimizer = torch.optim.AdamW(trainable, lr=train_cfg.lr, weight_decay=train_cfg.weight_decay)
+
+    steps_per_epoch = max(
+        1, math.ceil(len(train_ds) / (train_cfg.batch_size * train_cfg.grad_accum_steps))
+    )
+    total_steps = steps_per_epoch * train_cfg.epochs
+    scheduler = _make_scheduler(optimizer, total_steps, train_cfg.warmup_ratio)
+
+    run = _init_wandb(train_cfg, model_cfg, data_cfg)
+
+    global_step = 0
+    accum_loss = 0.0
+    accum_count = 0
+    model.train()
+    t0 = time.time()
+
+    for epoch in range(train_cfg.epochs):
+        print(f"[train] epoch {epoch + 1}/{train_cfg.epochs}")
+        micro_step = 0
+        optimizer.zero_grad(set_to_none=True)
+        for batch in _iter_batches(
+            train_ds,
+            collator,
+            train_cfg.batch_size,
+            shuffle=True,
+            seed=train_cfg.seed + epoch,
+        ):
+            loss = compute_loss(model, batch, device)
+            (loss / train_cfg.grad_accum_steps).backward()
+            accum_loss += loss.item()
+            accum_count += 1
+            micro_step += 1
+
+            if micro_step % train_cfg.grad_accum_steps == 0:
+                torch.nn.utils.clip_grad_norm_(trainable, max_norm=1.0)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad(set_to_none=True)
+                global_step += 1
+
+                if global_step % train_cfg.log_every == 0:
+                    mean_loss = accum_loss / max(1, accum_count)
+                    lr = scheduler.get_last_lr()[0]
+                    elapsed = time.time() - t0
+                    print(
+                        f"[step {global_step}/{total_steps}] loss={mean_loss:.4f} "
+                        f"lr={lr:.2e} elapsed={elapsed:.0f}s"
+                    )
+                    if run is not None:
+                        run.log(
+                            {"train/loss": mean_loss, "train/lr": lr, "epoch": epoch},
+                            step=global_step,
+                        )
+                    accum_loss = 0.0
+                    accum_count = 0
+
+                if (
+                    val_ds is not None
+                    and train_cfg.eval_every
+                    and global_step % train_cfg.eval_every == 0
+                ):
+                    _log_val_loss(model, val_ds, collator, device, global_step, run)
+
+                if train_cfg.save_every and global_step % train_cfg.save_every == 0:
+                    _save(model, processor, train_cfg.out_dir / f"step-{global_step}")
+
+    _save(model, processor, train_cfg.out_dir / "final")
+
+    if val_ds is not None:
+        _log_val_loss(model, val_ds, collator, device, global_step, run, tag="val/loss_final")
+    if run is not None:
+        run.finish()
+
+
+def _log_val_loss(model, val_ds, collator, device, step: int, run, tag: str = "val/loss") -> None:
+    import torch
+
+    model.eval()
+    losses: list[float] = []
+    with torch.no_grad():
+        for batch in _iter_batches(val_ds, collator, batch_size=1, shuffle=False, seed=0):
+            losses.append(compute_loss(model, batch, device).item())
+    model.train()
+    if not losses:
+        return
+    mean = sum(losses) / len(losses)
+    print(f"[val step {step}] mean_loss={mean:.4f} n={len(losses)}")
+    if run is not None:
+        run.log({tag: mean}, step=step)
+
+
+def _save(model, processor, out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # For LoRA, this writes the adapter alone; for full FT, the full model.
+    lm = getattr(model, "language_model", model)
+    if hasattr(lm, "save_pretrained"):
+        lm.save_pretrained(out_dir / "language_model")
+    processor.save_pretrained(out_dir / "processor")
+    print(f"[save] {out_dir}")
