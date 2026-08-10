@@ -44,6 +44,64 @@ def test_disjoint_rows_not_merged():
     assert order == [top.xyxy, bottom.xyxy]
 
 
+def test_tall_right_panel_over_stacked_left_panels():
+    # Regression: page 38. A tall right panel spans two rows on the left.
+    # Naive row-grouping lumps everything into one row and interleaves wrong;
+    # recursive X-Y cut correctly reads: tall right, then top-left, then
+    # bottom-left.
+    tall_right = _panel(330, 475, 743, 1118)
+    top_left = _panel(3, 483, 330, 666)     # "EEP" panel (above)
+    bottom_left = _panel(0, 684, 333, 1200)  # panel below EEP
+    order = [x.xyxy for x in order_panels([bottom_left, tall_right, top_left])]
+    assert order == [tall_right.xyxy, top_left.xyxy, bottom_left.xyxy]
+
+
+def test_tall_left_panel_beside_stacked_right_panels():
+    # Regression: page 39. A tall left panel spans two rows of right panels.
+    # Correct order: top-right, then middle-right, then tall-left.
+    tall_left = _panel(34, 3, 543, 651)
+    top_right = _panel(545, 120, 795, 413)
+    mid_right = _panel(537, 436, 798, 657)
+    order = [x.xyxy for x in order_panels([mid_right, tall_left, top_right])]
+    assert order == [top_right.xyxy, mid_right.xyxy, tall_left.xyxy]
+
+
+def test_big_panel_overlapping_left_column_still_reads_top_to_bottom():
+    # Regression: page 30. Big right panel's left edge (x=178) overlaps the
+    # left column's right edges (up to x=255), so no strict vertical cut
+    # exists. Panels centers are still cleanly separated: right vs left.
+    big = _panel(178, 0, 755, 1198)
+    top_left = _panel(2, 2, 195, 322)
+    mid_left = _panel(0, 344, 227, 825)
+    bot_left = _panel(3, 837, 255, 1197)
+    order = [x.xyxy for x in order_panels([bot_left, big, mid_left, top_left])]
+    assert order == [big.xyxy, top_left.xyxy, mid_left.xyxy, bot_left.xyxy]
+
+
+def test_bottom_row_three_panels_reads_right_center_left():
+    # Regression: page 42 bottom row. p5 (center) and p6 (right) have y1s
+    # 3 pixels apart, so soft cut fires between them. Vertical (x) gap is
+    # ~256px vs y gap of 1px — vertical must win so we read right->left.
+    p5_center = _panel(272, 894, 623, 1200)
+    p6_right = _panel(606, 897, 800, 1198)
+    p7_left = _panel(50, 898, 259, 1198)
+    order = [x.xyxy for x in order_panels([p5_center, p6_right, p7_left])]
+    assert order == [p6_right.xyxy, p5_center.xyxy, p7_left.xyxy]
+
+
+def test_full_seven_panel_page_38_layout():
+    # End-to-end regression: page 38's full 7-panel layout.
+    p1 = _panel(482, 0, 743, 291)      # top-right
+    p2 = _panel(0, 1, 478, 291)        # top-left
+    p3 = _panel(382, 312, 738, 463)    # mid-right
+    p4 = _panel(1, 314, 383, 463)      # mid-left
+    p5 = _panel(330, 475, 743, 1118)   # tall right
+    p6 = _panel(0, 684, 333, 1200)     # bottom-left
+    p7 = _panel(3, 483, 330, 666)      # above bottom-left
+    order = [x.xyxy for x in order_panels([p6, p1, p5, p2, p4, p7, p3])]
+    assert order == [p1.xyxy, p2.xyxy, p3.xyxy, p4.xyxy, p5.xyxy, p7.xyxy, p6.xyxy]
+
+
 def test_assign_texts_uses_containment():
     p1 = _panel(0, 0, 100, 100)
     p2 = _panel(100, 0, 200, 100)
@@ -99,6 +157,36 @@ def test_bridge_bubble_straddles_two_panels():
     assert buckets[0][0][0].xyxy == bridge.xyxy
     assert buckets[0][0][1] == 1
     assert buckets[1] == []
+
+
+def test_bridge_detected_via_pad_when_bubble_ends_short_of_neighbour():
+    # Regression: page 44. Magi trimmed the text box tight, leaving a 3-pixel
+    # gap between the bubble bottom (y=972) and panel 4's top (y=975). The
+    # balloon visually spans both panels; the reader should still stop on it
+    # during the transition.
+    p3 = _panel(558, 597, 798, 956)
+    p4 = _panel(542, 975, 798, 1200)
+    panels = order_panels([p3, p4])  # top-panel first
+    bubble = _text(577, 899, 642, 972)
+    buckets = assign_texts_with_bridges(panels, [bubble])
+    primary_idx = panels.index(p3)
+    sibling_idx = panels.index(p4)
+    assert len(buckets[primary_idx]) == 1
+    assert buckets[primary_idx][0][1] == sibling_idx
+
+
+def test_bridge_pad_does_not_fire_for_bubble_fully_inside_primary():
+    # Regression: page 54 panel 5 bubble at [294,660,372,753]. Panel 5 is
+    # [10,639,376,1039] so the bubble is 100% inside primary, but its right
+    # edge sits 2 pixels from panel 4's left edge (374). The padded
+    # fallback must not fire — the bubble doesn't cross a panel boundary.
+    p4 = _panel(374, 630, 537, 1192)
+    p5 = _panel(10, 639, 376, 1039)
+    panels = order_panels([p4, p5])
+    bubble = _text(294, 660, 372, 753)
+    buckets = assign_texts_with_bridges(panels, [bubble])
+    primary_idx = panels.index(p5)
+    assert buckets[primary_idx][0][1] is None
 
 
 def test_bridge_ignored_when_sibling_overlap_below_threshold():

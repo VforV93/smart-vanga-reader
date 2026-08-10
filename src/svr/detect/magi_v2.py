@@ -30,7 +30,11 @@ from typing import Iterable
 import numpy as np
 from PIL import Image
 
-from svr.detect.postprocess import nms_per_class, refine_text_boxes
+from svr.detect.postprocess import (
+    nms_per_class,
+    refine_text_boxes,
+    suppress_contained_boxes,
+)
 from svr.labels.schema import Annotation, Box, CLASSES  # noqa: F401 (schema contract)
 
 
@@ -76,6 +80,24 @@ def _clamp_box(
     return (x1, y1, x2, y2)
 
 
+def _rescale_annotation(
+    ann: Annotation, target_size: tuple[int, int]
+) -> Annotation:
+    """Rescale an annotation's boxes and dims to a new image size."""
+    tw, th = target_size
+    sx = tw / ann.width
+    sy = th / ann.height
+    rescaled = [
+        Box(
+            cls=b.cls,
+            xyxy=(b.xyxy[0] * sx, b.xyxy[1] * sy, b.xyxy[2] * sx, b.xyxy[3] * sy),
+            score=b.score,
+        )
+        for b in ann.boxes
+    ]
+    return Annotation(image=ann.image, width=tw, height=th, boxes=rescaled, flags=ann.flags)
+
+
 def _to_annotation(
     image_name: str, size: tuple[int, int], magi_result: dict
 ) -> Annotation:
@@ -103,8 +125,10 @@ class MagiV2Predictor:
     # Postprocess knobs. None / False = disabled for a fair "raw Magi" baseline.
     character_nms_iou: float | None = None
     text_nms_iou: float | None = None
+    text_containment_suppression: float | None = None
     expand_balloons: bool = False
     reclassify_balloons: bool = False
+    upsample: float = 1.0
     _model: object = field(default=None, init=False, repr=False)
     _device: str | None = field(default=None, init=False, repr=False)
 
@@ -128,11 +152,18 @@ class MagiV2Predictor:
 
         images_rgb: list[np.ndarray] = []
         images_gray: list[np.ndarray] = []
-        sizes: list[tuple[int, int]] = []
+        orig_sizes: list[tuple[int, int]] = []
+        det_sizes: list[tuple[int, int]] = []
         for p in page_list:
             pil_gray = Image.open(p).convert("L")
             pil_rgb = pil_gray.convert("RGB")
-            sizes.append(pil_gray.size)  # (w, h)
+            orig_sizes.append(pil_gray.size)  # (w, h)
+            if self.upsample != 1.0:
+                w0, h0 = pil_gray.size
+                new_size = (int(round(w0 * self.upsample)), int(round(h0 * self.upsample)))
+                pil_rgb = pil_rgb.resize(new_size, Image.LANCZOS)
+                pil_gray = pil_gray.resize(new_size, Image.LANCZOS)
+            det_sizes.append(pil_gray.size)
             images_rgb.append(np.array(pil_rgb))
             images_gray.append(np.array(pil_gray))
 
@@ -145,9 +176,13 @@ class MagiV2Predictor:
             )
 
         anns: list[Annotation] = []
-        for p, size, gray, r in zip(page_list, sizes, images_gray, results, strict=True):
-            ann = _to_annotation(p.name, size, r)
+        for p, orig_size, det_size, gray, r in zip(
+            page_list, orig_sizes, det_sizes, images_gray, results, strict=True
+        ):
+            ann = _to_annotation(p.name, det_size, r)
             ann.boxes = self._postprocess(ann.boxes, gray)
+            if det_size != orig_size:
+                ann = _rescale_annotation(ann, orig_size)
             anns.append(ann)
         return anns
 
@@ -164,6 +199,14 @@ class MagiV2Predictor:
 
             text = nms_per_class(
                 [b for b in boxes if b.cls in TEXT_CLASSES], self.text_nms_iou
+            )
+            boxes = [b for b in boxes if b.cls not in TEXT_CLASSES] + text
+        if self.text_containment_suppression is not None:
+            from svr.labels.schema import TEXT_CLASSES
+
+            text = suppress_contained_boxes(
+                [b for b in boxes if b.cls in TEXT_CLASSES],
+                self.text_containment_suppression,
             )
             boxes = [b for b in boxes if b.cls not in TEXT_CLASSES] + text
         return boxes

@@ -59,7 +59,8 @@ labelme data/raw/mha/chapter-1 \
 svr-detect magi_v2 \
         --pages data/raw/mha/chapter-1 \
         --out data/predictions/magi_v2_pp/chapter-1 \
-        --character-nms-iou 0.4 --text-nms-iou 0.4 --reclassify-balloons
+        --character-nms-iou 0.4 --text-nms-iou 0.4 --reclassify-balloons \
+        --upsample 1.5
 
 # 4. Evaluate against ground truth
 svr-eval --gt data/labels/mha/chapter-1 --pred data/predictions/magi_v2_pp/chapter-1
