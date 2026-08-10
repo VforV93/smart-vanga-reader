@@ -1,0 +1,120 @@
+"""FastAPI application entry-point.
+
+Boots the app with:
+    * settings loaded from env / .env
+    * Magi v2 predictor warmed up in the lifespan (per §4.6 of the design
+      doc) so the first user request pays no cold-start cost
+    * CORS middleware (dev only; prod is same-origin)
+    * a ``/healthz`` endpoint
+
+Routes are added in subsequent tasks. This file stays lean — its job
+is orchestration, not endpoint logic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
+import structlog
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from svr_api.config import Settings, get_settings
+from svr_api.jobs.registry import JobRegistry
+from svr_api.routes import chapters as chapters_routes
+from svr_api.routes import jobs as jobs_routes
+
+logger = structlog.get_logger(__name__)
+
+
+def _configure_logging() -> None:
+    """Route stdlib + structlog through a JSON renderer so log output is
+    grep-friendly. Called once at import."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    structlog.configure(
+        processors=[
+            structlog.contextvars.merge_contextvars,
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.processors.StackInfoRenderer(),
+            structlog.processors.format_exc_info,
+            structlog.processors.JSONRenderer(),
+        ],
+        wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
+        logger_factory=structlog.PrintLoggerFactory(),
+        cache_logger_on_first_use=True,
+    )
+
+
+_configure_logging()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    logger.info("api.startup", data_dir=str(settings.data_dir), device=settings.device)
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.data_dir / "jobs").mkdir(exist_ok=True)
+
+    registry = JobRegistry(settings.data_dir, tick_hz=settings.sse_tick_hz)
+    registry.load_from_disk()  # marks non-terminal jobs as failed(interrupted) — §4.11
+    app.state.registry = registry
+
+    predictor = await _build_predictor(settings)
+    app.state.predictor = predictor
+    app.state.settings = settings
+
+    yield
+
+    logger.info("api.shutdown")
+
+
+async def _build_predictor(settings: Settings):
+    """Instantiate ``MagiV2Predictor`` and (optionally) preload weights.
+
+    Preloading is off-loaded to a worker thread because it downloads /
+    reads a ~1 GB model and would otherwise block the event loop.
+    """
+    from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy
+
+    predictor = MagiV2Predictor(device=settings.device, upsample=settings.upsample)
+    if settings.warm_model:
+        logger.info("model.warmup.start", device=settings.device)
+        await asyncio.to_thread(predictor._ensure_loaded)
+        logger.info("model.warmup.done", device=predictor._device)
+    else:
+        logger.info("model.warmup.skipped")
+    return predictor
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="Smart Vanga Reader API",
+        version="0.0.1",
+        lifespan=lifespan,
+    )
+
+    settings = get_settings()
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/healthz", tags=["meta"])
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(chapters_routes.router)
+    app.include_router(jobs_routes.router)
+
+    return app
+
+
+app = create_app()
