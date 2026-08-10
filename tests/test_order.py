@@ -212,3 +212,24 @@ def test_within_panel_two_rows_top_row_first_each_r_to_l():
     assert [t.xyxy for t in buckets[0]] == [
         top_right.xyxy, top_left.xyxy, bottom_right.xyxy, bottom_left.xyxy,
     ]
+
+
+def test_within_panel_tall_left_bubble_reads_column_first():
+    # Regression: BnHA chapter 1 page 17, single-panel page with 4
+    # balloons. The tall left balloon vertically overlaps both right-
+    # column balloons; naive row-grouping merges the three into one row
+    # and reads top-right → top-left → middle-right, breaking the
+    # sentence flow ("THE AIM TO PASS! AMERICAN DREAM PLAN" continues
+    # into "WAS SUPPOSED TO GET YOU TO..."). Column-first cutting
+    # correctly reads down the right column before jumping left.
+    p = _panel(0, 0, 750, 1400)
+    top_right = _text(430, 80, 690, 380)   # "THE AIM TO PASS…"
+    top_left = _text(30, 80, 350, 550)     # "YOU'RE NOT FOLLOWING…" (tall)
+    mid_right = _text(400, 440, 640, 900)  # "WAS SUPPOSED TO GET YOU TO…"
+    small = _text(130, 720, 200, 830)      # small SFX-shape balloon
+    buckets = assign_texts_to_panels(
+        [p], [top_left, small, top_right, mid_right]
+    )
+    assert [t.xyxy for t in buckets[0]] == [
+        top_right.xyxy, mid_right.xyxy, top_left.xyxy, small.xyxy,
+    ]
