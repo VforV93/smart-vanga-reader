@@ -53,7 +53,11 @@ def main(argv: list[str] | None = None) -> int:
         path = write_manifest(manifest, args.out)
         pages_ct = len(manifest["pages"])
         panels_ct = sum(len(p["panels"]) for p in manifest["pages"])
-        print(f"wrote manifest -> {path} ({pages_ct} pages, {panels_ct} panels)")
+        skip_ct = sum(1 for p in manifest["pages"] if p.get("skip"))
+        print(
+            f"wrote manifest -> {path} "
+            f"({pages_ct} pages, {panels_ct} panels, {skip_ct} skip)"
+        )
         return 0
 
     if args.command == "serve":

@@ -40,6 +40,7 @@ async function boot() {
 
 function currentPage() { return state.manifest.pages[state.pageIdx]; }
 function currentPanel() { return currentPage().panels[state.panelIdx]; }
+function isSkipPage(page) { return page.skip === true || page.panels.length === 0; }
 
 function bridgeKey(a, b) { return a < b ? `${a}-${b}` : `${b}-${a}`; }
 function isBridge(bubble) { return typeof bubble.bridge_to === "number"; }
@@ -72,7 +73,7 @@ function render() {
 
 function renderBubbles() {
   els.canvas.querySelectorAll(".bubble").forEach(n => n.remove());
-  if (state.fullPage) return;
+  if (state.fullPage || isSkipPage(currentPage())) return;
   const page = currentPage();
   const panel = currentPanel();
   // Own bubbles: non-bridge revealed via textIdx; bridge bubbles only
@@ -148,7 +149,8 @@ function bridgeBox() {
 
 function updateTransform() {
   const page = currentPage();
-  const [vx1, vy1, vx2, vy2] = state.fullPage
+  const showFullPage = state.fullPage || isSkipPage(page);
+  const [vx1, vy1, vx2, vy2] = showFullPage
     ? [0, 0, page.width, page.height]
     : state.bridgeTo >= 0
       ? bridgeBox()
@@ -166,7 +168,7 @@ function updateTransform() {
   // Clip the canvas to the current panel so adjacent panels don't bleed
   // into the letterbox space around it. inset() values are in the
   // canvas's local (image-pixel) coordinate space.
-  if (state.fullPage) {
+  if (showFullPage) {
     els.canvas.style.clipPath = "none";
   } else {
     const t = vy1;
@@ -180,8 +182,13 @@ function updateTransform() {
 function updateHUD() {
   const p = state.pageIdx + 1;
   const P = state.manifest.pages.length;
+  const page = currentPage();
+  if (isSkipPage(page)) {
+    els.progress.textContent = `page ${p}/${P}  ·  filler`;
+    return;
+  }
   const panel = state.panelIdx + 1;
-  const nPanels = currentPage().panels.length;
+  const nPanels = page.panels.length;
   const nTexts = currentPanel().texts.length;
   const shown = state.textIdx + 1;
   els.progress.textContent =
@@ -209,6 +216,17 @@ function prevRevealableTextIdx(from) {
 
 function advance() {
   if (state.fullPage) return;
+  if (isSkipPage(currentPage())) {
+    if (state.pageIdx < state.manifest.pages.length - 1) {
+      state.pageIdx += 1;
+      state.panelIdx = 0;
+      state.textIdx = -1;
+      state.bridgeTo = -1;
+      state.shownBridges = new Set();
+      render();
+    }
+    return;
+  }
   const panel = currentPanel();
   const nextText = nextRevealableTextIdx(state.textIdx + 1);
   if (nextText < panel.texts.length) {
@@ -252,6 +270,20 @@ function advance() {
 
 function back() {
   if (state.fullPage) return;
+  if (isSkipPage(currentPage())) {
+    if (state.pageIdx > 0) {
+      state.pageIdx -= 1;
+      const prev = currentPage();
+      state.panelIdx = Math.max(0, prev.panels.length - 1);
+      state.textIdx = isSkipPage(prev)
+        ? -1
+        : prevRevealableTextIdx(currentPanel().texts.length - 1);
+      state.bridgeTo = -1;
+      state.shownBridges = new Set();
+      render();
+    }
+    return;
+  }
   // Exit a bridge view without unrevealing anything — the connecting
   // bubble stays visible on the current panel.
   if (state.bridgeTo >= 0) {
@@ -278,8 +310,14 @@ function back() {
   }
   if (state.pageIdx > 0) {
     state.pageIdx -= 1;
-    state.panelIdx = currentPage().panels.length - 1;
-    state.textIdx = prevRevealableTextIdx(currentPanel().texts.length - 1);
+    const prev = currentPage();
+    if (isSkipPage(prev)) {
+      state.panelIdx = 0;
+      state.textIdx = -1;
+    } else {
+      state.panelIdx = prev.panels.length - 1;
+      state.textIdx = prevRevealableTextIdx(currentPanel().texts.length - 1);
+    }
     state.shownBridges = new Set();
     render();
   }
