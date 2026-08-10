@@ -108,6 +108,11 @@ jobs:
   # against — otherwise the metrics reflect stale outputs.
   predictions-freshness:
     runs-on: ubuntu-latest
+    permissions:
+      # dorny/paths-filter calls the GitHub API to list a PR's changed
+      # files on pull_request events, which needs read access to PRs.
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
