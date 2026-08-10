@@ -1,5 +1,8 @@
 import { ArrowLeft } from "lucide-react";
+import { useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
+
+import { recordChapterView, useRecentChapters } from "@/hooks/use-recent-chapters";
 
 /**
  * Reader page. The panel-aware viewer lives at
@@ -15,6 +18,13 @@ import { useParams, useNavigate } from "react-router-dom";
 export function ReaderPage() {
   const { jobId } = useParams<{ jobId: string }>();
   const navigate = useNavigate();
+  const { add } = useRecentChapters();
+
+  useEffect(() => {
+    if (!jobId) return;
+    void recordChapterView(jobId, add);
+  }, [jobId, add]);
+
   if (!jobId) return null;
 
   const manifest = encodeURIComponent(`/chapters/${jobId}/manifest`);

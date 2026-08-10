@@ -25,14 +25,65 @@ const els = {
   pageNavNext: document.getElementById("page-nav-next"),
 };
 
+// Progress persistence — keyed by manifest URL so it works whether the
+// reader is embedded (React app) or standalone (svr-reader serve).
+// localStorage is same-origin, so the parent window sees updates via
+// the "storage" event and can display "page X/Y" in the recent list.
+let progressStorageKey = null;
+
+function saveProgress() {
+  if (!progressStorageKey || !state.manifest) return;
+  try {
+    localStorage.setItem(progressStorageKey, JSON.stringify({
+      page_idx: state.pageIdx,
+      panel_idx: state.panelIdx,
+      text_idx: state.textIdx,
+      full_page: state.fullPage,
+      bridge_to: state.bridgeTo,
+      shown_bridges: Array.from(state.shownBridges),
+      total_pages: state.manifest.pages.length,
+      updated_at: Date.now(),
+    }));
+  } catch { /* quota / private mode — skip */ }
+}
+
+function loadProgress() {
+  if (!progressStorageKey) return;
+  try {
+    const raw = localStorage.getItem(progressStorageKey);
+    if (!raw) return;
+    const d = JSON.parse(raw);
+    if (!d || typeof d !== "object") return;
+    const P = state.manifest.pages.length;
+    if (typeof d.page_idx !== "number" || d.page_idx < 0 || d.page_idx >= P) return;
+    state.pageIdx = d.page_idx;
+    const page = currentPage();
+    if (typeof d.panel_idx === "number" && d.panel_idx >= 0 && d.panel_idx < page.panels.length) {
+      state.panelIdx = d.panel_idx;
+      const nTexts = currentPanel().texts.length;
+      if (typeof d.text_idx === "number" && d.text_idx >= -1 && d.text_idx < nTexts) {
+        state.textIdx = d.text_idx;
+      }
+    }
+    if (typeof d.full_page === "boolean") state.fullPage = d.full_page;
+    if (typeof d.bridge_to === "number" && d.bridge_to >= 0 && d.bridge_to < page.panels.length) {
+      state.bridgeTo = d.bridge_to;
+    }
+    if (Array.isArray(d.shown_bridges)) state.shownBridges = new Set(d.shown_bridges);
+  } catch { /* corrupt entry — start fresh */ }
+}
+
 async function boot() {
   const url = new URLSearchParams(location.search).get("manifest") || "./manifest.json";
+  progressStorageKey = `svr:reader-progress:${url}`;
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     state.manifest = await res.json();
     if (!state.manifest.pages?.length) throw new Error("manifest has no pages");
+    loadProgress();
     render();
+    saveProgress();
     window.addEventListener("resize", updateTransform);
     document.addEventListener("keydown", onKey);
     els.viewport.addEventListener("click", advance);
@@ -212,6 +263,9 @@ function updateHUD() {
   els.pageNavNext.dataset.visible = showSideNav ? "true" : "false";
   els.pageNavPrev.disabled = state.pageIdx === 0;
   els.pageNavNext.disabled = state.pageIdx === P - 1;
+  // updateHUD() is called on every state mutation (via render() or
+  // directly), so hooking persistence here covers every path.
+  saveProgress();
 }
 
 function nextRevealableTextIdx(from) {

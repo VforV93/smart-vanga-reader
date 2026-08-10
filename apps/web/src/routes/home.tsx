@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { ErrorCard } from "@/components/error-card";
 import { HelpPanel } from "@/components/help-panel";
 import { JobStatusCard } from "@/components/job-status-card";
+import { RecentChapters } from "@/components/recent-chapters";
 import { UrlForm } from "@/components/url-form";
 import { ApiError, submitChapter } from "@/lib/api";
 import type { JobError } from "@/types/api";
@@ -81,6 +82,7 @@ export function HomePage() {
           {phase.kind === "error" && (
             <ErrorCard error={phase.err} jobId={phase.jobId} />
           )}
+          <RecentChapters />
         </div>
       </main>
       <Footer />
