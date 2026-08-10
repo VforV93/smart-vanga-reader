@@ -19,6 +19,10 @@ const els = {
   viewport: document.getElementById("viewport"),
   progress: document.getElementById("progress"),
   error: document.getElementById("error"),
+  hudPrev: document.getElementById("hud-prev"),
+  hudNext: document.getElementById("hud-next"),
+  pageNavPrev: document.getElementById("page-nav-prev"),
+  pageNavNext: document.getElementById("page-nav-next"),
 };
 
 async function boot() {
@@ -32,6 +36,11 @@ async function boot() {
     window.addEventListener("resize", updateTransform);
     document.addEventListener("keydown", onKey);
     els.viewport.addEventListener("click", advance);
+    const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+    els.hudPrev.addEventListener("click", stop(prevPage));
+    els.hudNext.addEventListener("click", stop(nextPage));
+    els.pageNavPrev.addEventListener("click", stop(prevPage));
+    els.pageNavNext.addEventListener("click", stop(nextPage));
   } catch (err) {
     els.error.hidden = false;
     els.error.textContent = `Failed to load manifest from ${url}\n\n${err.message}`;
@@ -185,17 +194,24 @@ function updateHUD() {
   const page = currentPage();
   if (isSkipPage(page)) {
     els.progress.textContent = `page ${p}/${P}  ·  filler`;
-    return;
+  } else {
+    const panel = state.panelIdx + 1;
+    const nPanels = page.panels.length;
+    const nTexts = currentPanel().texts.length;
+    const shown = state.textIdx + 1;
+    els.progress.textContent =
+      `page ${p}/${P}  ·  panel ${panel}/${nPanels}` +
+      (nTexts ? `  ·  bubble ${shown}/${nTexts}` : "  ·  (no text)") +
+      (state.fullPage ? "  ·  full page" : "") +
+      (state.bridgeTo >= 0 ? `  ·  bridge → panel ${state.bridgeTo + 1}` : "");
   }
-  const panel = state.panelIdx + 1;
-  const nPanels = page.panels.length;
-  const nTexts = currentPanel().texts.length;
-  const shown = state.textIdx + 1;
-  els.progress.textContent =
-    `page ${p}/${P}  ·  panel ${panel}/${nPanels}` +
-    (nTexts ? `  ·  bubble ${shown}/${nTexts}` : "  ·  (no text)") +
-    (state.fullPage ? "  ·  full page" : "") +
-    (state.bridgeTo >= 0 ? `  ·  bridge → panel ${state.bridgeTo + 1}` : "");
+  els.hudPrev.disabled = state.pageIdx === 0;
+  els.hudNext.disabled = state.pageIdx === P - 1;
+  const showSideNav = state.fullPage || isSkipPage(page);
+  els.pageNavPrev.dataset.visible = showSideNav ? "true" : "false";
+  els.pageNavNext.dataset.visible = showSideNav ? "true" : "false";
+  els.pageNavPrev.disabled = state.pageIdx === 0;
+  els.pageNavNext.disabled = state.pageIdx === P - 1;
 }
 
 function nextRevealableTextIdx(from) {
@@ -323,6 +339,26 @@ function back() {
   }
 }
 
+function nextPage() {
+  if (state.pageIdx >= state.manifest.pages.length - 1) return;
+  state.pageIdx += 1;
+  state.panelIdx = 0;
+  state.textIdx = -1;
+  state.bridgeTo = -1;
+  state.shownBridges = new Set();
+  render();
+}
+
+function prevPage() {
+  if (state.pageIdx <= 0) return;
+  state.pageIdx -= 1;
+  state.panelIdx = 0;
+  state.textIdx = -1;
+  state.bridgeTo = -1;
+  state.shownBridges = new Set();
+  render();
+}
+
 function toggleFullPage() {
   state.fullPage = !state.fullPage;
   state.bridgeTo = -1;
@@ -341,6 +377,11 @@ function restartPanel() {
 
 function onKey(e) {
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+  if (e.shiftKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+    e.preventDefault();
+    (e.key === "ArrowRight" ? nextPage : prevPage)();
+    return;
+  }
   switch (e.key) {
     case " ":
     case "ArrowRight":

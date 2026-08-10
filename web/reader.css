@@ -69,6 +69,59 @@ html, body {
 #progress { font-variant-numeric: tabular-nums; }
 #hint { opacity: .6; }
 
+#progress-block {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-nav {
+  background: transparent;
+  border: none;
+  color: #9a9aa2;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 4px 6px;
+  line-height: 1;
+  border-radius: 4px;
+}
+.hud-nav:hover:not(:disabled) { color: #e5e5e7; background: #1a1a1c; }
+.hud-nav:disabled { opacity: .3; cursor: default; }
+
+/* Big side arrows that appear when we're viewing the whole page (either
+   via F full-page toggle or on a filler page). Positioned in the viewport
+   letterbox so they never overlap the artwork. */
+.page-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 56px;
+  height: 96px;
+  background: rgba(20, 20, 22, .6);
+  color: #e5e5e7;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 42px;
+  line-height: 1;
+  padding: 0;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 200ms ease, background 200ms ease;
+  pointer-events: none;
+}
+.page-nav[data-visible="true"] {
+  opacity: .55;
+  pointer-events: auto;
+}
+.page-nav[data-visible="true"]:hover:not(:disabled) {
+  opacity: 1;
+  background: rgba(20, 20, 22, .85);
+}
+.page-nav:disabled { opacity: .15 !important; cursor: default; }
+#page-nav-prev { left: 12px; }
+#page-nav-next { right: 12px; }
+
 #error {
   position: absolute;
   inset: 20px;
