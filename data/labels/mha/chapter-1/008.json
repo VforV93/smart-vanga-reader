@@ -1,0 +1,113 @@
+{
+  "version": "7.0.4",
+  "flags": {
+    "splash": true,
+    "double_spread": false
+  },
+  "shapes": [
+    {
+      "label": "panel",
+      "points": [
+        [
+          799.7934912420382,
+          32.698049363057336
+        ],
+        [
+          0.0,
+          1185.2103780058121
+        ]
+      ],
+      "group_id": 1,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "character",
+      "points": [
+        [
+          240.06605691056905,
+          357.2355606368564
+        ],
+        [
+          376.5360348915989,
+          513.5331978319783
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "character",
+      "points": [
+        [
+          628.3144901761517,
+          694.1099254742547
+        ],
+        [
+          371.26947831978316,
+          466.68466294037944
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "character",
+      "points": [
+        [
+          2.123560298102973,
+          520.7211212737128
+        ],
+        [
+          428.2435636856368,
+          1046.5669461382113
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "character",
+      "points": [
+        [
+          559.4946222899729,
+          707.7606283875339
+        ],
+        [
+          750.1175050813007,
+          1046.7680809620597
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    }
+  ],
+  "imagePath": "../../../raw/mha/chapter-1/008.webp",
+  "imageData": null,
+  "imageHeight": 1200,
+  "imageWidth": 800
+}

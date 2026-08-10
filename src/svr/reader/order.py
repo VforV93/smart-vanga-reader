@@ -37,6 +37,15 @@ from svr.labels.schema import Box
 # noise we see in Magi outputs.
 _CUT_TOLERANCE = 15.0
 
+# Row-first prior applied at the soft-cut fallback. The strict
+# edge-based cut already encodes this by trying horizontal before
+# vertical — the soft cut needs the same nudge or a page with a
+# many-narrow-panel layout can score its vertical center gap higher
+# than a real horizontal row split (regression: chapter 1 page 12).
+# 1.5 was chosen to fix page 12 without regressing page 30's tall-right
+# split (see test_big_panel_overlapping_left_column_still_reads_top_to_bottom).
+_HORIZONTAL_SOFT_BIAS = 1.5
+
 
 def _find_horizontal_cut(panels: list[Box]) -> float | None:
     """Return a y-coordinate splitting panels into a top and bottom group,
@@ -77,7 +86,9 @@ def _cx(p: Box) -> float:
     return (p.xyxy[0] + p.xyxy[2]) / 2
 
 
-def _find_center_gap_cut(panels: list[Box]) -> tuple[str, float] | None:
+def _find_center_gap_cut(
+    panels: list[Box], horizontal_bias: float = 1.0
+) -> tuple[str, float] | None:
     """Locate the biggest gap between panel *centers* on either axis.
 
     Returns ``("horizontal", y)`` or ``("vertical", x)``, whichever axis
@@ -89,6 +100,12 @@ def _find_center_gap_cut(panels: list[Box]) -> tuple[str, float] | None:
     a 1-pixel y-gap ties a 256-pixel x-gap and picks arbitrarily. Median
     normalization asks "is this gap large compared to a typical panel in
     this axis?", which correctly picks the vertical split.
+
+    ``horizontal_bias`` multiplies the horizontal score. Panel ordering
+    passes ``_HORIZONTAL_SOFT_BIAS`` to encode manga's row-first
+    convention; text-within-panel ordering uses the default 1.0 because
+    dialogue balloons often cluster into columns even when they also
+    happen to line up as rows.
     """
     if len(panels) < 2:
         return None
@@ -97,9 +114,9 @@ def _find_center_gap_cut(panels: list[Box]) -> tuple[str, float] | None:
     median_w = widths[len(widths) // 2]
     median_h = heights[len(heights) // 2]
     best: tuple[float, str, float] | None = None
-    for axis, get_center, median_dim in (
-        ("horizontal", _cy, median_h),
-        ("vertical", _cx, median_w),
+    for axis, get_center, median_dim, bias in (
+        ("horizontal", _cy, median_h, horizontal_bias),
+        ("vertical", _cx, median_w, 1.0),
     ):
         if median_dim <= 0:
             continue
@@ -113,7 +130,7 @@ def _find_center_gap_cut(panels: list[Box]) -> tuple[str, float] | None:
                 cut_pos = (centers[i - 1] + centers[i]) / 2
         if cut_pos is None:
             continue
-        score = max_gap / median_dim
+        score = (max_gap / median_dim) * bias
         if best is None or score > best[0]:
             best = (score, axis, cut_pos)
     if best is None:
@@ -138,8 +155,9 @@ def _recursive_cut(panels: list[Box]) -> list[Box]:
             return _recursive_cut(right) + _recursive_cut(left)
     # Strict edge-based cuts failed. Try a soft cut on panel centers — this
     # rescues layouts where a big panel's bbox overlaps neighbours but the
-    # centers still cluster clearly into columns or rows.
-    soft = _find_center_gap_cut(panels)
+    # centers still cluster clearly into columns or rows. Bias horizontal
+    # to match the row-first prior the strict cut already applies.
+    soft = _find_center_gap_cut(panels, horizontal_bias=_HORIZONTAL_SOFT_BIAS)
     if soft is not None:
         axis, cut = soft
         if axis == "horizontal":

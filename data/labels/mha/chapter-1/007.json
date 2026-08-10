@@ -1,0 +1,193 @@
+{
+  "version": "7.0.4",
+  "flags": {
+    "splash": false,
+    "double_spread": false
+  },
+  "shapes": [
+    {
+      "label": "panel",
+      "points": [
+        [
+          799.741301121372,
+          31.9601335751979
+        ],
+        [
+          498.6663093667546,
+          1186.5610570580475
+        ]
+      ],
+      "group_id": 1,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "panel",
+      "points": [
+        [
+          491.47221306068593,
+          32.326022427440634
+        ],
+        [
+          0.0,
+          1186.1491609748773
+        ]
+      ],
+      "group_id": 2,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "narration_box",
+      "points": [
+        [
+          665.3312582453826,
+          110.86329155672824
+        ],
+        [
+          725.0535949868073,
+          276.3738868733509
+        ]
+      ],
+      "group_id": 1,
+      "description": "1",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "speech_balloon",
+      "points": [
+        [
+          582.8155920184696,
+          319.60030507915565
+        ],
+        [
+          639.5592843007915,
+          407.5115435356201
+        ]
+      ],
+      "group_id": 1,
+      "description": "2",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "character",
+      "points": [
+        [
+          501.2481447889181,
+          203.9536609498681
+        ],
+        [
+          800.0,
+          1185.2429419921548
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "narration_box",
+      "points": [
+        [
+          326.09560521108176,
+          134.31625164907655
+        ],
+        [
+          445.4165979551451,
+          291.8133657651715
+        ]
+      ],
+      "group_id": 2,
+      "description": "1",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "speech_balloon",
+      "points": [
+        [
+          331.43964379947226,
+          507.5177275725594
+        ],
+        [
+          435.3623845646438,
+          663.7831876649077
+        ]
+      ],
+      "group_id": 2,
+      "description": "2",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "character",
+      "points": [
+        [
+          381.8756184036939,
+          507.2961329155673
+        ],
+        [
+          116.55982025065958,
+          310.3139429419525
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    },
+    {
+      "label": "character",
+      "points": [
+        [
+          229.11959927440626,
+          727.2314066622691
+        ],
+        [
+          481.11395118733503,
+          1186.643510883905
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {
+        "bleed": false
+      },
+      "mask": null
+    }
+  ],
+  "imagePath": "../../../raw/mha/chapter-1/007.webp",
+  "imageData": null,
+  "imageHeight": 1200,
+  "imageWidth": 800
+}

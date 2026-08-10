@@ -8,6 +8,7 @@ from pathlib import Path
 from dataclasses import replace
 
 from svr.eval.metrics import evaluate
+from svr.eval.order_metrics import evaluate_order
 from svr.labels.schema import TEXT_CLASSES, Annotation, Box, load_dir
 
 
@@ -36,6 +37,22 @@ def main(argv: list[str] | None = None) -> int:
             "detection quality from the balloon-type classification problem."
         ),
     )
+    parser.add_argument(
+        "--order",
+        action="store_true",
+        help=(
+            "Also score reading-order predictions. Reads panel/text ordering from "
+            "labelme's group_id (panel index; text→containing panel) and description "
+            "(text position within panel). Requires the ordering annotations to be "
+            "present in the GT — pages without them are skipped for this section."
+        ),
+    )
+    parser.add_argument(
+        "--order-iou",
+        type=float,
+        default=0.5,
+        help="IoU threshold used to match GT/pred boxes for order eval (default: 0.5).",
+    )
     args = parser.parse_args(argv)
 
     gt = load_dir(args.gt, kind="labelme")
@@ -62,6 +79,11 @@ def main(argv: list[str] | None = None) -> int:
         header = f"IoU >= {iou}" + ("  (text-any)" if args.text_any else "")
         print(f"\n=== {header} ===")
         print(report.format(only=classes))
+
+    if args.order:
+        order_report = evaluate_order(gt, pred, iou_threshold=args.order_iou)
+        print(f"\n=== reading order (match IoU >= {args.order_iou}) ===")
+        print(order_report.format())
     return 0
 
 

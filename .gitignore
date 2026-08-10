@@ -1,5 +1,13 @@
-# Data (raw manga pages, predictions, model weights)
-data/
+# Data (raw manga pages, predictions, model weights). Labels and
+# prediction JSONs are lightweight and drive the CI eval regression —
+# opt them back in below. Note: we ignore data/* (glob) rather than
+# data/ (the directory) so the negations below can re-include specific
+# subtrees; git won't descend into a fully-ignored directory.
+data/*
+!data/labels/
+!data/predictions/
+# Runtime job artifacts written by the FastAPI service.
+apps/api/data/
 models/
 runs/
 outputs/

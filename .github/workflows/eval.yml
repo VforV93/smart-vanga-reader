@@ -1,0 +1,141 @@
+name: eval
+
+on:
+  push:
+  pull_request:
+
+# The eval runs entirely on the committed label + prediction JSONs
+# under data/labels and data/predictions — no model, no torch, no
+# raw images required. Anything that changes svr.reader.order or
+# svr.eval.* will be caught here as a metric shift.
+
+jobs:
+  detection-and-order:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package (no heavy extras)
+        run: pip install -e .
+
+      - name: Sanity — labels + predictions are present
+        run: |
+          set -e
+          test -d data/labels/mha/chapter-1
+          test -d data/predictions/magi_v2/chapter-1
+          test -d data/predictions/magi_v2_raw_1.5x/chapter-1
+          test -d data/predictions/magi_v2_pp/chapter-1
+
+      - name: Run eval on all prediction sets
+        run: |
+          set -e
+          for pred in magi_v2 magi_v2_raw_1.5x magi_v2_pp; do
+            echo
+            echo "========================================================"
+            echo "  ${pred}"
+            echo "========================================================"
+            svr-eval \
+              --gt data/labels/mha/chapter-1 \
+              --pred data/predictions/${pred}/chapter-1 \
+              --iou 0.5 0.75 \
+              --order
+          done
+
+      # Regression floors. These are picked *below* the current best on
+      # the labeled 10-page set so a genuine improvement doesn't
+      # immediately fail CI. Tighten as the algorithm improves; loosen
+      # (with a note) if the labeled set changes materially.
+      - name: Enforce order regression floors
+        run: |
+          python - <<'PY'
+          import sys
+          from pathlib import Path
+          from svr.eval.order_metrics import evaluate_order
+          from svr.labels.schema import load_dir
+
+          FLOORS = {
+              # (pred_dir): (panel_tau_min, text_assign_min, text_tau_min)
+              "magi_v2":            (1.00, 1.00, 1.00),
+              "magi_v2_raw_1.5x":   (1.00, 1.00, 1.00),
+              "magi_v2_pp":         (1.00, 0.95, 0.90),
+          }
+          gt = load_dir(Path("data/labels/mha/chapter-1"), kind="labelme")
+
+          failed = []
+          for name, (p_min, a_min, t_min) in FLOORS.items():
+              pred = load_dir(
+                  Path(f"data/predictions/{name}/chapter-1"), kind="predictions"
+              )
+              r = evaluate_order(gt, pred)
+              actual = (
+                  r.panel_kendall_tau or 0.0,
+                  r.text_panel_assignment_acc or 0.0,
+                  r.text_kendall_tau or 0.0,
+              )
+              print(
+                  f"{name:20} panel_tau={actual[0]:.3f} (min {p_min})  "
+                  f"text_assign={actual[1]:.3f} (min {a_min})  "
+                  f"text_tau={actual[2]:.3f} (min {t_min})"
+              )
+              if actual[0] < p_min or actual[1] < a_min or actual[2] < t_min:
+                  failed.append(name)
+          if failed:
+              print()
+              print("Regression: floors breached for:", ", ".join(failed))
+              sys.exit(1)
+          PY
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e . pytest
+      - run: python -m pytest tests -q
+
+  # If the detector code changes (svr/detect/** or the shared label
+  # schema) but no prediction JSONs are updated in the same change,
+  # fail. The commit that touched detection is responsible for
+  # regenerating the baseline predictions the eval workflow scores
+  # against — otherwise the metrics reflect stale outputs.
+  predictions-freshness:
+    runs-on: ubuntu-latest
+    permissions:
+      # dorny/paths-filter calls the GitHub API to list a PR's changed
+      # files on pull_request events, which needs read access to PRs.
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # paths-filter needs history to diff against the base ref.
+          fetch-depth: 0
+
+      - id: changes
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            detector:
+              - 'src/svr/detect/**'
+              - 'src/svr/labels/schema.py'
+            predictions:
+              - 'data/predictions/**'
+
+      - name: Require prediction refresh alongside detector change
+        if: steps.changes.outputs.detector == 'true' && steps.changes.outputs.predictions != 'true'
+        run: |
+          echo "::error::Detector code changed (src/svr/detect/** or src/svr/labels/schema.py)"
+          echo "::error::but data/predictions/** was not updated in this change."
+          echo "::error::Regenerate the baselines and commit them:"
+          echo "::error::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2/chapter-1"
+          echo "::error::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2_raw_1.5x/chapter-1 --upsample 1.5"
+          echo "::error::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2_pp/chapter-1 --character-nms-iou 0.4 --text-nms-iou 0.4 --reclassify-balloons --upsample 1.5"
+          exit 1
