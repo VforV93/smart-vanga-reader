@@ -23,6 +23,7 @@ Notes:
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -48,11 +49,38 @@ _MAGI_KEYS: tuple[tuple[str, str, bool], ...] = (
 )
 
 
+@contextmanager
+def _magiv2_load_patches():
+    """Apply load settings Magi v2 doesn't expose but upstream libraries recommend.
+
+    * ``use_pretrained_backbone=False`` — Magi's checkpoint already includes the
+      detection ResNet weights. Preloading ImageNet weights during init is
+      redundant and fails noisily because transformers builds submodules on the
+      meta device (the source of the ``assign=True`` warnings).
+    * ``use_fast=False`` on TrOCR — the saved processor is slow; setting this
+      explicitly silences the transformers advisory without changing behaviour.
+    """
+    from transformers import TrOCRProcessor
+
+    orig_from_pretrained = TrOCRProcessor.from_pretrained.__func__
+
+    @classmethod
+    def trocr_from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
+        kwargs.setdefault("use_fast", False)
+        return orig_from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs)
+
+    TrOCRProcessor.from_pretrained = trocr_from_pretrained
+    try:
+        yield
+    finally:
+        TrOCRProcessor.from_pretrained = classmethod(orig_from_pretrained)
+
+
 def _load_model(device: str):
     # Imports live inside the function so the rest of svr can be imported
     # in environments where torch/transformers aren't installed.
     import torch
-    from transformers import AutoModel
+    from transformers import AutoConfig, AutoModel
 
     if device == "auto":
         if torch.cuda.is_available():
@@ -61,9 +89,14 @@ def _load_model(device: str):
             device = "mps"
         else:
             device = "cpu"
-    model = AutoModel.from_pretrained(
-        "ragavsachdeva/magiv2", trust_remote_code=True
-    ).to(device).eval()
+
+    config = AutoConfig.from_pretrained("ragavsachdeva/magiv2", trust_remote_code=True)
+    config.detection_model_config.use_pretrained_backbone = False
+
+    with _magiv2_load_patches():
+        model = AutoModel.from_pretrained(
+            "ragavsachdeva/magiv2", trust_remote_code=True, config=config
+        ).to(device).eval()
     return model, device
 
 
