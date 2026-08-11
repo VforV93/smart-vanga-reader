@@ -59,11 +59,16 @@ async def create_chapter(
         # "auto" only after weights are loaded. When the model hasn't been
         # warmed (dev with SVR_WARM_MODEL=false), fall back to "cpu" as a
         # placeholder — the field is metadata, not a runtime knob.
-        resolved_device = predictor._device or (
-            settings.device if settings.device in {"cuda", "mps", "cpu"} else "cpu"
-        )
+        raw_device = predictor._device
+        if raw_device is None:
+            resolved_device = (
+                settings.device if settings.device in {"cuda", "mps", "cpu"} else "cpu"
+            )
+        else:
+            # magi_v2 stores a str; magi_v3 stores a torch.device.
+            resolved_device = getattr(raw_device, "type", raw_device)
         model_info = ModelInfo(
-            name="magi_v2",
+            name=settings.detector,
             revision=getattr(predictor, "revision", "unknown") or "unknown",
             device=resolved_device,
         )

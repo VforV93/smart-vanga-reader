@@ -210,9 +210,9 @@ export interface components {
             /**
              * Name
              * @default magi_v2
-             * @constant
+             * @enum {string}
              */
-            name: "magi_v2";
+            name: "magi_v2" | "magi_v3";
             /**
              * Revision
              * @default unknown

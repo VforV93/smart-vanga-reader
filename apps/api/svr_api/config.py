@@ -12,8 +12,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# apps/api/svr_api/config.py -> svr_api -> api -> apps -> repo root.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 class Settings(BaseSettings):
@@ -24,22 +27,43 @@ class Settings(BaseSettings):
     )
 
     # ── Detector ─────────────────────────────────────────────────
+    detector: Literal["magi_v2", "magi_v3"] = Field(
+        default="magi_v3",
+        description="Which detector backend to load at startup.",
+    )
     device: Literal["auto", "cuda", "mps", "cpu"] = Field(
         default="auto",
-        description="Torch device passed to MagiV2Predictor.",
+        description="Torch device passed to the predictor.",
     )
     upsample: float = Field(
         default=1.0,
         ge=0.25,
         le=4.0,
-        description="MagiV2Predictor upsample factor.",
+        description="MagiV2Predictor upsample factor (ignored for magi_v3).",
+    )
+    magi_v3_adapter: Path | None = Field(
+        default=Path("models/finetune/magiv3-svr-v2/final/language_model"),
+        description=(
+            "LoRA adapter dir for magi_v3. None = stock magiv3 with native "
+            "prompt (panel/text/character/tail). Ignored when detector=magi_v2."
+        ),
+    )
+    magi_v3_dtype: Literal["auto", "fp16", "bf16", "fp32"] = Field(
+        default="auto",
+        description="Torch dtype for magi_v3. Ignored when detector=magi_v2.",
+    )
+    magi_v3_num_beams: int = Field(
+        default=3,
+        ge=1,
+        description="Beam width for magi_v3 decoding.",
     )
     warm_model: bool = Field(
         default=True,
         description=(
-            "If true, load Magi v2 into memory during FastAPI lifespan startup "
-            "so the first user request doesn't pay the cold-start cost. Set "
-            "to false for fast dev iteration when the model isn't needed."
+            "If true, load the detector into memory during FastAPI lifespan "
+            "startup so the first user request doesn't pay the cold-start "
+            "cost. Set to false for fast dev iteration when the model isn't "
+            "needed."
         ),
     )
 
@@ -68,6 +92,19 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("data_dir", "magi_v3_adapter", mode="after")
+    @classmethod
+    def _resolve_relative_to_repo_root(cls, value: Path | None) -> Path | None:
+        """Anchor relative paths to the repo root, not the process cwd.
+
+        ``dev-api`` runs uvicorn from ``apps/api/``, so a bare relative
+        path like ``models/...`` would otherwise resolve to
+        ``apps/api/models/...`` and silently fail to load.
+        """
+        if value is None or value.is_absolute():
+            return value
+        return _REPO_ROOT / value
 
 
 @lru_cache
