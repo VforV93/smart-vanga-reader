@@ -79,11 +79,14 @@ async def _build_predictor(settings: Settings):
     Preloading is off-loaded to a worker thread because it reads a ~1 GB
     model and would otherwise block the event loop.
     """
-    if settings.detector == "magi_v3":
+    if settings.detector in ("magi_v3", "magi_v3_vanilla"):
         from svr.detect.magi_v3 import MagiV3Predictor  # heavy import; keep lazy
 
+        adapter = (
+            settings.magi_v3_adapter if settings.detector == "magi_v3" else None
+        )
         predictor = MagiV3Predictor(
-            adapter_dir=settings.magi_v3_adapter,
+            adapter_dir=adapter,
             device=settings.device,
             dtype=settings.magi_v3_dtype,
             num_beams=settings.magi_v3_num_beams,

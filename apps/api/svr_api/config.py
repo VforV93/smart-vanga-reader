@@ -27,7 +27,10 @@ class Settings(BaseSettings):
     )
 
     # ── Detector ─────────────────────────────────────────────────
-    detector: Literal["magi_v2", "magi_v3"] = Field(
+    # `magi_v3` = fine-tuned adapter from SVR_MAGI_V3_ADAPTER.
+    # `magi_v3_vanilla` = stock magiv3 with its native taxonomy — much
+    #     faster (emits far fewer boxes) but no balloon / sfx classes.
+    detector: Literal["magi_v2", "magi_v3", "magi_v3_vanilla"] = Field(
         default="magi_v3",
         description="Which detector backend to load at startup.",
     )
