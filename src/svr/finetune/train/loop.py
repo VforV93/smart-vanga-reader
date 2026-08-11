@@ -259,78 +259,34 @@ def _run_detection_eval(
     pages_dir: Path,
     num_beams: int,
 ) -> dict[str, float]:
-    """Run inference on every labelled page + svr-eval under both views.
+    """magi_v3-specific wiring around the model-agnostic eval driver.
 
-    Returns a flat dict of wandb-loggable metrics. Two views:
-      - text-any    (panel/text/character super-classes)
-      - balloon-any (panel/balloon/character super-classes)
-
-    Reuses the exact production forward path via
-    :func:`svr.detect.magi_v3.generate_boxes_for_page`, so what the
-    trainer sees here matches what ``svr-detect magi_v3 --adapter <ckpt>``
-    would produce post-training.
+    Delegates the actual match-and-score work to
+    :func:`svr.eval.detection_eval.run_detection_eval`; all this
+    function does is build a per-image ``predict_boxes`` closure that
+    encapsulates magi_v3's fused-encoder forward pass. A future
+    magi_v4 (or any other detector) trainer plugs in its own closure
+    and gets the same wandb-loggable metric shape for free — nothing
+    in the eval module changes.
     """
-    from PIL import Image
-
     from svr.detect.magi_v3 import ensure_can_generate, generate_boxes_for_page
-    from svr.eval.cli import _collapse_balloon, _collapse_text
-    from svr.eval.metrics import evaluate
+    from svr.eval.detection_eval import run_detection_eval
     from svr.finetune.train.format import CATEGORY_MAP, TRAIN_PROMPT
-    from svr.labels.schema import Annotation, load_dir
 
     ensure_can_generate(model)
     model.eval()
 
-    gt = load_dir(gt_dir, kind="labelme")
-    if not gt:
-        print(f"[eval] no labelme JSONs under {gt_dir}, skipping detection eval")
-        return {}
-
-    pred: dict[str, Annotation] = {}
-    for image_name, gt_ann in gt.items():
-        # gt image name is a basename like "007.webp"; try it first, then
-        # the same stem with other extensions in case the label was written
-        # against a different image format than what's on disk.
-        candidates = [pages_dir / image_name]
-        stem = Path(image_name).stem
-        candidates.extend(pages_dir / f"{stem}{ext}" for ext in (".webp", ".jpg", ".jpeg", ".png"))
-        img_path = next((p for p in candidates if p.exists()), None)
-        if img_path is None:
-            continue
-        image = Image.open(img_path).convert("RGB")
-        boxes = generate_boxes_for_page(
+    def predict_boxes(image):
+        return generate_boxes_for_page(
             model, processor, device, image,
             prompt=TRAIN_PROMPT, category_map=CATEGORY_MAP,
             num_beams=num_beams,
         )
-        pred[image_name] = Annotation(
-            image=image_name, width=image.size[0], height=image.size[1], boxes=boxes
-        )
 
-    model.train()
-
-    if not pred:
-        print("[eval] no pages could be matched between GT and images dir")
-        return {}
-
-    metrics: dict[str, float] = {}
-    for view_name, merge_fn, cls_key in [
-        ("text_any", _collapse_text, "text"),
-        ("balloon_any", _collapse_balloon, "balloon"),
-    ]:
-        gt_v = {k: merge_fn(v) for k, v in gt.items()}
-        pred_v = {k: merge_fn(v) for k, v in pred.items()}
-        classes = ("panel", cls_key, "character")
-        rep = evaluate(gt_v, pred_v, iou_threshold=0.5, classes=classes)
-        metrics[f"eval/{view_name}/mAP"] = rep.map
-        for cls in classes:
-            m = rep.per_class.get(cls)
-            if m is None:
-                continue
-            metrics[f"eval/{view_name}/{cls}/precision"] = m.precision
-            metrics[f"eval/{view_name}/{cls}/recall"] = m.recall
-            metrics[f"eval/{view_name}/{cls}/AP"] = m.ap
-    return metrics
+    try:
+        return run_detection_eval(predict_boxes, gt_dir, pages_dir)
+    finally:
+        model.train()
 
 
 def _log_detection_eval(model, processor, device, train_cfg, step, run, tag_prefix="") -> None:
