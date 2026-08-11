@@ -46,6 +46,17 @@ class TrainConfig:
     wandb_project: str = "smart-vanga-reader"
     wandb_run_name: str | None = None
     seed: int = 0
+    # Detection eval — runs generation on labelled pages, scores under
+    # --text-any + --balloon-any views, logs to wandb. Skipped if
+    # eval_gt_dir is None. The v2 sweep proved val LM loss is a lossy
+    # proxy for real detection quality — this closes the gap.
+    eval_gt_dir: Path | None = None      # labelme dir (e.g. data/labels/mha/chapter-1)
+    eval_pages_dir: Path | None = None   # raw pages dir matching the GT (e.g. data/raw/mha/chapter-1)
+    eval_num_beams: int = 3
+    # If True, run detection eval at every save_every checkpoint AND at
+    # final. If False, only at final. Detection eval on ~10 pages costs
+    # roughly 10-15 min at num_beams=3 on an A10G.
+    eval_at_checkpoints: bool = True
 
 
 def _init_wandb(train_cfg: TrainConfig, model_cfg: MagiV3ModelConfig, data_cfg: Manga109sTrainConfig):
@@ -221,13 +232,129 @@ def run(
 
                 if train_cfg.save_every and global_step % train_cfg.save_every == 0:
                     _save(model, processor, train_cfg.out_dir / f"step-{global_step}")
+                    if train_cfg.eval_at_checkpoints:
+                        _log_detection_eval(
+                            model, processor, device, train_cfg, global_step, run
+                        )
 
     _save(model, processor, train_cfg.out_dir / "final")
 
     if val_ds is not None:
         _log_val_loss(model, val_ds, collator, device, global_step, run, tag="val/loss_final")
+    # Always run detection eval at the end (regardless of eval_at_checkpoints).
+    # Uses a distinct "final/" tag prefix so it doesn't overwrite the last
+    # per-checkpoint eval on the same wandb step.
+    _log_detection_eval(
+        model, processor, device, train_cfg, global_step, run, tag_prefix="final/"
+    )
     if run is not None:
         run.finish()
+
+
+def _run_detection_eval(
+    model,
+    processor,
+    device,
+    gt_dir: Path,
+    pages_dir: Path,
+    num_beams: int,
+) -> dict[str, float]:
+    """Run inference on every labelled page + svr-eval under both views.
+
+    Returns a flat dict of wandb-loggable metrics. Two views:
+      - text-any    (panel/text/character super-classes)
+      - balloon-any (panel/balloon/character super-classes)
+
+    Reuses the exact production forward path via
+    :func:`svr.detect.magi_v3.generate_boxes_for_page`, so what the
+    trainer sees here matches what ``svr-detect magi_v3 --adapter <ckpt>``
+    would produce post-training.
+    """
+    from PIL import Image
+
+    from svr.detect.magi_v3 import ensure_can_generate, generate_boxes_for_page
+    from svr.eval.cli import _collapse_balloon, _collapse_text
+    from svr.eval.metrics import evaluate
+    from svr.finetune.train.format import CATEGORY_MAP, TRAIN_PROMPT
+    from svr.labels.schema import Annotation, load_dir
+
+    ensure_can_generate(model)
+    model.eval()
+
+    gt = load_dir(gt_dir, kind="labelme")
+    if not gt:
+        print(f"[eval] no labelme JSONs under {gt_dir}, skipping detection eval")
+        return {}
+
+    pred: dict[str, Annotation] = {}
+    for image_name, gt_ann in gt.items():
+        # gt image name is a basename like "007.webp"; try it first, then
+        # the same stem with other extensions in case the label was written
+        # against a different image format than what's on disk.
+        candidates = [pages_dir / image_name]
+        stem = Path(image_name).stem
+        candidates.extend(pages_dir / f"{stem}{ext}" for ext in (".webp", ".jpg", ".jpeg", ".png"))
+        img_path = next((p for p in candidates if p.exists()), None)
+        if img_path is None:
+            continue
+        image = Image.open(img_path).convert("RGB")
+        boxes = generate_boxes_for_page(
+            model, processor, device, image,
+            prompt=TRAIN_PROMPT, category_map=CATEGORY_MAP,
+            num_beams=num_beams,
+        )
+        pred[image_name] = Annotation(
+            image=image_name, width=image.size[0], height=image.size[1], boxes=boxes
+        )
+
+    model.train()
+
+    if not pred:
+        print("[eval] no pages could be matched between GT and images dir")
+        return {}
+
+    metrics: dict[str, float] = {}
+    for view_name, merge_fn, cls_key in [
+        ("text_any", _collapse_text, "text"),
+        ("balloon_any", _collapse_balloon, "balloon"),
+    ]:
+        gt_v = {k: merge_fn(v) for k, v in gt.items()}
+        pred_v = {k: merge_fn(v) for k, v in pred.items()}
+        classes = ("panel", cls_key, "character")
+        rep = evaluate(gt_v, pred_v, iou_threshold=0.5, classes=classes)
+        metrics[f"eval/{view_name}/mAP"] = rep.map
+        for cls in classes:
+            m = rep.per_class.get(cls)
+            if m is None:
+                continue
+            metrics[f"eval/{view_name}/{cls}/precision"] = m.precision
+            metrics[f"eval/{view_name}/{cls}/recall"] = m.recall
+            metrics[f"eval/{view_name}/{cls}/AP"] = m.ap
+    return metrics
+
+
+def _log_detection_eval(model, processor, device, train_cfg, step, run, tag_prefix="") -> None:
+    if train_cfg.eval_gt_dir is None or train_cfg.eval_pages_dir is None:
+        return
+    print(f"[det-eval step {step}] running on {train_cfg.eval_gt_dir}", flush=True)
+    t0 = time.time()
+    metrics = _run_detection_eval(
+        model, processor, device,
+        train_cfg.eval_gt_dir, train_cfg.eval_pages_dir,
+        train_cfg.eval_num_beams,
+    )
+    if not metrics:
+        return
+    tag_prefixed = {f"{tag_prefix}{k}" if tag_prefix else k: v for k, v in metrics.items()}
+    text_mAP = tag_prefixed.get(f"{tag_prefix}eval/text_any/mAP") or metrics.get("eval/text_any/mAP")
+    balloon_mAP = tag_prefixed.get(f"{tag_prefix}eval/balloon_any/mAP") or metrics.get("eval/balloon_any/mAP")
+    print(
+        f"[det-eval step {step}] text-any mAP={text_mAP:.3f}  "
+        f"balloon-any mAP={balloon_mAP:.3f}  ({time.time() - t0:.0f}s)",
+        flush=True,
+    )
+    if run is not None:
+        run.log(tag_prefixed, step=step)
 
 
 def _log_val_loss(model, val_ds, collator, device, step: int, run, tag: str = "val/loss") -> None:

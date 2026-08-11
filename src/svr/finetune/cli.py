@@ -110,6 +110,32 @@ def _add_train(sub: argparse._SubParsersAction) -> None:
     # wandb
     p.add_argument("--wandb-project", default="smart-vanga-reader")
     p.add_argument("--wandb-run-name", default=None)
+    # Detection eval — real mAP against a labelled set, logged to wandb.
+    # Skipped when --eval-gt-dir is omitted.
+    p.add_argument(
+        "--eval-gt-dir", type=Path, default=None,
+        help=(
+            "Directory of LabelMe JSON ground truth (e.g. data/labels/mha/chapter-1). "
+            "When set, the trainer runs detection inference + svr-eval on this set "
+            "at every checkpoint save + at final, and logs per-class P/R/AP under "
+            "eval/text_any/* and eval/balloon_any/* to wandb."
+        ),
+    )
+    p.add_argument(
+        "--eval-pages-dir", type=Path, default=None,
+        help="Raw page images matching --eval-gt-dir (e.g. data/raw/mha/chapter-1).",
+    )
+    p.add_argument(
+        "--eval-num-beams", type=int, default=3,
+        help="Beam width for detection-eval generation (default 3, matches production).",
+    )
+    p.add_argument(
+        "--no-eval-at-checkpoints", action="store_true",
+        help=(
+            "Skip detection eval at every save_every checkpoint. Still runs once at final. "
+            "Set this when save_every is small and each eval would meaningfully slow training."
+        ),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -192,6 +218,10 @@ def main(argv: list[str] | None = None) -> int:
             wandb_project=args.wandb_project,
             wandb_run_name=args.wandb_run_name,
             seed=args.seed,
+            eval_gt_dir=args.eval_gt_dir,
+            eval_pages_dir=args.eval_pages_dir,
+            eval_num_beams=args.eval_num_beams,
+            eval_at_checkpoints=not args.no_eval_at_checkpoints,
         )
         run(data_cfg, model_cfg, train_cfg)
         return 0

@@ -79,6 +79,96 @@ def _parse_generation(
     return out
 
 
+def ensure_can_generate(model) -> None:
+    """Idempotently make a magiv3 model ready for ``.generate(...)``.
+
+    transformers>=4.50 dropped ``generate`` from ``PreTrainedModel``,
+    and magiv3's ``Florence2LanguageForConditionalGeneration`` doesn't
+    explicitly declare ``GenerationMixin`` — so ``lm.generate(...)``
+    raises AttributeError. Mix it in on the fly against the running
+    instance's class, and give it a default GenerationConfig
+    (``generation_config`` defaults to None otherwise, which trips
+    ``_prepare_generation_config`` at the first generate call).
+
+    Safe to call multiple times; the isinstance check makes it a no-op
+    once patched.
+    """
+    from transformers import GenerationConfig
+    from transformers.generation import GenerationMixin
+
+    peft_lm = getattr(model, "language_model", model)
+    try:
+        from peft import PeftModel
+        is_peft = isinstance(peft_lm, PeftModel)
+    except ImportError:
+        is_peft = False
+    inner_lm = peft_lm.base_model.model if is_peft else peft_lm
+
+    lm_cls = inner_lm.__class__
+    if not issubclass(lm_cls, GenerationMixin):
+        inner_lm.__class__ = type(
+            lm_cls.__name__, (lm_cls, GenerationMixin), {}
+        )
+    if getattr(inner_lm, "generation_config", None) is None:
+        inner_lm.generation_config = GenerationConfig.from_model_config(inner_lm.config)
+
+
+def generate_boxes_for_page(
+    model,
+    processor,
+    device,
+    image: Image.Image,
+    prompt: str,
+    category_map: dict[str, str],
+    *,
+    num_beams: int = 3,
+    max_new_tokens: int = 1024,
+) -> list[Box]:
+    """Run one page through magiv3's fused encoder + language decoder.
+
+    Assumes ``model`` is already loaded, on ``device``, in ``.eval()``
+    mode, and has been through :func:`ensure_can_generate`. Same
+    forward path as :meth:`MagiV3Predictor.predict_pages`, factored
+    out so the trainer can call it without instantiating a Predictor.
+    """
+    import torch
+
+    peft_lm = getattr(model, "language_model", model)
+    try:
+        from peft import PeftModel
+        is_peft = isinstance(peft_lm, PeftModel)
+    except ImportError:
+        is_peft = False
+    inner_lm = peft_lm.base_model.model if is_peft else peft_lm
+
+    w, h = image.size
+    batch = processor(
+        batch_input_text=[prompt],
+        batch_input_list_of_list_of_bboxes=[[]],
+        batch_images=[image],
+        padding=True, truncation=True,
+        max_input_length_including_image_tokens=1024,
+        max_output_length=1024,
+        return_tensors="pt", dtype=model.dtype, device=device,
+    )
+    with torch.no_grad():
+        image_features = model._encode_image(batch["pixel_values"])
+        txt_embeds = inner_lm.get_input_embeddings()(batch["input_ids"])
+        inputs_embeds, fused_attn = model._merge_input_ids_with_image_features(
+            image_features, txt_embeds
+        )
+        gen = peft_lm.generate(
+            inputs_embeds=inputs_embeds,
+            attention_mask=fused_attn.to(inputs_embeds.dtype),
+            max_new_tokens=max_new_tokens,
+            num_beams=num_beams,
+            do_sample=False,
+            use_cache=False,
+        )
+    text = processor.tokenizer.batch_decode(gen, skip_special_tokens=False)[0]
+    return _parse_generation(text, (w, h), category_map)
+
+
 def _resolve_device(device: str):
     import torch
 
@@ -168,35 +258,7 @@ class MagiV3Predictor:
             self._cat_map = _BASE_CATEGORY_MAP
 
         model = model.to(device).eval()
-
-        # transformers>=4.50 dropped ``generate`` from ``PreTrainedModel``,
-        # and magiv3's ``Florence2LanguageForConditionalGeneration`` doesn't
-        # explicitly declare ``GenerationMixin`` — so ``lm.generate(...)``
-        # raises AttributeError. Mix it in on the fly against the running
-        # instance's class, and give it a default GenerationConfig
-        # (``generation_config`` defaults to None otherwise, which trips
-        # ``_prepare_generation_config`` at the first generate call).
-        from transformers import GenerationConfig
-        from transformers.generation import GenerationMixin
-
-        peft_lm = getattr(model, "language_model", model)
-        # ``peft_lm`` is either a ``PeftModel`` (adapter mode) or the
-        # raw ``Florence2LanguageForConditionalGeneration`` (base mode).
-        # Both have a ``base_model`` attribute — but only peft's has an
-        # inner ``.model`` that unwraps to the real HF module.
-        try:
-            from peft import PeftModel
-            is_peft = isinstance(peft_lm, PeftModel)
-        except ImportError:
-            is_peft = False
-        inner_lm = peft_lm.base_model.model if is_peft else peft_lm
-        lm_cls = inner_lm.__class__
-        if not issubclass(lm_cls, GenerationMixin):
-            inner_lm.__class__ = type(
-                lm_cls.__name__, (lm_cls, GenerationMixin), {}
-            )
-        if getattr(inner_lm, "generation_config", None) is None:
-            inner_lm.generation_config = GenerationConfig.from_model_config(inner_lm.config)
+        ensure_can_generate(model)
 
         self._model = model
         self._processor = processor
@@ -205,70 +267,25 @@ class MagiV3Predictor:
     def predict_pages(self, pages: Iterable[Path]) -> list[Annotation]:
         """Run the (possibly adapter-loaded) model on each page.
 
-        We reproduce magiv3's fused-encoder input path (image features
-        merged with prompt token embeddings) and call
-        ``language_model.generate`` directly, because the top-level
-        ``forward`` returns association matrices instead of the
-        Seq2Seq output ``.generate`` expects.
+        Uses the shared :func:`generate_boxes_for_page` for the actual
+        forward pass so the trainer's mid-training eval sees the exact
+        same pipeline as production inference.
         """
-        import torch
-
         self._ensure_loaded()
-        model = self._model
-        processor = self._processor
         anns: list[Annotation] = []
-
-        peft_lm = getattr(model, "language_model", model)
-        # ``peft_lm`` is either a ``PeftModel`` (adapter mode) or the
-        # raw ``Florence2LanguageForConditionalGeneration`` (base mode).
-        # Both have a ``base_model`` attribute — but only peft's has an
-        # inner ``.model`` that unwraps to the real HF module.
-        try:
-            from peft import PeftModel
-            is_peft = isinstance(peft_lm, PeftModel)
-        except ImportError:
-            is_peft = False
-        inner_lm = peft_lm.base_model.model if is_peft else peft_lm
-
         for path in pages:
             image = Image.open(path).convert("RGB")
             w, h = image.size
-
-            batch = processor(
-                batch_input_text=[self._prompt],
-                batch_input_list_of_list_of_bboxes=[[]],
-                batch_images=[image],
-                padding=True,
-                truncation=True,
-                max_input_length_including_image_tokens=1024,
-                max_output_length=1024,
-                return_tensors="pt",
-                dtype=model.dtype,
-                device=self._device,
+            boxes = generate_boxes_for_page(
+                self._model,
+                self._processor,
+                self._device,
+                image,
+                self._prompt,
+                self._cat_map,
+                num_beams=self.num_beams,
+                max_new_tokens=self.max_new_tokens,
             )
-            with torch.no_grad():
-                image_features = model._encode_image(batch["pixel_values"])
-                txt_embeds = inner_lm.get_input_embeddings()(batch["input_ids"])
-                inputs_embeds, fused_attn = model._merge_input_ids_with_image_features(
-                    image_features, txt_embeds
-                )
-                # ``use_cache=False`` sidesteps a bug in magiv3's
-                # ``prepare_inputs_for_generation``: it dereferences
-                # ``past_key_values[0][0].shape`` unconditionally, which
-                # crashes on the first decoding step under transformers
-                # 4.57 (past_key_values starts as an empty DynamicCache).
-                # Turning off KV caching costs decode speed but avoids
-                # editing the trust_remote_code module.
-                gen = peft_lm.generate(
-                    inputs_embeds=inputs_embeds,
-                    attention_mask=fused_attn.to(inputs_embeds.dtype),
-                    max_new_tokens=self.max_new_tokens,
-                    num_beams=self.num_beams,
-                    do_sample=False,
-                    use_cache=False,
-                )
-            text = processor.tokenizer.batch_decode(gen, skip_special_tokens=False)[0]
-            boxes = _parse_generation(text, (w, h), self._cat_map)
             boxes = self._postprocess(boxes)
             anns.append(Annotation(image=path.name, width=w, height=h, boxes=boxes))
         return anns
