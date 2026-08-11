@@ -107,6 +107,11 @@ class MagiV3Predictor:
     dtype: str = "auto"
     num_beams: int = 3
     max_new_tokens: int = 1024
+    # Post-process: drop text boxes contained by this fraction inside a
+    # balloon. 0.0 disables. Only meaningful in adapter mode (base magiv3
+    # doesn't emit "balloon"). Defaults on because leaving both causes
+    # a text/balloon double-prediction on every speech bubble.
+    text_in_balloon_suppression: float = 0.8
     _model: object = field(default=None, init=False, repr=False)
     _processor: object = field(default=None, init=False, repr=False)
     _device: object = field(default=None, init=False, repr=False)
@@ -260,6 +265,12 @@ class MagiV3Predictor:
                 )
             text = processor.tokenizer.batch_decode(gen, skip_special_tokens=False)[0]
             boxes = _parse_generation(text, (w, h), self._cat_map)
+            if self.adapter_dir is not None and self.text_in_balloon_suppression > 0.0:
+                from svr.detect.postprocess import suppress_text_inside_balloon
+
+                boxes = suppress_text_inside_balloon(
+                    boxes, containment_threshold=self.text_in_balloon_suppression
+                )
             anns.append(Annotation(image=path.name, width=w, height=h, boxes=boxes))
         return anns
 

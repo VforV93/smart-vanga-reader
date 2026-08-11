@@ -63,6 +63,51 @@ def _box_intersection(
     return iw * ih
 
 
+def suppress_text_inside_balloon(
+    boxes: list[Box],
+    *,
+    containment_threshold: float = 0.8,
+    text_cls: str = "text",
+    balloon_cls: str = "balloon",
+) -> list[Box]:
+    """Drop text boxes whose area is mostly contained inside a balloon.
+
+    magi_v3's fine-tune emits BOTH a tight ``text`` box AND a surrounding
+    ``balloon`` region for the same speech bubble. Downstream scoring
+    against balloon-region ground truth (svr-eval's speech_balloon
+    labels, MHA-style) then sees each region matched twice — one TP,
+    one FP — halving precision.
+
+    Rule: for each text box, if at least ``containment_threshold`` of
+    its area lies inside any balloon box, drop the text. Balloons are
+    the canonical region (they include their text), and floating text
+    outside every balloon (e.g. chapter titles, untethered captions)
+    is preserved.
+
+    Class-scoped: does not affect ``sfx``, ``character``, ``face``,
+    or ``panel``.
+    """
+    balloons = [b for b in boxes if b.cls == balloon_cls]
+    if not balloons or containment_threshold <= 0.0:
+        return list(boxes)
+    kept: list[Box] = []
+    for b in boxes:
+        if b.cls != text_cls:
+            kept.append(b)
+            continue
+        area = _box_area(b.xyxy)
+        if area <= 0:
+            continue
+        contained = False
+        for ball in balloons:
+            if _box_intersection(b.xyxy, ball.xyxy) / area >= containment_threshold:
+                contained = True
+                break
+        if not contained:
+            kept.append(b)
+    return kept
+
+
 def suppress_contained_boxes(
     boxes: list[Box], containment_threshold: float = 0.8
 ) -> list[Box]:

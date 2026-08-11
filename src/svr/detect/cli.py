@@ -86,6 +86,15 @@ def main(argv: list[str] | None = None) -> int:
         "--num-beams", type=int, default=3,
         help="Beam width for greedy-with-beams decoding (magiv3's default).",
     )
+    p_magi3.add_argument(
+        "--text-in-balloon-suppression", type=float, default=0.8,
+        help=(
+            "Adapter mode only: drop a `text` box when at least this fraction "
+            "of its area lies inside a `balloon`. Pass 0 to keep both. Default "
+            "0.8 mirrors the ratio that separates real duplicates from "
+            "genuinely floating text (titles, captions outside balloons)."
+        ),
+    )
 
     args = parser.parse_args(argv)
     if args.model == "magi_v2" and args.reclassify_balloons:
@@ -122,6 +131,7 @@ def main(argv: list[str] | None = None) -> int:
             device=args.device,
             dtype=args.dtype,
             num_beams=args.num_beams,
+            text_in_balloon_suppression=args.text_in_balloon_suppression,
         )
         anns = predictor.predict_pages(pages)
         written = write_predictions(anns, args.out)
