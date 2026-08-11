@@ -61,6 +61,32 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    p_magi3 = sub.add_parser(
+        "magi_v3",
+        help="Magi v3 (ragavsachdeva/magiv3), optionally with our LoRA adapter.",
+    )
+    p_magi3.add_argument("--pages", type=Path, required=True, help="Directory of page images")
+    p_magi3.add_argument("--out", type=Path, required=True, help="Output directory for JSON")
+    p_magi3.add_argument(
+        "--adapter", type=Path, default=None,
+        help=(
+            "LoRA adapter directory written by `svr-finetune train` "
+            "(e.g. models/finetune/magiv3-svr-v1/final/language_model). "
+            "If omitted, runs stock magiv3 with its native prompt "
+            "(panel/text/character/tail) instead of our extended taxonomy."
+        ),
+    )
+    p_magi3.add_argument(
+        "--device", default="auto", choices=["auto", "cuda", "mps", "cpu"],
+    )
+    p_magi3.add_argument(
+        "--dtype", default="auto", choices=["auto", "fp16", "bf16", "fp32"],
+    )
+    p_magi3.add_argument(
+        "--num-beams", type=int, default=3,
+        help="Beam width for greedy-with-beams decoding (magiv3's default).",
+    )
+
     args = parser.parse_args(argv)
     if args.model == "magi_v2" and args.reclassify_balloons:
         args.expand_balloons = True
@@ -81,6 +107,21 @@ def main(argv: list[str] | None = None) -> int:
             expand_balloons=args.expand_balloons,
             reclassify_balloons=args.reclassify_balloons,
             upsample=args.upsample,
+        )
+        anns = predictor.predict_pages(pages)
+        written = write_predictions(anns, args.out)
+        total_boxes = sum(len(a.boxes) for a in anns)
+        print(f"wrote {len(written)} files, {total_boxes} boxes")
+        return 0
+
+    if args.model == "magi_v3":
+        from svr.detect.magi_v3 import MagiV3Predictor, write_predictions
+
+        predictor = MagiV3Predictor(
+            adapter_dir=args.adapter,
+            device=args.device,
+            dtype=args.dtype,
+            num_beams=args.num_beams,
         )
         anns = predictor.predict_pages(pages)
         written = write_predictions(anns, args.out)

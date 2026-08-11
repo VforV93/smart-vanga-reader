@@ -61,7 +61,10 @@ _EVAL_PSEUDO_CLASSES: frozenset[str] = frozenset({"text"})
 # when converting third-party datasets whose taxonomies don't map cleanly
 # to CLASSES: "balloon" is a container region (from MS92 masks), "face"
 # is Manga109's face-vs-body split we preserve as extra supervision.
-_FINETUNE_PSEUDO_CLASSES: frozenset[str] = frozenset({"balloon", "face"})
+# "tail" is emitted by base magi_v3 (speech-bubble tail) — retained so
+# base-mode predictions can round-trip through our schema even though
+# our downstream doesn't act on it yet.
+_FINETUNE_PSEUDO_CLASSES: frozenset[str] = frozenset({"balloon", "face", "tail"})
 _VALID_BOX_CLASSES: frozenset[str] = (
     CLASS_SET | _EVAL_PSEUDO_CLASSES | _FINETUNE_PSEUDO_CLASSES
 )
