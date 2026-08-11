@@ -87,20 +87,33 @@ def main(argv: list[str] | None = None) -> int:
         help="Beam width for greedy-with-beams decoding (magiv3's default).",
     )
     p_magi3.add_argument(
-        "--text-in-balloon-suppression", type=float, default=0.8,
+        "--text-in-balloon-suppression", type=float, default=0.0,
         help=(
-            "Adapter mode only: drop a `text` box when at least this fraction "
-            "of its area lies inside a `balloon`. Pass 0 to keep both. Default "
-            "0.8 mirrors the ratio that separates real duplicates from "
-            "genuinely floating text (titles, captions outside balloons)."
+            "Compatibility op for legacy single-labeled GT. Adapter mode "
+            "only. Drops a `text` box when at least this fraction of its "
+            "area lies inside a `balloon`. Default 0 (disabled) — with "
+            "the current MHA dual-label GT (text + balloon annotated "
+            "separately), enabling this destroys legitimate text "
+            "detections. Only turn on (~0.8) for datasets that label "
+            "the balloon region only."
         ),
     )
     p_magi3.add_argument(
         "--nms-iou", type=float, default=None,
         help=(
             "Per-class NMS IoU threshold applied to every non-panel class "
-            "(text/balloon/sfx/character/face). Not applied to panels — "
-            "panel NMS at any reasonable threshold merges adjacent panels."
+            "(text/balloon/sfx/character/face). Purely within-class — "
+            "never compares text vs balloon or face vs character. "
+            "Panels use --panel-nms-iou instead."
+        ),
+    )
+    p_magi3.add_argument(
+        "--panel-nms-iou", type=float, default=0.85,
+        help=(
+            "IoU threshold for deduping true duplicate panel predictions "
+            "without merging legitimate adjacent panels. Default 0.85 — "
+            "adjacent panels rarely exceed 0.2 IoU with a neighbor, so "
+            "0.85 targets only near-duplicates. Set to 1.0 to disable."
         ),
     )
 
@@ -141,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             num_beams=args.num_beams,
             text_in_balloon_suppression=args.text_in_balloon_suppression,
             nms_iou=args.nms_iou,
+            panel_nms_iou=args.panel_nms_iou,
         )
         anns = predictor.predict_pages(pages)
         written = write_predictions(anns, args.out)

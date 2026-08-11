@@ -198,14 +198,22 @@ class MagiV3Predictor:
     num_beams: int = 3
     max_new_tokens: int = 1024
     # Post-process: drop text boxes contained by this fraction inside a
-    # balloon. 0.0 disables. Only meaningful in adapter mode (base magiv3
-    # doesn't emit "balloon"). Defaults on because leaving both causes
-    # a text/balloon double-prediction on every speech bubble.
-    text_in_balloon_suppression: float = 0.8
-    # Per-class NMS IoU threshold (None = disabled). Applies to all
-    # emitted classes except panel (panels are well-separated by
-    # construction; NMS on them would drop legitimate adjacent panels).
+    # balloon. 0.0 disables (default). See the docstring on
+    # ``suppress_text_inside_balloon`` — with dual-labeled GT (text +
+    # balloon both annotated), enabling this destroys legitimate text
+    # detections. Only turn on for legacy single-label GT.
+    text_in_balloon_suppression: float = 0.0
+    # Per-class NMS IoU threshold for text/balloon/sfx/character/face
+    # (None = disabled). Purely per-class — never compares boxes of
+    # different classes, so text vs balloon / face vs character are
+    # left alone (both meaningful in the dual-label taxonomy).
     nms_iou: float | None = None
+    # Panel dedupe threshold — separate from ``nms_iou`` because panels
+    # need a much higher threshold. Adjacent panels sit edge-to-edge
+    # and rarely exceed ~0.2 IoU with a neighbor; a true duplicate
+    # panel prediction overlaps at ~1.0. 0.85 kills genuine dupes
+    # without merging any legitimate panel pair. Set to 1.0 to disable.
+    panel_nms_iou: float = 0.85
     _model: object = field(default=None, init=False, repr=False)
     _processor: object = field(default=None, init=False, repr=False)
     _device: object = field(default=None, init=False, repr=False)
@@ -293,12 +301,24 @@ class MagiV3Predictor:
     def _postprocess(self, boxes: list[Box]) -> list[Box]:
         """Apply the configured post-processing chain.
 
-        Order matters:
-          1. text-in-balloon suppression (adapter mode only) — drops
-             per-bubble text/balloon duplicates before NMS considers them.
-          2. per-class NMS on every non-panel class — dedupes near-copies
-             within the same class. Panels are left alone because NMS at
-             any reasonable IoU threshold would merge adjacent panels.
+        Semantic model magi_v3 was trained under: ``text`` and
+        ``balloon`` are DISTINCT annotations for the same physical
+        speech bubble (tight text bbox + balloon shape), NOT
+        duplicates. Same for ``face`` inside ``character`` (both are
+        meaningful). Cross-class suppression between any of those
+        pairs would destroy legitimate detections, so we don't do it
+        by default.
+
+        Order of ops:
+          1. text-in-balloon suppression — off by default. Enable
+             ONLY for legacy single-label GT that doesn't dual-label
+             text and balloon. See suppress_text_inside_balloon.
+          2. per-class NMS on text/balloon/sfx/character/face —
+             opt-in via ``nms_iou``. Dedupes near-copies WITHIN each
+             class. Never compares across classes.
+          3. panel NMS at ``panel_nms_iou`` (default 0.85) — kills
+             true duplicate panels while safely preserving the low-
+             IoU overlaps that adjacent panels naturally have.
         """
         from svr.detect.postprocess import nms_per_class, suppress_text_inside_balloon
 
@@ -306,11 +326,13 @@ class MagiV3Predictor:
             boxes = suppress_text_inside_balloon(
                 boxes, containment_threshold=self.text_in_balloon_suppression
             )
+        panels = [b for b in boxes if b.cls == "panel"]
+        others = [b for b in boxes if b.cls != "panel"]
         if self.nms_iou is not None:
-            panels = [b for b in boxes if b.cls == "panel"]
-            others = nms_per_class([b for b in boxes if b.cls != "panel"], self.nms_iou)
-            boxes = panels + others
-        return boxes
+            others = nms_per_class(others, self.nms_iou)
+        if self.panel_nms_iou < 1.0:
+            panels = nms_per_class(panels, self.panel_nms_iou)
+        return panels + others
 
 
 def annotation_to_json(ann: Annotation) -> dict:

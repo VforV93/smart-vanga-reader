@@ -72,20 +72,26 @@ def suppress_text_inside_balloon(
 ) -> list[Box]:
     """Drop text boxes whose area is mostly contained inside a balloon.
 
-    magi_v3's fine-tune emits BOTH a tight ``text`` box AND a surrounding
-    ``balloon`` region for the same speech bubble. Downstream scoring
-    against balloon-region ground truth (svr-eval's speech_balloon
-    labels, MHA-style) then sees each region matched twice — one TP,
-    one FP — halving precision.
+    **This is a compatibility op for single-labeled ground truth.**
+    Leave it OFF (``containment_threshold=0.0``) when GT dual-labels
+    every bubble with both the balloon shape AND the tight text bbox —
+    which is the current MHA convention. Turning it on then destroys
+    legitimate ``text`` detections the model was trained to emit and
+    tanks recall on the ``text`` class.
 
-    Rule: for each text box, if at least ``containment_threshold`` of
-    its area lies inside any balloon box, drop the text. Balloons are
-    the canonical region (they include their text), and floating text
-    outside every balloon (e.g. chapter titles, untethered captions)
-    is preserved.
+    When it IS useful: legacy datasets where GT only labels the balloon
+    region. There, magi_v3's dual output looks like a duplicate — each
+    bubble matches both the balloon and the text pred against the
+    single GT box, and the extra prediction becomes an FP. This op
+    kills the ``text`` inside a ``balloon`` so only the balloon
+    survives, restoring precision at the cost of losing the tight-text
+    signal (which the GT doesn't score anyway).
 
-    Class-scoped: does not affect ``sfx``, ``character``, ``face``,
-    or ``panel``.
+    Rule: for each ``text`` box, if at least ``containment_threshold``
+    of its area lies inside any ``balloon`` box, drop the text.
+    Floating text (chapter titles, captions outside every bubble) is
+    preserved. Class-scoped — never touches sfx / character / face /
+    panel.
     """
     balloons = [b for b in boxes if b.cls == balloon_cls]
     if not balloons or containment_threshold <= 0.0:
