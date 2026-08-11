@@ -49,25 +49,39 @@ class TrainConfig:
 
 
 def _init_wandb(train_cfg: TrainConfig, model_cfg: MagiV3ModelConfig, data_cfg: Manga109sTrainConfig):
-    """Best-effort wandb init. Returns the run or None."""
-    if not os.environ.get("WANDB_API_KEY") and not os.environ.get("WANDB_MODE"):
-        print("[wandb] WANDB_API_KEY not set — running without wandb.")
+    """Best-effort wandb init. Returns the run or None.
+
+    We don't gate on ``WANDB_API_KEY`` because wandb can pick up creds
+    from ``~/.netrc`` (the default of ``wandb login``) or a machine
+    config too — call ``wandb.init`` and let it decide. Any failure
+    (missing creds, offline, project doesn't exist) falls back to a
+    no-op run rather than crashing training.
+    """
+    if os.environ.get("WANDB_MODE") == "disabled":
+        print("[wandb] disabled via WANDB_MODE=disabled.")
         return None
     try:
         import wandb
     except ImportError:
         print("[wandb] not installed — running without wandb.")
         return None
-    return wandb.init(
-        project=train_cfg.wandb_project,
-        name=train_cfg.wandb_run_name,
-        config={
-            "model": model_cfg.__dict__,
-            "train": train_cfg.__dict__,
-            "data": {k: str(v) if isinstance(v, Path) else v for k, v in data_cfg.__dict__.items()},
-            "prompt": TRAIN_PROMPT,
-        },
-    )
+    try:
+        return wandb.init(
+            project=train_cfg.wandb_project,
+            name=train_cfg.wandb_run_name,
+            config={
+                "model": model_cfg.__dict__,
+                "train": train_cfg.__dict__,
+                "data": {
+                    k: str(v) if isinstance(v, Path) else v
+                    for k, v in data_cfg.__dict__.items()
+                },
+                "prompt": TRAIN_PROMPT,
+            },
+        )
+    except Exception as e:  # noqa: BLE001 — wandb.init surfaces many failure modes
+        print(f"[wandb] init failed ({e.__class__.__name__}: {e}) — running without wandb.")
+        return None
 
 
 def _make_scheduler(optimizer, total_steps: int, warmup_ratio: float):

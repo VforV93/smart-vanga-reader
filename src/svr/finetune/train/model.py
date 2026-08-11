@@ -93,19 +93,35 @@ def load_magiv3(cfg: MagiV3ModelConfig) -> tuple[Any, Any, Any, Any]:
     if cfg.lora:
         from peft import LoraConfig, get_peft_model
 
+        # Freeze everything on the outer magiv3 wrapper except language_model.
+        # LoRA only wraps language_model; the vision tower (DaViT ~450M),
+        # image_projection, and the character/text association heads
+        # (text_character_matching_head etc.) all default to trainable
+        # and would silently balloon the trainable count if left alone.
+        # We don't train on association labels here, so freezing is safe.
+        for name, p in model.named_parameters():
+            if not name.startswith("language_model."):
+                p.requires_grad_(False)
+
         # Target the language model's Q/K/V/O projections. That's the
         # smallest surgery that meaningfully changes generation behaviour
-        # for a BART-style decoder; DaViT vision tower stays frozen.
+        # for a BART-style decoder.
+        #
+        # ``modules_to_save=["shared"]`` marks *only* the tied source
+        # embedding as fully trainable — encoder.embed_tokens, decoder.
+        # embed_tokens, and lm_head all point at ``shared`` via BART's
+        # weight tying, and ``ensure_weight_tying=True`` keeps them
+        # tied through the peft wrap. Marking any of them individually
+        # multiplies the ~52M embedding matrix by 3-4x in trainable
+        # count without buying anything.
         lora_cfg = LoraConfig(
             r=cfg.lora_r,
             lora_alpha=cfg.lora_alpha,
             lora_dropout=cfg.lora_dropout,
             bias="none",
             target_modules=["q_proj", "k_proj", "v_proj", "out_proj"],
-            # Newly-added rows in the embedding matrix must be trained too;
-            # ``modules_to_save`` marks a submodule as fully-trainable
-            # alongside the LoRA adapter.
-            modules_to_save=["shared", "embed_tokens", "lm_head"],
+            modules_to_save=["shared"],
+            ensure_weight_tying=True,
         )
         model.language_model = get_peft_model(model.language_model, lora_cfg)
 
