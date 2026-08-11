@@ -63,6 +63,57 @@ def _box_intersection(
     return iw * ih
 
 
+def suppress_text_inside_balloon(
+    boxes: list[Box],
+    *,
+    containment_threshold: float = 0.8,
+    text_cls: str = "text",
+    balloon_cls: str = "balloon",
+) -> list[Box]:
+    """Drop text boxes whose area is mostly contained inside a balloon.
+
+    **This is a compatibility op for single-labeled ground truth.**
+    Leave it OFF (``containment_threshold=0.0``) when GT dual-labels
+    every bubble with both the balloon shape AND the tight text bbox —
+    which is the current MHA convention. Turning it on then destroys
+    legitimate ``text`` detections the model was trained to emit and
+    tanks recall on the ``text`` class.
+
+    When it IS useful: legacy datasets where GT only labels the balloon
+    region. There, magi_v3's dual output looks like a duplicate — each
+    bubble matches both the balloon and the text pred against the
+    single GT box, and the extra prediction becomes an FP. This op
+    kills the ``text`` inside a ``balloon`` so only the balloon
+    survives, restoring precision at the cost of losing the tight-text
+    signal (which the GT doesn't score anyway).
+
+    Rule: for each ``text`` box, if at least ``containment_threshold``
+    of its area lies inside any ``balloon`` box, drop the text.
+    Floating text (chapter titles, captions outside every bubble) is
+    preserved. Class-scoped — never touches sfx / character / face /
+    panel.
+    """
+    balloons = [b for b in boxes if b.cls == balloon_cls]
+    if not balloons or containment_threshold <= 0.0:
+        return list(boxes)
+    kept: list[Box] = []
+    for b in boxes:
+        if b.cls != text_cls:
+            kept.append(b)
+            continue
+        area = _box_area(b.xyxy)
+        if area <= 0:
+            continue
+        contained = False
+        for ball in balloons:
+            if _box_intersection(b.xyxy, ball.xyxy) / area >= containment_threshold:
+                contained = True
+                break
+        if not contained:
+            kept.append(b)
+    return kept
+
+
 def suppress_contained_boxes(
     boxes: list[Box], containment_threshold: float = 0.8
 ) -> list[Box]:

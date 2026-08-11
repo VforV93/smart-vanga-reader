@@ -38,6 +38,18 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--balloon-any",
+        action="store_true",
+        help=(
+            "Merge balloon-shape classes (speech_balloon/thought_balloon/narration_box) "
+            "plus magi_v3's 'balloon' region output into a single 'balloon' super-class. "
+            "Since MHA-style ground truth annotates the full balloon shape (not just the "
+            "text inside), this scores balloon-region detection directly and is the fair "
+            "comparison for magi_v3's 'balloon' output vs magi_v2_pp's speech_balloon. "
+            "SFX is excluded — sfx text isn't inside a balloon."
+        ),
+    )
+    parser.add_argument(
         "--order",
         action="store_true",
         help=(
@@ -64,10 +76,16 @@ def main(argv: list[str] | None = None) -> int:
     # (chapter 1 has 59 pages, we labeled 10) would otherwise inflate FPs.
     pred = {k: v for k, v in pred.items() if k in gt}
 
+    if args.text_any and args.balloon_any:
+        parser.error("--text-any and --balloon-any are mutually exclusive views")
     if args.text_any:
         gt = {k: _collapse_text(v) for k, v in gt.items()}
         pred = {k: _collapse_text(v) for k, v in pred.items()}
         classes = ("panel", "text", "character")
+    elif args.balloon_any:
+        gt = {k: _collapse_balloon(v) for k, v in gt.items()}
+        pred = {k: _collapse_balloon(v) for k, v in pred.items()}
+        classes = ("panel", "balloon", "character")
     else:
         classes = None
 
@@ -76,7 +94,8 @@ def main(argv: list[str] | None = None) -> int:
         if classes is not None:
             kwargs["classes"] = classes
         report = evaluate(gt, pred, **kwargs)
-        header = f"IoU >= {iou}" + ("  (text-any)" if args.text_any else "")
+        view = "  (text-any)" if args.text_any else "  (balloon-any)" if args.balloon_any else ""
+        header = f"IoU >= {iou}{view}"
         print(f"\n=== {header} ===")
         print(report.format(only=classes))
 
@@ -87,10 +106,39 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# For --text-any, merge every class that names a text-carrying region
+# into the "text" super-class. This includes:
+# * TEXT_CLASSES        — GT-side sub-typing (speech/thought/narration/sfx)
+# * "balloon"           — magi_v3 finetune's container-region output
+# * "text"              — a no-op that keeps the pseudo-class-native
+#                         detector outputs (already "text") flowing through
+# The alternative — leaving balloon/text pseudos untouched — hides them
+# from the scored super-class because the eval only iterates known classes.
+_TEXT_ANY_MERGE: frozenset[str] = TEXT_CLASSES | frozenset({"balloon", "text"})
+
+
 def _collapse_text(ann: Annotation) -> Annotation:
-    """Rewrite every text-class Box to a single ``text`` super-class."""
+    """Rewrite every text-carrying box to a single ``text`` super-class."""
     new_boxes = [
-        replace(b, cls="text") if b.cls in TEXT_CLASSES else b for b in ann.boxes
+        replace(b, cls="text") if b.cls in _TEXT_ANY_MERGE else b for b in ann.boxes
+    ]
+    return replace(ann, boxes=new_boxes)
+
+
+# For --balloon-any, merge every class that names a balloon *shape* into
+# "balloon". Excludes ``sfx`` (onomatopoeia isn't a balloon) and ``text``
+# (magi_v3's tight text bbox — should stay separate from balloon regions).
+# ``balloon`` itself is included as a no-op so magi_v3-native predictions
+# pass through cleanly.
+_BALLOON_ANY_MERGE: frozenset[str] = frozenset(
+    {"speech_balloon", "thought_balloon", "narration_box", "balloon"}
+)
+
+
+def _collapse_balloon(ann: Annotation) -> Annotation:
+    """Rewrite every balloon-shape box to a single ``balloon`` super-class."""
+    new_boxes = [
+        replace(b, cls="balloon") if b.cls in _BALLOON_ANY_MERGE else b for b in ann.boxes
     ]
     return replace(ann, boxes=new_boxes)
 

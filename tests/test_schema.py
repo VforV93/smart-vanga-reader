@@ -15,6 +15,39 @@ def test_classes_include_character():
     assert "character" in CLASSES
 
 
+def test_text_is_a_canonical_class():
+    """`text` is a first-class label — tight text bbox, co-labeled with
+    a balloon shape when inside a bubble or standalone for floating text
+    (chapter titles). Historically an eval pseudo-class only."""
+    from svr.labels.schema import TEXT_CLASSES
+
+    assert "text" in CLASSES
+    assert "text" in TEXT_CLASSES  # participates in --text-any collapse
+    # Box construction accepts the class name (regression: it used to
+    # only be allowed via _EVAL_PSEUDO_CLASSES).
+    Box(cls="text", xyxy=(0, 0, 10, 10))
+
+
+def test_labelme_loader_accepts_text_class(tmp_path):
+    doc = {
+        "imagePath": "007.webp",
+        "imageWidth": 800,
+        "imageHeight": 1200,
+        "shapes": [
+            {"label": "speech_balloon", "points": [[10, 10], [200, 100]]},
+            # Tight text bbox inside the balloon above.
+            {"label": "text", "points": [[30, 20], [180, 80]]},
+            # Standalone text (chapter title, no container).
+            {"label": "text", "points": [[300, 300], [500, 340]]},
+        ],
+    }
+    p = tmp_path / "007.json"
+    p.write_text(json.dumps(doc))
+    ann = load_labelme(p)
+    assert sum(1 for b in ann.boxes if b.cls == "text") == 2
+    assert sum(1 for b in ann.boxes if b.cls == "speech_balloon") == 1
+
+
 def test_page_flag_vocabulary():
     assert PAGE_FLAGS == frozenset({"splash", "double_spread"})
 

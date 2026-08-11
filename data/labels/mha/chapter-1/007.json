@@ -184,6 +184,78 @@
         "bleed": false
       },
       "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          672.1416766826923,
+          177.1033653846154
+        ],
+        [
+          718.3293269230769,
+          232.6397235576923
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          588.4127103365385,
+          352.64423076923083
+        ],
+        [
+          631.9711538461538,
+          370.79702524038464
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          338.3901742788461,
+          173.00931490384616
+        ],
+        [
+          433.2143930288461,
+          248.35486778846152
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          343.8063401442307,
+          564.3892728365385
+        ],
+        [
+          420.879657451923,
+          603.5006009615385
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
     }
   ],
   "imagePath": "../../../raw/mha/chapter-1/007.webp",

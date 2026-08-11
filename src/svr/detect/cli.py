@@ -61,6 +61,62 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    p_magi3 = sub.add_parser(
+        "magi_v3",
+        help="Magi v3 (ragavsachdeva/magiv3), optionally with our LoRA adapter.",
+    )
+    p_magi3.add_argument("--pages", type=Path, required=True, help="Directory of page images")
+    p_magi3.add_argument("--out", type=Path, required=True, help="Output directory for JSON")
+    p_magi3.add_argument(
+        "--adapter", type=Path, default=None,
+        help=(
+            "LoRA adapter directory written by `svr-finetune train` "
+            "(e.g. models/finetune/magiv3-svr-v1/final/language_model). "
+            "If omitted, runs stock magiv3 with its native prompt "
+            "(panel/text/character/tail) instead of our extended taxonomy."
+        ),
+    )
+    p_magi3.add_argument(
+        "--device", default="auto", choices=["auto", "cuda", "mps", "cpu"],
+    )
+    p_magi3.add_argument(
+        "--dtype", default="auto", choices=["auto", "fp16", "bf16", "fp32"],
+    )
+    p_magi3.add_argument(
+        "--num-beams", type=int, default=3,
+        help="Beam width for greedy-with-beams decoding (magiv3's default).",
+    )
+    p_magi3.add_argument(
+        "--text-in-balloon-suppression", type=float, default=0.0,
+        help=(
+            "Compatibility op for legacy single-labeled GT. Adapter mode "
+            "only. Drops a `text` box when at least this fraction of its "
+            "area lies inside a `balloon`. Default 0 (disabled) — with "
+            "the current MHA dual-label GT (text + balloon annotated "
+            "separately), enabling this destroys legitimate text "
+            "detections. Only turn on (~0.8) for datasets that label "
+            "the balloon region only."
+        ),
+    )
+    p_magi3.add_argument(
+        "--nms-iou", type=float, default=None,
+        help=(
+            "Per-class NMS IoU threshold applied to every non-panel class "
+            "(text/balloon/sfx/character/face). Purely within-class — "
+            "never compares text vs balloon or face vs character. "
+            "Panels use --panel-nms-iou instead."
+        ),
+    )
+    p_magi3.add_argument(
+        "--panel-nms-iou", type=float, default=0.85,
+        help=(
+            "IoU threshold for deduping true duplicate panel predictions "
+            "without merging legitimate adjacent panels. Default 0.85 — "
+            "adjacent panels rarely exceed 0.2 IoU with a neighbor, so "
+            "0.85 targets only near-duplicates. Set to 1.0 to disable."
+        ),
+    )
+
     args = parser.parse_args(argv)
     if args.model == "magi_v2" and args.reclassify_balloons:
         args.expand_balloons = True
@@ -81,6 +137,24 @@ def main(argv: list[str] | None = None) -> int:
             expand_balloons=args.expand_balloons,
             reclassify_balloons=args.reclassify_balloons,
             upsample=args.upsample,
+        )
+        anns = predictor.predict_pages(pages)
+        written = write_predictions(anns, args.out)
+        total_boxes = sum(len(a.boxes) for a in anns)
+        print(f"wrote {len(written)} files, {total_boxes} boxes")
+        return 0
+
+    if args.model == "magi_v3":
+        from svr.detect.magi_v3 import MagiV3Predictor, write_predictions
+
+        predictor = MagiV3Predictor(
+            adapter_dir=args.adapter,
+            device=args.device,
+            dtype=args.dtype,
+            num_beams=args.num_beams,
+            text_in_balloon_suppression=args.text_in_balloon_suppression,
+            nms_iou=args.nms_iou,
+            panel_nms_iou=args.panel_nms_iou,
         )
         anns = predictor.predict_pages(pages)
         written = write_predictions(anns, args.out)

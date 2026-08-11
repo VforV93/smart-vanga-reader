@@ -133,32 +133,12 @@
           584.4402595465394
         ],
         [
-          594.7624552505966,
-          687.8346882458234
+          544.6274486940298,
+          713.467817164179
         ]
       ],
       "group_id": 2,
       "description": "1",
-      "shape_type": "rectangle",
-      "flags": {
-        "bleed": false
-      },
-      "mask": null
-    },
-    {
-      "label": "speech_balloon",
-      "points": [
-        [
-          596.417250894988,
-          714.045718973747
-        ],
-        [
-          544.9134844868735,
-          584.5521330548925
-        ]
-      ],
-      "group_id": 2,
-      "description": "2",
       "shape_type": "rectangle",
       "flags": {
         "bleed": false
@@ -178,7 +158,7 @@
         ]
       ],
       "group_id": 2,
-      "description": "3",
+      "description": "2",
       "shape_type": "rectangle",
       "flags": {
         "bleed": false
@@ -189,16 +169,16 @@
       "label": "speech_balloon",
       "points": [
         [
-          311.6432353818616,
+          311.4595833296228,
           714.2601431980906
         ],
         [
-          196.11519242243435,
+          195.93154037019553,
           585.6755295346061
         ]
       ],
       "group_id": 2,
-      "description": "4",
+      "description": "3",
       "shape_type": "rectangle",
       "flags": {
         "bleed": false
@@ -218,7 +198,7 @@
         ]
       ],
       "group_id": 2,
-      "description": "5",
+      "description": "4",
       "shape_type": "rectangle",
       "flags": {
         "bleed": false
@@ -363,6 +343,132 @@
       "flags": {
         "bleed": false
       },
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          757.6864919354838,
+          184.05997983870967
+        ],
+        [
+          46.969506048387075,
+          12.121975806451614
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          594.4257527372263,
+          593.4106979927008
+        ],
+        [
+          660.2075729927006,
+          673.3177463503649
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          551.682253649635,
+          628.75513229927
+        ],
+        [
+          591.7198905109489,
+          670.1642335766423
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          522.2342609489051,
+          672.7817062043796
+        ],
+        [
+          448.56295620437953,
+          593.4648722627737
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          205.90214416058393,
+          590.1146213503649
+        ],
+        [
+          296.79516423357666,
+          695.0188184306569
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          168.2453239051095,
+          689.3476277372263
+        ],
+        [
+          94.15773266423358,
+          607.4161724452555
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
+      "mask": null
+    },
+    {
+      "label": "text",
+      "points": [
+        [
+          259.9566605839416,
+          1002.9282618613139
+        ],
+        [
+          181.64632755474452,
+          947.2998403284672
+        ]
+      ],
+      "group_id": null,
+      "description": "",
+      "shape_type": "rectangle",
+      "flags": {},
       "mask": null
     }
   ],
