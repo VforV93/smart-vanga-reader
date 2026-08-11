@@ -112,6 +112,10 @@ class MagiV3Predictor:
     # doesn't emit "balloon"). Defaults on because leaving both causes
     # a text/balloon double-prediction on every speech bubble.
     text_in_balloon_suppression: float = 0.8
+    # Per-class NMS IoU threshold (None = disabled). Applies to all
+    # emitted classes except panel (panels are well-separated by
+    # construction; NMS on them would drop legitimate adjacent panels).
+    nms_iou: float | None = None
     _model: object = field(default=None, init=False, repr=False)
     _processor: object = field(default=None, init=False, repr=False)
     _device: object = field(default=None, init=False, repr=False)
@@ -265,14 +269,31 @@ class MagiV3Predictor:
                 )
             text = processor.tokenizer.batch_decode(gen, skip_special_tokens=False)[0]
             boxes = _parse_generation(text, (w, h), self._cat_map)
-            if self.adapter_dir is not None and self.text_in_balloon_suppression > 0.0:
-                from svr.detect.postprocess import suppress_text_inside_balloon
-
-                boxes = suppress_text_inside_balloon(
-                    boxes, containment_threshold=self.text_in_balloon_suppression
-                )
+            boxes = self._postprocess(boxes)
             anns.append(Annotation(image=path.name, width=w, height=h, boxes=boxes))
         return anns
+
+    def _postprocess(self, boxes: list[Box]) -> list[Box]:
+        """Apply the configured post-processing chain.
+
+        Order matters:
+          1. text-in-balloon suppression (adapter mode only) — drops
+             per-bubble text/balloon duplicates before NMS considers them.
+          2. per-class NMS on every non-panel class — dedupes near-copies
+             within the same class. Panels are left alone because NMS at
+             any reasonable IoU threshold would merge adjacent panels.
+        """
+        from svr.detect.postprocess import nms_per_class, suppress_text_inside_balloon
+
+        if self.adapter_dir is not None and self.text_in_balloon_suppression > 0.0:
+            boxes = suppress_text_inside_balloon(
+                boxes, containment_threshold=self.text_in_balloon_suppression
+            )
+        if self.nms_iou is not None:
+            panels = [b for b in boxes if b.cls == "panel"]
+            others = nms_per_class([b for b in boxes if b.cls != "panel"], self.nms_iou)
+            boxes = panels + others
+        return boxes
 
 
 def annotation_to_json(ann: Annotation) -> dict:

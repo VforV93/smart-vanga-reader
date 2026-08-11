@@ -95,6 +95,14 @@ def main(argv: list[str] | None = None) -> int:
             "genuinely floating text (titles, captions outside balloons)."
         ),
     )
+    p_magi3.add_argument(
+        "--nms-iou", type=float, default=None,
+        help=(
+            "Per-class NMS IoU threshold applied to every non-panel class "
+            "(text/balloon/sfx/character/face). Not applied to panels — "
+            "panel NMS at any reasonable threshold merges adjacent panels."
+        ),
+    )
 
     args = parser.parse_args(argv)
     if args.model == "magi_v2" and args.reclassify_balloons:
@@ -132,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
             dtype=args.dtype,
             num_beams=args.num_beams,
             text_in_balloon_suppression=args.text_in_balloon_suppression,
+            nms_iou=args.nms_iou,
         )
         anns = predictor.predict_pages(pages)
         written = write_predictions(anns, args.out)
