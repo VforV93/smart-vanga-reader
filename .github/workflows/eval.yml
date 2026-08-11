@@ -142,14 +142,19 @@ jobs:
             predictions:
               - 'data/predictions/**'
 
-      - name: Require prediction refresh alongside detector change
+      - name: Warn if detector changes may need a baseline refresh
         if: steps.changes.outputs.detector == 'true' && steps.changes.outputs.predictions != 'true'
         run: |
-          echo "::error::Baseline-detector code changed (src/svr/detect/magi_v2.py,"
-          echo "::error::src/svr/detect/postprocess.py, or src/svr/labels/schema.py)"
-          echo "::error::but data/predictions/** was not updated in this change."
-          echo "::error::Regenerate the baselines and commit them:"
-          echo "::error::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2/chapter-1"
-          echo "::error::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2_raw_1.5x/chapter-1 --upsample 1.5"
-          echo "::error::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2_pp/chapter-1 --character-nms-iou 0.4 --text-nms-iou 0.4 --reclassify-balloons --upsample 1.5"
-          exit 1
+          echo "::warning::Baseline-detector code changed (src/svr/detect/magi_v2.py,"
+          echo "::warning::src/svr/detect/postprocess.py, or src/svr/labels/schema.py)"
+          echo "::warning::without a matching data/predictions/** update."
+          echo "::warning::The detection-and-order job is the load-bearing correctness"
+          echo "::warning::gate — if it passes, the current baselines are aligned with"
+          echo "::warning::the current code. This warning fires because the paths-filter"
+          echo "::warning::is coarse (file-level, not function-level) and can't tell"
+          echo "::warning::whether a modified shared module actually altered magi_v2's"
+          echo "::warning::output. If you touched code that would legitimately change"
+          echo "::warning::the baselines, regenerate them and commit:"
+          echo "::warning::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2/chapter-1"
+          echo "::warning::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2_raw_1.5x/chapter-1 --upsample 1.5"
+          echo "::warning::  svr-detect magi_v2 --pages data/raw/mha/chapter-1 --out data/predictions/magi_v2_pp/chapter-1 --character-nms-iou 0.4 --text-nms-iou 0.4 --reclassify-balloons --upsample 1.5"
