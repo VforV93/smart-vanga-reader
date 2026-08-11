@@ -44,6 +44,10 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument(
         "--no-open", action="store_true", help="Don't auto-open a browser tab."
     )
+    p_serve.add_argument(
+        "--debug-boxes", action="store_true",
+        help="Open the reader with the debug overlay on (colour-coded raw detections).",
+    )
 
     args = parser.parse_args(argv)
 
@@ -62,13 +66,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "serve":
-        return _serve(args.manifest, args.pages, args.port, open_browser=not args.no_open)
+        return _serve(
+            args.manifest,
+            args.pages,
+            args.port,
+            open_browser=not args.no_open,
+            debug_boxes=args.debug_boxes,
+        )
 
     parser.error(f"unknown command {args.command!r}")
     return 2
 
 
-def _serve(manifest_path: Path, pages_dir: Path, port: int, *, open_browser: bool) -> int:
+def _serve(
+    manifest_path: Path,
+    pages_dir: Path,
+    port: int,
+    *,
+    open_browser: bool,
+    debug_boxes: bool = False,
+) -> int:
     """Stage web/ + manifest + pages into a temp dir under the same origin and serve it."""
     import tempfile
 
@@ -95,6 +112,8 @@ def _serve(manifest_path: Path, pages_dir: Path, port: int, *, open_browser: boo
             pass
 
     url = f"http://localhost:{port}/reader.html"
+    if debug_boxes:
+        url += "?debug=1"
     with socketserver.TCPServer(("", port), Handler) as httpd:
         print(f"serving {root} at {url}")
         print("press Ctrl+C to stop")

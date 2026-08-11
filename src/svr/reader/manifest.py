@@ -137,6 +137,13 @@ def _page_entry(image_name: str, ann: Annotation) -> dict:
         "width": ann.width,
         "height": ann.height,
         "panels": panels_out,
+        # Raw per-page detections, kept in a flat list so the reader's
+        # debug overlay can colour-code by class. Score is preserved so
+        # the overlay can dim low-confidence boxes.
+        "boxes": [
+            {"cls": b.cls, "xyxy": [float(v) for v in b.xyxy], "score": float(b.score)}
+            for b in ann.boxes
+        ],
     }
 
 

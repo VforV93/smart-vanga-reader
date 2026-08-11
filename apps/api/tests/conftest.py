@@ -21,6 +21,8 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
     """
     monkeypatch.setenv("SVR_WARM_MODEL", "false")
     monkeypatch.setenv("SVR_DATA_DIR", str(tmp_path))
+    # Pin the detector so tests don't drift when the app default changes.
+    monkeypatch.setenv("SVR_DETECTOR", "magi_v2")
 
     from svr_api.config import get_settings
 

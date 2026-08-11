@@ -2,8 +2,8 @@
 
 Boots the app with:
     * settings loaded from env / .env
-    * Magi v2 predictor warmed up in the lifespan (per §4.6 of the design
-      doc) so the first user request pays no cold-start cost
+    * detector (magi_v2 or magi_v3) warmed up in the lifespan (per §4.6
+      of the design doc) so the first user request pays no cold-start cost
     * CORS middleware (dev only; prod is same-origin)
     * a ``/healthz`` endpoint
 
@@ -74,20 +74,38 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 async def _build_predictor(settings: Settings):
-    """Instantiate ``MagiV2Predictor`` and (optionally) preload weights.
+    """Instantiate the configured predictor and (optionally) preload weights.
 
-    Preloading is off-loaded to a worker thread because it downloads /
-    reads a ~1 GB model and would otherwise block the event loop.
+    Preloading is off-loaded to a worker thread because it reads a ~1 GB
+    model and would otherwise block the event loop.
     """
-    from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy
+    if settings.detector in ("magi_v3", "magi_v3_vanilla"):
+        from svr.detect.magi_v3 import MagiV3Predictor  # heavy import; keep lazy
 
-    predictor = MagiV2Predictor(device=settings.device, upsample=settings.upsample)
-    if settings.warm_model:
-        logger.info("model.warmup.start", device=settings.device)
-        await asyncio.to_thread(predictor._ensure_loaded)
-        logger.info("model.warmup.done", device=predictor._device)
+        adapter = (
+            settings.magi_v3_adapter if settings.detector == "magi_v3" else None
+        )
+        predictor = MagiV3Predictor(
+            adapter_dir=adapter,
+            device=settings.device,
+            dtype=settings.magi_v3_dtype,
+            num_beams=settings.magi_v3_num_beams,
+        )
     else:
-        logger.info("model.warmup.skipped")
+        from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy
+
+        predictor = MagiV2Predictor(device=settings.device, upsample=settings.upsample)
+
+    if settings.warm_model:
+        logger.info(
+            "model.warmup.start", detector=settings.detector, device=settings.device
+        )
+        await asyncio.to_thread(predictor._ensure_loaded)
+        logger.info(
+            "model.warmup.done", detector=settings.detector, device=predictor._device
+        )
+    else:
+        logger.info("model.warmup.skipped", detector=settings.detector)
     return predictor
 
 

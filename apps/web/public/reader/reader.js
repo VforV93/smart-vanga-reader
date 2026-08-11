@@ -11,6 +11,8 @@ const state = {
   shownBridges: new Set(), // page-scoped: bridges the user has already
                            // seen (revealed in a bridge view). Bridge
                            // bubbles stay revealed once consumed.
+  debugBoxes: false,       // when true, overlay all raw detections
+                           // colour-coded by class. Toggle with "D".
 };
 
 const els = {
@@ -74,7 +76,9 @@ function loadProgress() {
 }
 
 async function boot() {
-  const url = new URLSearchParams(location.search).get("manifest") || "./manifest.json";
+  const qs = new URLSearchParams(location.search);
+  const url = qs.get("manifest") || "./manifest.json";
+  if (qs.get("debug") === "1") state.debugBoxes = true;
   progressStorageKey = `svr:reader-progress:${url}`;
   try {
     const res = await fetch(url);
@@ -127,13 +131,46 @@ function render() {
   els.canvas.style.width = page.width + "px";
   els.canvas.style.height = page.height + "px";
   renderBubbles();
+  renderDebugBoxes();
   updateTransform();
   updateHUD();
 }
 
+function renderDebugBoxes() {
+  els.canvas.querySelectorAll(".debug-box").forEach(n => n.remove());
+  if (!state.debugBoxes) return;
+  const page = currentPage();
+  const boxes = page.boxes || [];
+  for (const b of boxes) {
+    const el = document.createElement("div");
+    el.className = `debug-box debug-cls-${b.cls}`;
+    const [x1, y1, x2, y2] = b.xyxy;
+    Object.assign(el.style, {
+      left: x1 + "px",
+      top: y1 + "px",
+      width: (x2 - x1) + "px",
+      height: (y2 - y1) + "px",
+    });
+    const label = document.createElement("span");
+    label.className = "debug-label";
+    label.textContent = b.score < 1 ? `${b.cls} ${b.score.toFixed(2)}` : b.cls;
+    el.appendChild(label);
+    els.canvas.appendChild(el);
+  }
+}
+
+function toggleDebug() {
+  state.debugBoxes = !state.debugBoxes;
+  // Re-render everything — clip-path, bubble visibility, and the debug
+  // overlay all depend on this flag.
+  render();
+}
+
 function renderBubbles() {
   els.canvas.querySelectorAll(".bubble").forEach(n => n.remove());
-  if (state.fullPage || isSkipPage(currentPage())) return;
+  // Hide the reveal-overlay covers in debug mode — they'd occlude the
+  // colour-coded raw detections we're actually here to look at.
+  if (state.fullPage || state.debugBoxes || isSkipPage(currentPage())) return;
   const page = currentPage();
   const panel = currentPanel();
   // Own bubbles: non-bridge revealed via textIdx; bridge bubbles only
@@ -209,7 +246,10 @@ function bridgeBox() {
 
 function updateTransform() {
   const page = currentPage();
-  const showFullPage = state.fullPage || isSkipPage(page);
+  // Debug mode forces a full-page view — colour-coded boxes are only
+  // meaningful when you can see the whole page at once, and the clip-
+  // path used by the panel view would hide most of them.
+  const showFullPage = state.fullPage || state.debugBoxes || isSkipPage(page);
   const [vx1, vy1, vx2, vy2] = showFullPage
     ? [0, 0, page.width, page.height]
     : state.bridgeTo >= 0
@@ -243,8 +283,9 @@ function updateHUD() {
   const p = state.pageIdx + 1;
   const P = state.manifest.pages.length;
   const page = currentPage();
+  const debugSuffix = state.debugBoxes ? `  ·  debug (${(page.boxes || []).length})` : "";
   if (isSkipPage(page)) {
-    els.progress.textContent = `page ${p}/${P}  ·  filler`;
+    els.progress.textContent = `page ${p}/${P}  ·  filler${debugSuffix}`;
   } else {
     const panel = state.panelIdx + 1;
     const nPanels = page.panels.length;
@@ -254,7 +295,8 @@ function updateHUD() {
       `page ${p}/${P}  ·  panel ${panel}/${nPanels}` +
       (nTexts ? `  ·  bubble ${shown}/${nTexts}` : "  ·  (no text)") +
       (state.fullPage ? "  ·  full page" : "") +
-      (state.bridgeTo >= 0 ? `  ·  bridge → panel ${state.bridgeTo + 1}` : "");
+      (state.bridgeTo >= 0 ? `  ·  bridge → panel ${state.bridgeTo + 1}` : "") +
+      debugSuffix;
   }
   els.hudPrev.disabled = state.pageIdx === 0;
   els.hudNext.disabled = state.pageIdx === P - 1;
@@ -448,6 +490,8 @@ function onKey(e) {
       toggleFullPage(); break;
     case "r": case "R":
       restartPanel(); break;
+    case "d": case "D":
+      toggleDebug(); break;
   }
 }
 
