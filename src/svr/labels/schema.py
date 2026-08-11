@@ -31,32 +31,46 @@ from pathlib import Path
 
 CLASSES: tuple[str, ...] = (
     "panel",
+    # Balloon-shape containers. Trace the outer bubble outline.
     "speech_balloon",
     "thought_balloon",
     "narration_box",
+    # Tight bbox around the lettering itself. Used both inside a
+    # balloon (co-labeled alongside the balloon shape when a bubble
+    # contains distinct text blocks — e.g. a single balloon holding
+    # two utterances) and standalone for text without any container
+    # (chapter titles, untethered captions). Detectors that emit a
+    # dual (region + tight) output — magi_v3 fine-tune — score their
+    # tight output against this class.
+    "text",
     "sfx",
     "character",
 )
 
 CLASS_SET = frozenset(CLASSES)
 
-# All classes that carry text — used by the text-agnostic eval mode.
+# All classes that carry text — used by the text-agnostic eval mode and
+# by detectors that NMS across text-family outputs. Includes the flat
+# ``text`` class so newer detectors' tight-text output participates in
+# the same super-class collapse.
 TEXT_CLASSES: frozenset[str] = frozenset(
-    {"speech_balloon", "thought_balloon", "narration_box", "sfx"}
+    {"speech_balloon", "thought_balloon", "narration_box", "text", "sfx"}
 )
 
 # Text classes whose reading order is actually annotated / evaluated.
-# SFX is excluded: it's part of the artwork rather than dialogue, has
-# no meaningful reading position, and isn't labeled with a group_id/
-# order in the LabelMe files. Detection metrics still consider sfx.
+# Only utterance-containers participate — standalone ``text`` (titles,
+# captions) and ``sfx`` don't have a meaningful reading position, and
+# labelers don't annotate group_id/order on them. Detection metrics
+# still consider them; only order eval skips.
 ORDER_TEXT_CLASSES: frozenset[str] = frozenset(
     {"speech_balloon", "thought_balloon", "narration_box"}
 )
 
-# Eval-only pseudo-classes. Boxes with these names are never produced by
-# labelers or detectors directly — they only appear after evaluator-side
-# transforms (e.g. --text-any collapses all text classes into "text").
-_EVAL_PSEUDO_CLASSES: frozenset[str] = frozenset({"text"})
+# Eval-only pseudo-classes. Empty at the moment — ``text`` used to live
+# here but was promoted to a canonical class once labelers started
+# using it directly. Keeping the set + wiring for future one-way
+# evaluator collapses (e.g. an eventual ``--character-any``).
+_EVAL_PSEUDO_CLASSES: frozenset[str] = frozenset()
 # Fine-tune-only pseudo-classes. Produced by svr.finetune.prepare.*
 # when converting third-party datasets whose taxonomies don't map cleanly
 # to CLASSES: "balloon" is a container region (from MS92 masks), "face"

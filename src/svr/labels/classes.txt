@@ -3,5 +3,6 @@ panel
 speech_balloon
 thought_balloon
 narration_box
+text
 sfx
 character
