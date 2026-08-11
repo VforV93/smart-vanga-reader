@@ -203,6 +203,10 @@ def load_predictions(path: Path) -> Annotation:
          ]}
     """
     raw = json.loads(path.read_text())
+    # Accept both canonical CLASSES and the pseudo-classes used by newer
+    # detectors (magi_v3's ``text``/``balloon``/``face`` and base magiv3's
+    # ``tail``). Dropping them here would silently zero-out large chunks
+    # of the prediction distribution.
     boxes = [
         Box(
             cls=b["cls"],
@@ -210,7 +214,7 @@ def load_predictions(path: Path) -> Annotation:
             score=float(b.get("score", 1.0)),
         )
         for b in raw.get("boxes", [])
-        if b.get("cls") in CLASS_SET
+        if b.get("cls") in _VALID_BOX_CLASSES
     ]
     page_flags = frozenset(f for f in raw.get("flags", []) if f in PAGE_FLAGS)
     return Annotation(

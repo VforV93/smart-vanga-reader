@@ -87,10 +87,21 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# For --text-any, merge every class that names a text-carrying region
+# into the "text" super-class. This includes:
+# * TEXT_CLASSES        — GT-side sub-typing (speech/thought/narration/sfx)
+# * "balloon"           — magi_v3 finetune's container-region output
+# * "text"              — a no-op that keeps the pseudo-class-native
+#                         detector outputs (already "text") flowing through
+# The alternative — leaving balloon/text pseudos untouched — hides them
+# from the scored super-class because the eval only iterates known classes.
+_TEXT_ANY_MERGE: frozenset[str] = TEXT_CLASSES | frozenset({"balloon", "text"})
+
+
 def _collapse_text(ann: Annotation) -> Annotation:
-    """Rewrite every text-class Box to a single ``text`` super-class."""
+    """Rewrite every text-carrying box to a single ``text`` super-class."""
     new_boxes = [
-        replace(b, cls="text") if b.cls in TEXT_CLASSES else b for b in ann.boxes
+        replace(b, cls="text") if b.cls in _TEXT_ANY_MERGE else b for b in ann.boxes
     ]
     return replace(ann, boxes=new_boxes)
 
