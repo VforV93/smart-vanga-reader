@@ -133,9 +133,7 @@ class MagiV3Predictor:
 
         if self.adapter_dir is not None:
             # New special tokens must be registered + embedding resized
-            # BEFORE loading the adapter — peft's ``modules_to_save`` for
-            # the ``shared`` embedding was trained with the resized vocab
-            # and won't align otherwise.
+            # BEFORE loading the adapter so peft's tensor shapes align.
             ensure_special_tokens(processor.tokenizer)
             model.language_model.resize_token_embeddings(len(processor.tokenizer))
             from peft import PeftModel
@@ -143,6 +141,17 @@ class MagiV3Predictor:
             model.language_model = PeftModel.from_pretrained(
                 model.language_model, str(self.adapter_dir)
             )
+            # Load the shared embedding if the trainer saved one — from
+            # v2 onward we unfreeze it directly rather than through
+            # peft's ``modules_to_save`` (which mis-handles BART weight
+            # tying), so it lives as a separate ``shared_embedding.pt``.
+            shared_pt = Path(self.adapter_dir) / "shared_embedding.pt"
+            if shared_pt.exists():
+                import torch
+
+                state = torch.load(shared_pt, map_location="cpu")
+                inner = model.language_model.base_model.model
+                inner.model.shared.load_state_dict(state)
             self._prompt = _TUNED_PROMPT
             self._cat_map = _TUNED_CATEGORY_MAP
         else:

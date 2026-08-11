@@ -105,25 +105,30 @@ def load_magiv3(cfg: MagiV3ModelConfig) -> tuple[Any, Any, Any, Any]:
 
         # Target the language model's Q/K/V/O projections. That's the
         # smallest surgery that meaningfully changes generation behaviour
-        # for a BART-style decoder.
-        #
-        # ``modules_to_save=["shared"]`` marks *only* the tied source
-        # embedding as fully trainable — encoder.embed_tokens, decoder.
-        # embed_tokens, and lm_head all point at ``shared`` via BART's
-        # weight tying, and ``ensure_weight_tying=True`` keeps them
-        # tied through the peft wrap. Marking any of them individually
-        # multiplies the ~52M embedding matrix by 3-4x in trainable
-        # count without buying anything.
+        # for a BART-style decoder. Do NOT use `modules_to_save=["shared"]`:
+        # peft wraps `model.shared` in a copy, but BART's
+        # encoder.embed_tokens / decoder.embed_tokens / lm_head are
+        # bound at init to the original object and are not rewired to
+        # the wrapper. Result: only encoder input embeddings receive
+        # gradient; target-token (decoder + lm_head) embeddings never
+        # move — which we observed empirically in v1 (new class tags
+        # never learned to emit).
         lora_cfg = LoraConfig(
             r=cfg.lora_r,
             lora_alpha=cfg.lora_alpha,
             lora_dropout=cfg.lora_dropout,
             bias="none",
             target_modules=["q_proj", "k_proj", "v_proj", "out_proj"],
-            modules_to_save=["shared"],
-            ensure_weight_tying=True,
         )
         model.language_model = get_peft_model(model.language_model, lora_cfg)
+
+        # Manually unfreeze the shared embedding — it stays tied to all
+        # three consumers via Python object identity, so gradients from
+        # encoder, decoder, and lm_head all sum into shared.weight.grad
+        # the way BART intends. Costs 52M trainable params but is the
+        # only reliable way to train the new class-tag rows.
+        inner_lm = model.language_model.base_model.model
+        inner_lm.model.shared.weight.requires_grad_(True)
 
     return model, processor, device, dtype
 

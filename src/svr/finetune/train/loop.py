@@ -248,10 +248,27 @@ def _log_val_loss(model, val_ds, collator, device, step: int, run, tag: str = "v
 
 
 def _save(model, processor, out_dir: Path) -> None:
+    """Save the LoRA adapter, tokenizer/processor, and the shared embedding.
+
+    Peft's ``save_pretrained`` only writes what's inside its adapter
+    config — the shared embedding lives outside that scope (we
+    unfreeze it directly, see model.py), so we serialise it separately
+    as a plain torch state dict. The inference loader picks it up
+    when present.
+    """
+    import torch
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    # For LoRA, this writes the adapter alone; for full FT, the full model.
     lm = getattr(model, "language_model", model)
     if hasattr(lm, "save_pretrained"):
         lm.save_pretrained(out_dir / "language_model")
+
+    # Shared embedding — tied to encoder/decoder/lm_head via object
+    # identity, so one tensor covers all three consumers.
+    inner_lm = getattr(lm, "base_model", None)
+    if inner_lm is not None and hasattr(inner_lm, "model"):
+        shared = inner_lm.model.model.shared
+        torch.save(shared.state_dict(), out_dir / "language_model" / "shared_embedding.pt")
+
     processor.save_pretrained(out_dir / "processor")
-    print(f"[save] {out_dir}")
+    print(f"[save] {out_dir}", flush=True)
