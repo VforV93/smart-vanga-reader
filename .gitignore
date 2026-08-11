@@ -1,11 +1,20 @@
 # Data (raw manga pages, predictions, model weights). Labels and
-# prediction JSONs are lightweight and drive the CI eval regression —
-# opt them back in below. Note: we ignore data/* (glob) rather than
-# data/ (the directory) so the negations below can re-include specific
-# subtrees; git won't descend into a fully-ignored directory.
+# a curated set of baseline prediction JSONs drive the CI eval
+# regression — opt them back in below. Note: we ignore data/* (glob)
+# rather than data/ (the directory) so the negations below can
+# re-include specific subtrees; git won't descend into a fully-ignored
+# directory.
 data/*
 !data/labels/
 !data/predictions/
+# Only the baseline prediction sets that the eval GHA scores against
+# are tracked. Experimental prediction dirs (magi_v3_lora_*, sweeps,
+# postprocess variants) are ignored to keep the repo small — they can
+# always be regenerated from the checkpoints + `svr-detect`.
+data/predictions/*
+!data/predictions/magi_v2/
+!data/predictions/magi_v2_raw_1.5x/
+!data/predictions/magi_v2_pp/
 # Runtime job artifacts written by the FastAPI service.
 apps/api/data/
 models/
