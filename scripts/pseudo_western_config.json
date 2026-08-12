@@ -1,0 +1,10 @@
+{
+  "_comment": "Series -> MangaKatana series URL + chapter numbers to download. Chapter URL is formed as `{series_url}/c{chapter}`. Extend by hand with more titles; the search redirect can be finicky through Cloudflare.",
+  "series": {
+    "berserk":         {"url": "https://mangakatana.com/manga/berserk.1087",         "chapters": ["1", "2", "3"]},
+    "chainsaw-man":    {"url": "https://mangakatana.com/manga/chainsaw-man.21890",   "chapters": ["1", "2", "3"]},
+    "attack-on-titan": {"url": "https://mangakatana.com/manga/attack-on-titan.842",  "chapters": ["1", "2", "3"]},
+    "tokyo-ghoul":     {"url": "https://mangakatana.com/manga/tokyo-ghoul.3476",     "chapters": ["1", "2", "3"]},
+    "solo-leveling":   {"url": "https://mangakatana.com/manga/solo-leveling.21708",  "chapters": ["1", "2", "3"]}
+  }
+}

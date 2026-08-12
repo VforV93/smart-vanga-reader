@@ -31,12 +31,47 @@ _TARGET_CLASSES = frozenset(CLASS_ORDER)
 
 
 @dataclass
+class CorpusSpec:
+    """One (data_root + optional overlays) triple.
+
+    Each corpus is scanned independently — that lets us mix corpora that
+    have different overlays (e.g. Manga109 unions the MS92 balloon layer,
+    Western uses none because magi_v3 already emits balloon direct).
+    Tail overlays are per-corpus for the same reason: the Manga109 tail
+    pseudo-labels don't cover Western stems.
+    """
+    data_root: Path
+    ms92_root: Path | None = None
+    tail_overlay_root: Path | None = None
+
+
+@dataclass
 class MagiV2UltraDataConfig:
-    data_root: Path                       # <root>/labels/*.json + <root>/images/*.jpg
-    ms92_root: Path | None = None         # balloon overlay (see svr.finetune.prepare.ms92)
-    tail_overlay_root: Path | None = None # pseudo-tail overlay (see scripts/generate_tail_pseudolabels.py)
+    """One or more corpora to union at training time.
+
+    Kept backward-compatible with the old single-root API: callers that
+    still pass ``data_root``/``ms92_root``/``tail_overlay_root`` get an
+    auto-materialised single-item ``corpora`` list in ``__post_init__``.
+    New callers should build ``corpora=[...]`` directly.
+    """
+    corpora: list[CorpusSpec] | None = None
+    data_root: Path | None = None
+    ms92_root: Path | None = None
+    tail_overlay_root: Path | None = None
     limit: int | None = None
     seed: int = 0
+
+    def __post_init__(self) -> None:
+        if self.corpora is None:
+            if self.data_root is None:
+                raise ValueError("MagiV2UltraDataConfig needs either corpora=[…] or data_root=…")
+            self.corpora = [
+                CorpusSpec(
+                    data_root=self.data_root,
+                    ms92_root=self.ms92_root,
+                    tail_overlay_root=self.tail_overlay_root,
+                )
+            ]
 
 
 def _load_overlay_index(root: Path | None) -> dict[str, list[dict]]:
@@ -49,17 +84,17 @@ def _load_overlay_index(root: Path | None) -> dict[str, list[dict]]:
     return idx
 
 
-def load_samples(cfg: MagiV2UltraDataConfig) -> list[dict]:
-    """Build the sample list (image path + merged box list) from disk."""
-    labels_dir = cfg.data_root / "labels"
-    images_dir = cfg.data_root / "images"
+def _load_corpus(spec: CorpusSpec) -> list[dict]:
+    """Scan one corpus + its overlays into sample dicts."""
+    labels_dir = spec.data_root / "labels"
+    images_dir = spec.data_root / "images"
     if not labels_dir.is_dir():
-        raise FileNotFoundError(f"labels/ not found under {cfg.data_root}")
+        raise FileNotFoundError(f"labels/ not found under {spec.data_root}")
     if not images_dir.is_dir():
-        raise FileNotFoundError(f"images/ not found under {cfg.data_root}")
+        raise FileNotFoundError(f"images/ not found under {spec.data_root}")
 
-    ms92_index = _load_overlay_index(cfg.ms92_root)
-    tail_index = _load_overlay_index(cfg.tail_overlay_root)
+    ms92_index = _load_overlay_index(spec.ms92_root)
+    tail_index = _load_overlay_index(spec.tail_overlay_root)
 
     samples: list[dict] = []
     for jp in sorted(labels_dir.glob("*.json")):
@@ -84,6 +119,22 @@ def load_samples(cfg: MagiV2UltraDataConfig) -> list[dict]:
                 "boxes": boxes,
             }
         )
+    return samples
+
+
+def load_samples(cfg: MagiV2UltraDataConfig) -> list[dict]:
+    """Union every configured corpus into a single sample list.
+
+    Batches from the training loop shuffle across the full list, so
+    each batch is a random mix of every corpus — no per-corpus curriculum,
+    which is what we want to avoid catastrophic forgetting when we
+    layer Western pseudo-labels on top of Manga109.
+    """
+    samples: list[dict] = []
+    for spec in cfg.corpora:  # type: ignore[union-attr]
+        n_before = len(samples)
+        samples.extend(_load_corpus(spec))
+        print(f"[data] corpus {spec.data_root}: +{len(samples) - n_before} pages")
 
     if cfg.limit is not None:
         rng = random.Random(cfg.seed)

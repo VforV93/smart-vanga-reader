@@ -147,18 +147,31 @@ def _add_train_magiv2(sub: argparse._SubParsersAction) -> None:
             "prepared Manga109-s + MS92 corpus, save HF-native weights."
         ),
     )
-    # Data
+    # Data — one primary corpus + any number of extras, all unioned at load
+    # time. Batches shuffle across the full union so training mixes corpora
+    # instead of walking them in sequence (avoids catastrophic forgetting).
     p.add_argument("--data-root", type=Path, required=True,
-                   help="Output dir of `svr-finetune prepare manga109s` (labels/ + images/).")
+                   help="Primary corpus root (labels/ + images/). "
+                        "Typically output of `svr-finetune prepare manga109s`.")
     p.add_argument("--ms92-root", type=Path, default=None,
-                   help="Optional MS92 balloon overlay (output of `svr-finetune prepare ms92`).")
+                   help="MS92 balloon overlay for the PRIMARY corpus.")
     p.add_argument("--tail-overlay-root", type=Path, default=None,
-                   help=(
-                       "Optional pseudo-tail overlay dir (see "
-                       "scripts/generate_tail_pseudolabels.py). Recovers Magi v2's "
-                       "tail head — face/balloon/sfx are trained from real labels, "
-                       "tail from these self-distillation pseudo-labels."
-                   ))
+                   help="Pseudo-tail overlay for the PRIMARY corpus (from "
+                        "scripts/generate_tail_pseudolabels.py).")
+    p.add_argument(
+        "--extra-data-root", type=Path, action="append", default=[],
+        help="Additional corpus root to union with the primary one. Repeatable "
+             "(e.g. --extra-data-root data/finetune/pseudo-western-curated). "
+             "Each extra can carry its own tail overlay via a parallel "
+             "--extra-tail-overlay-root; MS92 does not apply to non-Manga109 "
+             "corpora and is intentionally not exposed per-extra.",
+    )
+    p.add_argument(
+        "--extra-tail-overlay-root", type=Path, action="append", default=[],
+        help="Tail overlay for the extra corpus at the same list position. "
+             "If fewer are passed than --extra-data-root, later extras get no "
+             "tail overlay.",
+    )
     p.add_argument("--limit", type=int, default=None, help="Cap sample count (smoke tests).")
     p.add_argument("--val-fraction", type=float, default=0.02)
     # Model
@@ -286,14 +299,35 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "train-magiv2":
-        from svr.finetune.train.magiv2_dataset import MagiV2UltraDataConfig
+        from svr.finetune.train.magiv2_dataset import (
+            CorpusSpec,
+            MagiV2UltraDataConfig,
+        )
         from svr.finetune.train.magiv2_loop import MagiV2UltraTrainConfig, run
         from svr.finetune.train.magiv2_model import MagiV2UltraModelConfig
 
+        # Primary corpus + one CorpusSpec per --extra-data-root, matched
+        # positionally to --extra-tail-overlay-root. MS92 balloon overlays
+        # are only meaningful on Manga109 (the extras are typically Western
+        # magi_v3 pseudo-labels that already emit balloon directly), so we
+        # attach ms92 to the primary corpus only.
+        corpora = [
+            CorpusSpec(
+                data_root=args.data_root,
+                ms92_root=args.ms92_root,
+                tail_overlay_root=args.tail_overlay_root,
+            )
+        ]
+        for i, extra in enumerate(args.extra_data_root):
+            tail = (
+                args.extra_tail_overlay_root[i]
+                if i < len(args.extra_tail_overlay_root)
+                else None
+            )
+            corpora.append(CorpusSpec(data_root=extra, tail_overlay_root=tail))
+
         data_cfg = MagiV2UltraDataConfig(
-            data_root=args.data_root,
-            ms92_root=args.ms92_root,
-            tail_overlay_root=args.tail_overlay_root,
+            corpora=corpora,
             limit=args.limit,
             seed=args.seed,
         )
