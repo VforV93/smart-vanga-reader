@@ -190,6 +190,12 @@ export interface components {
             model: components["schemas"]["ModelInfo"];
             /** Pipeline Version */
             pipeline_version: string;
+            /** State Started At */
+            state_started_at?: string | null;
+            /** State Durations Ms */
+            state_durations_ms?: {
+                [key: string]: number;
+            };
         };
         /** Manifest */
         Manifest: {
