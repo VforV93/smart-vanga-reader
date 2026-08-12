@@ -17,7 +17,9 @@ need a flat namespace for the trainer's file lookups.
 Class mapping::
 
     frame           -> panel
-    text            -> text        (flat — split later, see target.py)
+    text            -> text        (flat — Manga109-s doesn't split
+                                    speech/thought/narration; that's
+                                    downstream if it happens at all)
     body            -> character
     face            -> face        (finetune pseudo-class)
     COO polygon     -> sfx         (axis-aligned bbox of the polygon)
