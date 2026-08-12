@@ -19,9 +19,9 @@ from pathlib import Path
 
 from PIL import Image
 
-from svr.eval.cli import _collapse_balloon, _collapse_text
-from svr.eval.metrics import evaluate
 from svr.core.schema import Annotation, Box, load_dir
+from svr.eval.collapse import collapse_balloon_like, collapse_text_like
+from svr.eval.metrics import evaluate
 
 # One image in → boxes out. Detectors that produce scored boxes should
 # populate ``Box.score``; ones that don't (magi_v3 emits tokenized
@@ -92,8 +92,8 @@ def run_detection_eval(
 
     metrics: dict[str, float] = {}
     for view_name, merge_fn, cls_key in [
-        ("text_any", _collapse_text, "text"),
-        ("balloon_any", _collapse_balloon, "balloon"),
+        ("text_any", collapse_text_like, "text"),
+        ("balloon_any", collapse_balloon_like, "balloon"),
     ]:
         gt_v = {k: merge_fn(v) for k, v in gt.items()}
         pred_v = {k: merge_fn(v) for k, v in pred.items()}
