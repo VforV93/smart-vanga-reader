@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from svr.eval.metrics import evaluate
 from svr.eval.order_metrics import evaluate_order
-from svr.labels.schema import TEXT_CLASSES, Annotation, Box, load_dir
+from svr.core.schema import TEXT_CLASSES, Annotation, Box, load_dir
 
 
 def main(argv: list[str] | None = None) -> int:

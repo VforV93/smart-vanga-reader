@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from svr.labels.schema import Annotation, load_dir
+from svr.core.schema import Annotation, load_dir
 
 _GT_COLOR = (34, 197, 94)  # green
 _PRED_COLOR = (239, 68, 68)  # red

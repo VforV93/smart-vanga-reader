@@ -24,8 +24,8 @@ import numpy as np
 from scipy import ndimage
 from scipy.spatial import ConvexHull, QhullError
 
-from svr.eval.metrics import iou
-from svr.labels.schema import Box
+from svr.core.geometry import iou
+from svr.core.schema import Box
 
 # --- NMS ------------------------------------------------------------------
 

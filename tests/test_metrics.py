@@ -1,5 +1,6 @@
-from svr.eval.metrics import evaluate, iou
-from svr.labels.schema import Annotation, Box
+from svr.core.geometry import iou
+from svr.core.schema import Annotation, Box
+from svr.eval.metrics import evaluate
 
 
 def test_iou_disjoint_is_zero():

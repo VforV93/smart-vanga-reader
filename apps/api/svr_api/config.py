@@ -15,8 +15,7 @@ from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# apps/api/svr_api/config.py -> svr_api -> api -> apps -> repo root.
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+from svr.core.paths import anchor_to_repo
 
 
 class Settings(BaseSettings):
@@ -105,9 +104,7 @@ class Settings(BaseSettings):
         path like ``models/...`` would otherwise resolve to
         ``apps/api/models/...`` and silently fail to load.
         """
-        if value is None or value.is_absolute():
-            return value
-        return _REPO_ROOT / value
+        return anchor_to_repo(value)
 
 
 @lru_cache

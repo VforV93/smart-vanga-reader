@@ -27,7 +27,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from svr.labels.schema import Annotation, Box
+from svr.core.schema import Annotation, Box
 
 _BALLOON_CATEGORY_ID = 5
 

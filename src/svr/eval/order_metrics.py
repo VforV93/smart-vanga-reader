@@ -2,12 +2,12 @@
 
 Complements the detection-focused metrics in :mod:`svr.eval.metrics` by
 scoring the reader's *sequencing* behaviour — i.e. how well
-:func:`svr.reader.order.order_panels` and
-:func:`svr.reader.order.assign_texts_to_panels` reproduce the
+:func:`svr.core.order.order_panels` and
+:func:`svr.core.order.assign_texts_to_panels` reproduce the
 human-labelled reading path.
 
 Ground truth is read from LabelMe files that carry three optional
-annotations (see :func:`svr.labels.schema.load_labelme` for the
+annotations (see :func:`svr.core.schema.load_labelme` for the
 convention):
 
     * panel ``group_id`` = its reading position on the page (1..P)
@@ -35,9 +35,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from svr.eval.metrics import iou
-from svr.labels.schema import ORDER_TEXT_CLASSES, Annotation, Box
-from svr.reader.order import assign_texts_to_panels, order_panels
+from svr.core.geometry import iou
+from svr.core.order import assign_texts_to_panels, order_panels
+from svr.core.schema import ORDER_TEXT_CLASSES, Annotation, Box
 
 
 # ── Kendall τ ──────────────────────────────────────────────────────────

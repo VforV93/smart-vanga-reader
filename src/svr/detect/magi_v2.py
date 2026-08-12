@@ -31,12 +31,12 @@ from typing import Iterable
 import numpy as np
 from PIL import Image
 
+from svr.core.schema import Annotation, Box, CLASSES  # noqa: F401 (schema contract)
 from svr.detect.postprocess import (
     nms_per_class,
     refine_text_boxes,
     suppress_contained_boxes,
 )
-from svr.labels.schema import Annotation, Box, CLASSES  # noqa: F401 (schema contract)
 
 
 # --- Mapping constants ----------------------------------------------------
@@ -228,14 +228,14 @@ class MagiV2Predictor:
             )
             boxes = [b for b in boxes if b.cls != "character"] + char
         if self.text_nms_iou is not None:
-            from svr.labels.schema import TEXT_CLASSES
+            from svr.core.schema import TEXT_CLASSES
 
             text = nms_per_class(
                 [b for b in boxes if b.cls in TEXT_CLASSES], self.text_nms_iou
             )
             boxes = [b for b in boxes if b.cls not in TEXT_CLASSES] + text
         if self.text_containment_suppression is not None:
-            from svr.labels.schema import TEXT_CLASSES
+            from svr.core.schema import TEXT_CLASSES
 
             text = suppress_contained_boxes(
                 [b for b in boxes if b.cls in TEXT_CLASSES],

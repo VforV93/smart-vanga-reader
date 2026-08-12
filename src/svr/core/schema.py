@@ -101,7 +101,7 @@ class Box:
     #                the group is the whole page; for texts the group is their
     #                containing panel.
     # Predictions leave both None — the eval derives them via
-    # svr.reader.order.{order_panels, assign_texts_to_panels}.
+    # svr.core.order.{order_panels, assign_texts_to_panels}.
     panel_group: int | None = None
     order: int | None = None
 

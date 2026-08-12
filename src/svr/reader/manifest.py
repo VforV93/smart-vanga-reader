@@ -33,8 +33,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from svr.labels.schema import Annotation, load_dir
-from svr.reader.order import assign_texts_with_bridges, order_panels
+from svr.core.order import assign_texts_with_bridges, order_panels
+from svr.core.schema import Annotation, load_dir
 
 
 def build_manifest(

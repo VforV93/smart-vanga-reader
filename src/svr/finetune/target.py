@@ -2,7 +2,7 @@
 
 We map every source dataset to a small, consistent label set here so
 the training loop sees one schema regardless of provenance. This is
-intentionally *not* the same as ``svr.labels.schema.CLASSES``:
+intentionally *not* the same as ``svr.core.schema.CLASSES``:
 
 * ``text`` stays flat (Manga109-s doesn't split speech/thought/narration
   — that split will come from either downstream post-processing or a

@@ -37,7 +37,7 @@ from svr.finetune.train.format import (
     TRAIN_PROMPT as _TUNED_PROMPT,
     ensure_special_tokens,
 )
-from svr.labels.schema import Annotation, Box
+from svr.core.schema import Annotation, Box
 
 _BASE_PROMPT = "Find all panels, texts, characters, and speech-bubble tails in the image."
 _BASE_CATEGORY_MAP: dict[str, str] = {

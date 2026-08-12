@@ -21,7 +21,7 @@ Not included:
 
 What this package produces:
     ``svr-finetune prepare {manga109s,ms92}`` converts the raw dataset
-    into per-page ``svr.labels.schema.Annotation`` JSONs under
+    into per-page ``svr.core.schema.Annotation`` JSONs under
     ``data/finetune/<name>/labels/``, using the same on-disk schema
     the eval pipeline already understands. The training loop itself
     is a next step — build the dataset first, inspect it, then pick

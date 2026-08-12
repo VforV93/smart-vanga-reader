@@ -21,7 +21,7 @@ from PIL import Image
 
 from svr.eval.cli import _collapse_balloon, _collapse_text
 from svr.eval.metrics import evaluate
-from svr.labels.schema import Annotation, Box, load_dir
+from svr.core.schema import Annotation, Box, load_dir
 
 # One image in → boxes out. Detectors that produce scored boxes should
 # populate ``Box.score``; ones that don't (magi_v3 emits tokenized

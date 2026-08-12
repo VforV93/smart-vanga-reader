@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import argparse
 import http.server
+import os
 import shutil
 import socketserver
 import webbrowser
 from pathlib import Path
 
+from svr.core.paths import REPO_ROOT
 from svr.reader.manifest import build_manifest, write_manifest
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-_WEB_DIR = _REPO_ROOT / "apps" / "web" / "public" / "reader"
+# Static assets served by the ``serve`` subcommand. Overridable via
+# ``SVR_READER_WEB_DIR`` so a future package split (or a dev copy of the
+# reader hosted elsewhere) doesn't have to touch this file.
+_WEB_DIR = Path(
+    os.environ.get("SVR_READER_WEB_DIR", REPO_ROOT / "apps" / "web" / "public" / "reader")
+)
 
 
 def main(argv: list[str] | None = None) -> int:
