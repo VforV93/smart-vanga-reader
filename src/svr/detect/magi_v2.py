@@ -22,7 +22,6 @@ Notes:
 
 from __future__ import annotations
 
-import json
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -245,24 +244,3 @@ class MagiV2Predictor:
         return boxes
 
 
-def annotation_to_json(ann: Annotation) -> dict:
-    return {
-        "image": ann.image,
-        "width": ann.width,
-        "height": ann.height,
-        "flags": sorted(ann.flags),
-        "boxes": [
-            {"cls": b.cls, "xyxy": list(b.xyxy), "score": b.score} for b in ann.boxes
-        ],
-    }
-
-
-def write_predictions(anns: Iterable[Annotation], out_dir: Path) -> list[Path]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    paths: list[Path] = []
-    for ann in anns:
-        stem = Path(ann.image).stem
-        dest = out_dir / f"{stem}.json"
-        dest.write_text(json.dumps(annotation_to_json(ann), indent=2))
-        paths.append(dest)
-    return paths

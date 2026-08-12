@@ -22,6 +22,8 @@ import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from svr.detect.base import Predictor
+
 from svr_api.config import Settings, get_settings
 from svr_api.jobs.registry import JobRegistry
 from svr_api.routes import chapters as chapters_routes
@@ -73,12 +75,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("api.shutdown")
 
 
-async def _build_predictor(settings: Settings):
+async def _build_predictor(settings: Settings) -> Predictor:
     """Instantiate the configured predictor and (optionally) preload weights.
 
     Preloading is off-loaded to a worker thread because it reads a ~1 GB
     model and would otherwise block the event loop.
     """
+    predictor: Predictor
     if settings.detector in ("magi_v3", "magi_v3_vanilla"):
         from svr.detect.magi_v3 import MagiV3Predictor  # heavy import; keep lazy
 

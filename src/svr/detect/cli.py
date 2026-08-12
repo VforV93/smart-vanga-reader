@@ -127,7 +127,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"detecting on {len(pages)} pages -> {args.out}")
 
     if args.model == "magi_v2":
-        from svr.detect.magi_v2 import MagiV2Predictor, write_predictions
+        from svr.detect.io import write_predictions
+        from svr.detect.magi_v2 import MagiV2Predictor
 
         predictor = MagiV2Predictor(
             device=args.device,
@@ -145,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.model == "magi_v3":
-        from svr.detect.magi_v3 import MagiV3Predictor, write_predictions
+        from svr.detect.io import write_predictions
+        from svr.detect.magi_v3 import MagiV3Predictor
 
         predictor = MagiV3Predictor(
             adapter_dir=args.adapter,

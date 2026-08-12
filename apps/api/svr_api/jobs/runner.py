@@ -17,6 +17,7 @@ import logging
 import traceback
 from pathlib import Path
 
+from svr.detect.base import Predictor
 from svr.download import mangakatana as mk
 
 from svr_api.jobs.registry import JobRegistry
@@ -47,7 +48,7 @@ async def run_pipeline(
     job_id: str,
     source_url: str,
     registry: JobRegistry,
-    predictor,  # svr.detect.magi_v2.MagiV2Predictor — untyped to avoid heavy import here
+    predictor: Predictor,
 ) -> None:
     """Run the full pipeline for a single job.
 
@@ -153,7 +154,7 @@ async def _do_detect(
     job_id: str,
     job_dir: Path,
     registry: JobRegistry,
-    predictor,
+    predictor: Predictor,
 ) -> None:
     pages_dir = job_dir / "pages"
     preds_dir = job_dir / "preds"
@@ -169,7 +170,7 @@ async def _do_detect(
     )
 
     def _run() -> None:
-        from svr.detect.magi_v2 import write_predictions
+        from svr.detect.io import write_predictions
 
         anns = predictor.predict_pages(pages)
         write_predictions(anns, preds_dir)

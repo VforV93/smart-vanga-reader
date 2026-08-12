@@ -24,7 +24,6 @@ bin, matching magiv3's own ``BoxQuantizer.dequantise`` (proc:316-393).
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -329,23 +328,3 @@ class MagiV3Predictor:
         return panels + others
 
 
-def annotation_to_json(ann: Annotation) -> dict:
-    return {
-        "image": ann.image,
-        "width": ann.width,
-        "height": ann.height,
-        "flags": sorted(ann.flags),
-        "boxes": [
-            {"cls": b.cls, "xyxy": list(b.xyxy), "score": b.score} for b in ann.boxes
-        ],
-    }
-
-
-def write_predictions(anns: Iterable[Annotation], out_dir: Path) -> list[Path]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
-    for ann in anns:
-        dest = out_dir / f"{Path(ann.image).stem}.json"
-        dest.write_text(json.dumps(annotation_to_json(ann), indent=2))
-        written.append(dest)
-    return written
