@@ -94,6 +94,19 @@ async def _build_predictor(settings: Settings) -> Predictor:
             dtype=settings.magi_v3_dtype,
             num_beams=settings.magi_v3_num_beams,
         )
+    elif settings.detector == "magi_v2_ultra":
+        from svr.detect.magi_v2_ultra import MagiV2UltraPredictor  # heavy import; keep lazy
+
+        if settings.magi_v2_ultra_weights is None:
+            raise RuntimeError(
+                "SVR_DETECTOR=magi_v2_ultra requires SVR_MAGI_V2_ULTRA_WEIGHTS to point "
+                "at the fine-tuned HF save directory."
+            )
+        predictor = MagiV2UltraPredictor(
+            weights_dir=settings.magi_v2_ultra_weights,
+            device=settings.device,
+            score_threshold=settings.magi_v2_ultra_score_threshold,
+        )
     else:
         from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy
 

@@ -32,7 +32,11 @@ class Settings(BaseSettings):
     # `magi_v3` = fine-tuned adapter from SVR_MAGI_V3_ADAPTER.
     # `magi_v3_vanilla` = stock magiv3 with its native taxonomy — much
     #     faster than the adapter (fewer boxes) but no balloon / sfx.
-    detector: Literal["magi_v2", "magi_v3", "magi_v3_vanilla"] = Field(
+    # `magi_v2_ultra` = fully fine-tuned ConditionalDETR from
+    #     SVR_MAGI_V2_ULTRA_WEIGHTS. Emits panel/text/character/tail/
+    #     face/balloon/sfx directly with no TrOCR/crop-embedder pass —
+    #     faster than stock magi_v2 on CPU and richer taxonomy.
+    detector: Literal["magi_v2", "magi_v2_ultra", "magi_v3", "magi_v3_vanilla"] = Field(
         default="magi_v2",
         description="Which detector backend to load at startup.",
     )
@@ -44,7 +48,21 @@ class Settings(BaseSettings):
         default=1.0,
         ge=0.25,
         le=4.0,
-        description="MagiV2Predictor upsample factor (ignored for magi_v3).",
+        description="MagiV2Predictor upsample factor (ignored for magi_v3/magi_v2_ultra).",
+    )
+    magi_v2_ultra_weights: Path | None = Field(
+        default=Path("models/finetune/magi-v2-ultra-v1/final"),
+        description=(
+            "HF save dir for the fine-tuned magi_v2_ultra ConditionalDETR "
+            "(written by `svr-finetune train-magiv2`). Ignored when "
+            "detector != magi_v2_ultra."
+        ),
+    )
+    magi_v2_ultra_score_threshold: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description="DETR classification-score cutoff for magi_v2_ultra predictions.",
     )
     magi_v3_adapter: Path | None = Field(
         default=Path("models/finetune/magiv3-svr-v2/final/language_model"),
@@ -98,7 +116,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    @field_validator("data_dir", "magi_v3_adapter", mode="after")
+    @field_validator("data_dir", "magi_v3_adapter", "magi_v2_ultra_weights", mode="after")
     @classmethod
     def _resolve_relative_to_repo_root(cls, value: Path | None) -> Path | None:
         """Anchor relative paths to the repo root, not the process cwd.
