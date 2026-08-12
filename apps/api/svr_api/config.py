@@ -26,11 +26,14 @@ class Settings(BaseSettings):
     )
 
     # ── Detector ─────────────────────────────────────────────────
+    # Default is `magi_v2` because production serves inference on CPU
+    # and the v3 autoregressive decoder is too slow there for
+    # interactive reads. Override to v3 on a GPU box.
     # `magi_v3` = fine-tuned adapter from SVR_MAGI_V3_ADAPTER.
     # `magi_v3_vanilla` = stock magiv3 with its native taxonomy — much
-    #     faster (emits far fewer boxes) but no balloon / sfx classes.
+    #     faster than the adapter (fewer boxes) but no balloon / sfx.
     detector: Literal["magi_v2", "magi_v3", "magi_v3_vanilla"] = Field(
-        default="magi_v3",
+        default="magi_v2",
         description="Which detector backend to load at startup.",
     )
     device: Literal["auto", "cuda", "mps", "cpu"] = Field(
