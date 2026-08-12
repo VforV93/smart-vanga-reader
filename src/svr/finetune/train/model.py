@@ -11,11 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from svr.finetune.train.format import (
-    TRAIN_PROMPT,
-    build_target,
-    ensure_special_tokens,
-)
+from svr.detect.magiv3_format import TUNED_PROMPT, ensure_special_tokens
+from svr.finetune.train.format import build_target
 
 
 @dataclass
@@ -144,7 +141,7 @@ class Magi3Collator:
     here — this keeps the collator model-agnostic.
     """
 
-    def __init__(self, processor, dtype, prompt: str = TRAIN_PROMPT) -> None:
+    def __init__(self, processor, dtype, prompt: str = TUNED_PROMPT) -> None:
         self.processor = processor
         self.dtype = dtype
         self.prompt = prompt

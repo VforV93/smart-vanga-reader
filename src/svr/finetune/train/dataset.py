@@ -25,7 +25,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from svr.finetune.train.format import CLASS_TAG
+from svr.detect.magiv3_format import CLASS_TAG
 
 
 @dataclass

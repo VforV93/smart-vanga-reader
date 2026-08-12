@@ -14,8 +14,8 @@ Two modes, selected by whether ``adapter_dir`` is set:
 The generated string schema is a bare concatenation of
 ``<class><loc_x1><loc_y1><loc_x2><loc_y2>``. We ignore magiv3's own
 ``predict_detections_and_associations`` (its class map is hard-coded)
-and parse the string ourselves against the extended category map that
-lives with the trainer in ``svr.finetune.train.format``.
+and parse the string ourselves against the category maps in
+:mod:`svr.detect.magiv3_format`.
 
 Coordinates are dequantised per axis via
 ``pixel = (loc_bin + 0.5) * dim / 1000`` — the ``+0.5`` centres the
@@ -32,20 +32,14 @@ from typing import Iterable
 
 from PIL import Image
 
-from svr.finetune.train.format import (
-    CATEGORY_MAP as _TUNED_CATEGORY_MAP,
-    TRAIN_PROMPT as _TUNED_PROMPT,
+from svr.core.schema import Annotation, Box
+from svr.detect.magiv3_format import (
+    BASE_CATEGORY_MAP,
+    BASE_PROMPT,
+    TUNED_CATEGORY_MAP,
+    TUNED_PROMPT,
     ensure_special_tokens,
 )
-from svr.core.schema import Annotation, Box
-
-_BASE_PROMPT = "Find all panels, texts, characters, and speech-bubble tails in the image."
-_BASE_CATEGORY_MAP: dict[str, str] = {
-    "<pa": "panel",
-    "<te": "text",
-    "<ch": "character",
-    "<ta": "tail",
-}
 
 # Matches four consecutive <loc_N> tokens. The class tag lives immediately
 # before this run in the generated string.
@@ -259,11 +253,11 @@ class MagiV3Predictor:
                 state = torch.load(shared_pt, map_location="cpu")
                 inner = model.language_model.base_model.model
                 inner.model.shared.load_state_dict(state)
-            self._prompt = _TUNED_PROMPT
-            self._cat_map = _TUNED_CATEGORY_MAP
+            self._prompt = TUNED_PROMPT
+            self._cat_map = TUNED_CATEGORY_MAP
         else:
-            self._prompt = _BASE_PROMPT
-            self._cat_map = _BASE_CATEGORY_MAP
+            self._prompt = BASE_PROMPT
+            self._cat_map = BASE_CATEGORY_MAP
 
         model = model.to(device).eval()
         ensure_can_generate(model)
