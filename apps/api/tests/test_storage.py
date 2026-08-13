@@ -5,12 +5,11 @@ Spaces path is the one that ships, and it is only trustworthy if it
 satisfies exactly the contract the local backend does.
 
 ``LocalStorage`` runs always. ``SpacesStorage`` runs only when real
-credentials are present in the environment (``SVR_SPACES_KEY`` /
-``SVR_SPACES_SECRET``), so CI and offline development stay hermetic —
-run it before deploying with::
+credentials are configured, so CI and offline development stay hermetic.
+Credentials are read the same way the app reads them — ``apps/api/.env``,
+overridable by the environment — so configuring ``.env`` once is enough::
 
-    SVR_SPACES_KEY=… SVR_SPACES_SECRET=… \\
-      .venv/bin/python -m pytest apps/api/tests/test_storage.py -q
+    .venv/bin/python -m pytest apps/api/tests/test_storage.py -q
 
 Each Spaces run works under a unique ``test/{uuid}/`` prefix and deletes
 it afterwards, so concurrent runs cannot collide and nothing is left
@@ -19,7 +18,6 @@ behind in the bucket.
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -34,9 +32,14 @@ from svr_api.storage import (
     build_storage,
 )
 
-_HAS_SPACES_CREDS = bool(os.environ.get("SVR_SPACES_KEY")) and bool(
-    os.environ.get("SVR_SPACES_SECRET")
-)
+from svr.core.paths import REPO_ROOT
+
+# The app resolves .env relative to its own working directory (uvicorn is
+# started from apps/api/), which pytest — run from the repo root — would
+# otherwise miss. Anchor explicitly rather than depending on cwd.
+_API_ENV = REPO_ROOT / "apps" / "api" / ".env"
+_CREDS = Settings(_env_file=_API_ENV) if _API_ENV.exists() else Settings()
+_HAS_SPACES_CREDS = bool(_CREDS.spaces_key and _CREDS.spaces_secret)
 
 
 @pytest.fixture(
@@ -46,7 +49,7 @@ _HAS_SPACES_CREDS = bool(os.environ.get("SVR_SPACES_KEY")) and bool(
             "spaces",
             marks=pytest.mark.skipif(
                 not _HAS_SPACES_CREDS,
-                reason="set SVR_SPACES_KEY/SVR_SPACES_SECRET to test against Spaces",
+                reason="set SVR_SPACES_KEY/SVR_SPACES_SECRET in apps/api/.env",
             ),
         ),
     ]
@@ -56,16 +59,16 @@ def storage(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Storage]
         yield LocalStorage(tmp_path)
         return
 
-    prefix = f"test/{uuid.uuid4().hex}/"
+    # A unique prefix per run, torn down afterwards: these tests must never
+    # collide with each other or leave litter in a bucket that also holds
+    # real dev/ and prod/ artifacts.
     backend = SpacesStorage(
-        bucket=os.environ.get("SVR_SPACES_BUCKET", "smart-vanga-reader"),
-        region=os.environ.get("SVR_SPACES_REGION", "ams3"),
-        endpoint_url=os.environ.get(
-            "SVR_SPACES_ENDPOINT", "https://ams3.digitaloceanspaces.com"
-        ),
-        access_key=os.environ["SVR_SPACES_KEY"],
-        secret_key=os.environ["SVR_SPACES_SECRET"],
-        prefix=prefix,
+        bucket=_CREDS.spaces_bucket,
+        region=_CREDS.spaces_region,
+        endpoint_url=_CREDS.spaces_endpoint,
+        access_key=_CREDS.spaces_key,
+        secret_key=_CREDS.spaces_secret,
+        prefix=f"test/{uuid.uuid4().hex}/",
     )
     try:
         yield backend

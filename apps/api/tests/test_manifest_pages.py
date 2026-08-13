@@ -102,6 +102,52 @@ class TestPageImage:
         assert r.content == b"fake-webp-bytes"
         assert "immutable" in r.headers["cache-control"]
 
+    def test_redirects_when_the_backend_can_presign(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The branch that actually ships.
+
+        Against Spaces the API hands back a signed URL instead of bytes,
+        so the bucket stays private and no page data flows through the
+        API. The local backend returns None from presigned_url and never
+        takes this path, so it has to be forced here.
+        """
+        job_id = _create_job(client)
+        _make_ready(client, job_id)
+
+        registry: JobRegistry = client.app.state.registry
+        signed = "https://smart-vanga-reader.ams3.digitaloceanspaces.com/x?sig=abc"
+        monkeypatch.setattr(
+            registry.storage, "presigned_url", lambda key, ttl: signed
+        )
+
+        r = client.get(f"/chapters/{job_id}/pages/001.webp", follow_redirects=False)
+        assert r.status_code == 307
+        assert r.headers["location"] == signed
+
+    def test_presign_is_scoped_to_the_requested_job(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The signed key must be built from the job in the path.
+
+        A signed URL is a bearer token for one object — signing the wrong
+        key would hand a reader access to another job's pages.
+        """
+        job_id = _create_job(client)
+        _make_ready(client, job_id)
+
+        registry: JobRegistry = client.app.state.registry
+        seen: list[str] = []
+
+        def _capture(key: str, ttl: int) -> str:
+            seen.append(key)
+            return "https://example.invalid/signed"
+
+        monkeypatch.setattr(registry.storage, "presigned_url", _capture)
+        client.get(f"/chapters/{job_id}/pages/001.webp", follow_redirects=False)
+
+        assert seen == [keys.page_key(job_id, "001.webp")]
+
     def test_rejects_path_traversal(self, client: TestClient):
         job_id = _create_job(client)
         _make_ready(client, job_id)
