@@ -80,8 +80,8 @@ Every finding falls into one of three buckets. Label them explicitly in your rep
 ## B. Speculative flexibility (violates the project's "no hypothetical requirements" rule)
 
 The project style forbids designing for hypothetical callers or scenarios that can't
-happen. See CLAUDE.md rule: "Don't add features, refactor, or introduce abstractions
-beyond what the task requires."
+happen. See the repo-root CLAUDE.md, "Style rules": "Don't add features, refactor, or
+introduce abstractions beyond what the task requires."
 
 7. **"Optional for older callers" kwargs.** `def foo(x, cfg: X | None = None)` where
    the only real caller always passes `cfg=…`. The `None` branch is a mental tax for
@@ -114,7 +114,19 @@ beyond what the task requires."
 
 12. **Codegen out of sync.** If a Pydantic model changed, is
     `apps/web/src/types/api.generated.ts` stale? Diff it against `main` and check
-    whether new schema fields appear.
+    whether new schema fields appear. Also check the hand-written re-export layer
+    `apps/web/src/types/api.ts` — codegen never touches it, so a schema added to
+    `api.generated.ts` with no matching named re-export is a finding. And
+    `api.generated.ts` must never be hand-edited: if the branch diffs it without a
+    corresponding `schemas.py` change, flag it.
+
+13. **Ruff violations in changed files.** Ruff is configured (`[tool.ruff]` in
+    pyproject.toml) but not wired into CI, and `main` carries pre-existing violations.
+    Scope strictly to the branch:
+    ```
+    git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check
+    ```
+    Only report errors in files the branch touched; never report repo-wide counts.
 
 # Method
 
@@ -142,6 +154,15 @@ beyond what the task requires."
    git diff --stat apps/web/src/types/api.generated.ts
    ```
 
+5b. **Frontend type gate.** If the branch touches `apps/web/` (excluding
+   `public/reader/`, which has no build), run the only automated check the frontend
+   has:
+   ```
+   cd apps/web && npm run build
+   ```
+   A branch that breaks `tsc -b` is not mergeable. (`public/reader/` changes have no
+   gate — note in §C whether they were browser-verified.)
+
 6. **Cross-branch dead-code check.** If flagging something as dead, run
    `git grep <symbol> <other-branch-name>` for every active branch to confirm no
    sibling branch consumes it.
@@ -152,7 +173,7 @@ Return a markdown report. Structure:
 
 ```
 ## A. Real dirt (should fix)
-1. **<one-line title>** — `path/to/file.py:LINE` — <what's wrong>. Fix: <pattern of fix, not code>.
+1. **[BE] <one-line title>** — `path/to/file.py:LINE` — <what's wrong>. Fix: <pattern of fix, not code>.
 2. ...
 
 ## B. Speculative flexibility
@@ -164,6 +185,8 @@ Return a markdown report. Structure:
 ## Verification
 - svr tests: <N passed | N failed>
 - api tests: <N passed | N failed>
+- ruff (changed files only): <clean | N errors>
+- web build: <passed | failed | not touched>
 - Codegen: <in sync | drifted — schemas changed but api.generated.ts unchanged>
 - Branch: <M commits ahead of main, N files changed>
 ```
@@ -176,6 +199,10 @@ Rules for the report:
 - Target length ~200–400 words; if you find nothing, ~50 words is fine.
 - Cite `file:line` for every finding. No exceptions.
 - Group by severity, then by module — makes the parent's fix commits easy to slice.
+- Prefix every finding with an owner tag so the parent can dispatch it to the right
+  worker agent: `[BE]` → be-expert (src/svr, apps/api), `[FE]` → fe-expert (apps/web),
+  `[TEST]` → tester (missing/broken coverage). A finding spanning both sides of the
+  codegen chain gets `[BE]` (the schema is the source of truth).
 
 # What NOT to do
 
