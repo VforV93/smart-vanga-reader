@@ -50,7 +50,7 @@ _CLASS_REMAP: dict[str, str] = {
 }
 
 
-def _hf_output_to_boxes(
+def hf_output_to_boxes(
     post: dict, id2label: dict[int, str]
 ) -> list[Box]:
     """Convert one page's ``post_process_object_detection`` output to Boxes.
@@ -162,6 +162,6 @@ class MagiV2UltraPredictor:
                     threshold=self.score_threshold,
                     target_sizes=target_sizes,
                 )[0]
-            boxes = _hf_output_to_boxes(post, self._model.config.id2label)
+            boxes = hf_output_to_boxes(post, self._model.config.id2label)
             anns.append(Annotation(image=path.name, width=w, height=h, boxes=boxes))
         return anns

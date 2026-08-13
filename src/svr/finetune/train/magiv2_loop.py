@@ -348,7 +348,7 @@ def _run_detection_eval(
     import torch
 
     from svr.core.schema import Box
-    from svr.detect.magi_v2_ultra import _hf_output_to_boxes
+    from svr.detect.magi_v2_ultra import hf_output_to_boxes
     from svr.eval.detection_eval import run_detection_eval
 
     model.eval()
@@ -362,7 +362,7 @@ def _run_detection_eval(
             post = image_processor.post_process_object_detection(
                 out, threshold=score_threshold, target_sizes=target_sizes
             )[0]
-        return _hf_output_to_boxes(post, model.config.id2label)
+        return hf_output_to_boxes(post, model.config.id2label)
 
     try:
         return run_detection_eval(predict_boxes, gt_dir, pages_dir)
