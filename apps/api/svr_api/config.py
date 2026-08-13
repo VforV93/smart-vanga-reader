@@ -69,12 +69,12 @@ class Settings(BaseSettings):
         default=Path("models/finetune/magiv3-svr-v2/final/language_model"),
         description=(
             "LoRA adapter dir for magi_v3. None = stock magiv3 with native "
-            "prompt (panel/text/character/tail). Ignored when detector=magi_v2."
+            "prompt (panel/text/character/tail). Ignored unless detector=magi_v3."
         ),
     )
     magi_v3_dtype: Literal["auto", "fp16", "bf16", "fp32"] = Field(
         default="auto",
-        description="Torch dtype for magi_v3. Ignored when detector=magi_v2.",
+        description="Torch dtype for magi_v3. Ignored unless detector=magi_v3.",
     )
     magi_v3_num_beams: int = Field(
         default=3,

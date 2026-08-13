@@ -2,7 +2,8 @@
 
 Boots the app with:
     * settings loaded from env / .env
-    * detector (magi_v2 or magi_v3) warmed up in the lifespan (per §4.6
+    * the configured detector (SVR_DETECTOR — magi_v2, magi_v2_ultra,
+      magi_v3, or magi_v3_vanilla) warmed up in the lifespan (per §4.6
       of the design doc) so the first user request pays no cold-start cost
     * CORS middleware (dev only; prod is same-origin)
     * a ``/healthz`` endpoint
