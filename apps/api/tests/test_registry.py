@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from svr_api.jobs.registry import JobAlreadyExistsError, JobRegistry
 from svr_api.schemas import (
     JobError,
@@ -16,6 +15,7 @@ from svr_api.schemas import (
     JobStatus,
     ModelInfo,
 )
+from svr_api.storage import LocalStorage
 
 
 def _model_info() -> ModelInfo:
@@ -25,7 +25,7 @@ def _model_info() -> ModelInfo:
 @pytest.fixture
 def registry(tmp_path: Path) -> JobRegistry:
     # Fast tick so throttle tests don't wait long.
-    return JobRegistry(tmp_path, tick_hz=100.0)
+    return JobRegistry(LocalStorage(tmp_path), tick_hz=100.0)
 
 
 class TestCreate:
@@ -183,7 +183,7 @@ class TestStateTimings:
 
 class TestInterruptionFreezesDuration:
     async def test_interrupted_records_final_phase_duration(self, tmp_path: Path):
-        reg1 = JobRegistry(tmp_path)
+        reg1 = JobRegistry(LocalStorage(tmp_path))
         await reg1.create(
             job_id="int1",
             source_url="https://mangakatana.com/manga/x.1/c1",
@@ -193,8 +193,8 @@ class TestInterruptionFreezesDuration:
         await reg1.update("int1", state=JobState.downloading, message="…")
         await asyncio.sleep(0.01)
 
-        reg2 = JobRegistry(tmp_path)
-        reg2.load_from_disk()
+        reg2 = JobRegistry(LocalStorage(tmp_path))
+        reg2.load_from_storage()
         recovered = reg2.get("int1")
         assert recovered is not None
         # The interrupted-mid-download phase's elapsed time is preserved.
@@ -281,9 +281,9 @@ class TestSubscribe:
                 pass
 
 
-class TestLoadFromDisk:
+class TestLoadFromStorage:
     async def test_recovers_ready_job(self, tmp_path: Path):
-        reg1 = JobRegistry(tmp_path)
+        reg1 = JobRegistry(LocalStorage(tmp_path))
         await reg1.create(
             job_id="ready1",
             source_url="https://mangakatana.com/manga/x.1/c1",
@@ -292,14 +292,14 @@ class TestLoadFromDisk:
         )
         await reg1.update("ready1", state=JobState.ready, message="Ready!")
 
-        reg2 = JobRegistry(tmp_path)
-        reg2.load_from_disk()
+        reg2 = JobRegistry(LocalStorage(tmp_path))
+        reg2.load_from_storage()
         recovered = reg2.get("ready1")
         assert recovered is not None
         assert recovered.state == JobState.ready
 
     async def test_marks_non_terminal_as_interrupted(self, tmp_path: Path):
-        reg1 = JobRegistry(tmp_path)
+        reg1 = JobRegistry(LocalStorage(tmp_path))
         await reg1.create(
             job_id="mid",
             source_url="https://mangakatana.com/manga/x.1/c1",
@@ -308,8 +308,8 @@ class TestLoadFromDisk:
         )
         await reg1.update("mid", state=JobState.downloading, message="…")
 
-        reg2 = JobRegistry(tmp_path)
-        reg2.load_from_disk()
+        reg2 = JobRegistry(LocalStorage(tmp_path))
+        reg2.load_from_storage()
         recovered = reg2.get("mid")
         assert recovered is not None
         assert recovered.state == JobState.failed
@@ -324,6 +324,6 @@ class TestLoadFromDisk:
         job_dir = tmp_path / "jobs" / "bad"
         job_dir.mkdir(parents=True)
         (job_dir / "status.json").write_text("{not json")
-        reg = JobRegistry(tmp_path)
-        reg.load_from_disk()
+        reg = JobRegistry(LocalStorage(tmp_path))
+        reg.load_from_storage()
         assert reg.get("bad") is None

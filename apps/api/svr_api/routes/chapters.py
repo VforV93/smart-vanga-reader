@@ -8,16 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
-import logging
-
 import json
+import logging
+import mimetypes
 from pathlib import PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from svr.download.mangakatana import InvalidUrlError
-
+from svr_api.jobs import keys
 from svr_api.jobs.ids import job_id_for, normalize_url
 from svr_api.jobs.registry import JobRegistry
 from svr_api.jobs.runner import run_pipeline
@@ -50,7 +50,9 @@ async def create_chapter(
     job_id = job_id_for(normalized)
 
     async with registry.create_lock:
-        existing = registry.get(job_id)
+        # fetch(), not get(): a job processed before the last restart is
+        # still a cache hit — its status.json outlived the process.
+        existing = await registry.fetch(job_id)
         if existing is not None:
             response.status_code = 200  # cache hit / join in-flight
             return existing
@@ -90,6 +92,7 @@ async def create_chapter(
             source_url=normalized,
             registry=registry,
             predictor=predictor,
+            scratch_root=settings.scratch_dir,
         )
     )
     response.status_code = 202
@@ -109,7 +112,7 @@ _ALLOWED_IMAGE_SUFFIXES = frozenset({".webp", ".jpg", ".jpeg", ".png"})
 )
 async def get_manifest(job_id: str, request: Request):
     registry: JobRegistry = request.app.state.registry
-    status = registry.get(job_id)
+    status = await registry.fetch(job_id)
     if status is None:
         raise HTTPException(status_code=404, detail="job not found")
     if status.state.value != "ready":
@@ -122,13 +125,18 @@ async def get_manifest(job_id: str, request: Request):
             },
         )
 
-    manifest_path = registry.job_dir(job_id) / "manifest.json"
-    if not manifest_path.exists():
-        raise HTTPException(status_code=500, detail="manifest missing on disk")
+    try:
+        raw_bytes = await asyncio.to_thread(
+            registry.storage.get_bytes, keys.manifest_key(job_id)
+        )
+    except KeyError as e:
+        raise HTTPException(
+            status_code=500, detail="manifest missing from storage"
+        ) from e
 
-    raw = json.loads(manifest_path.read_text())
+    raw = json.loads(raw_bytes)
     # Rewrite pages_base so the reader iframe can fetch images regardless
-    # of where the reader HTML itself is hosted (§4.8). The on-disk value
+    # of where the reader HTML itself is hosted (§4.8). The stored value
     # stays relative so the standalone `svr-reader serve` CLI keeps
     # working.
     raw["pages_base"] = f"/chapters/{job_id}/pages"
@@ -138,21 +146,41 @@ async def get_manifest(job_id: str, request: Request):
 @router.get("/chapters/{job_id}/pages/{filename}")
 async def get_page_image(job_id: str, filename: str, request: Request):
     registry: JobRegistry = request.app.state.registry
-    if registry.get(job_id) is None:
+    settings = request.app.state.settings
+    if await registry.fetch(job_id) is None:
         raise HTTPException(status_code=404, detail="job not found")
 
     # Reject anything that looks like path traversal — a filename must be
-    # a plain basename with an allowed image extension.
+    # a plain basename with an allowed image extension. Checked before the
+    # key is built, so a crafted name can never escape the job's prefix.
     safe = PurePosixPath(filename)
     if safe.name != filename or safe.suffix.lower() not in _ALLOWED_IMAGE_SUFFIXES:
         raise HTTPException(status_code=400, detail="invalid filename")
 
-    path = registry.job_dir(job_id) / "pages" / filename
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="page not found")
+    key = keys.page_key(job_id, filename)
+    storage = registry.storage
+
+    # Spaces: hand the browser a short-lived signed URL and get out of the
+    # way — the bucket stays private and no page bytes flow through the
+    # API. Local disk can't presign, so we serve the bytes ourselves.
+    url = await asyncio.to_thread(
+        storage.presigned_url, key, settings.presigned_ttl_seconds
+    )
+    if url is not None:
+        return RedirectResponse(url, status_code=307)
+
+    try:
+        data = await asyncio.to_thread(storage.get_bytes, key)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="page not found") from e
 
     # Pages are immutable once written — safe to cache aggressively.
-    return FileResponse(
-        path,
+    return Response(
+        content=data,
+        media_type=_media_type_for(filename),
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
+
+
+def _media_type_for(filename: str) -> str:
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"

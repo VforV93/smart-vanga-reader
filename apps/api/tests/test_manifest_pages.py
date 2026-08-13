@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-
+from svr_api.jobs import keys
 from svr_api.jobs.registry import JobRegistry
 from svr_api.schemas import JobState
 
@@ -28,30 +27,35 @@ def _create_job(client: TestClient) -> str:
     return client.post("/chapters", json={"url": _URL}).json()["job_id"]
 
 
-def _make_ready(client: TestClient, job_id: str, tmp: Path) -> Path:
-    """Drop a fake manifest + one page image on disk and mark the job ready."""
+def _make_ready(client: TestClient, job_id: str) -> None:
+    """Seed a fake manifest + one page image in storage, mark the job ready.
+
+    Writes through the storage seam rather than to raw paths, so these
+    stay honest against whichever backend is configured.
+    """
     registry: JobRegistry = client.app.state.registry
-    job_dir = registry.job_dir(job_id)
-    (job_dir / "pages").mkdir()
-    (job_dir / "pages" / "001.webp").write_bytes(b"fake-webp-bytes")
-    (job_dir / "manifest.json").write_text(
+    storage = registry.storage
+    storage.put_bytes(keys.page_key(job_id, "001.webp"), b"fake-webp-bytes", "image/webp")
+    storage.put_bytes(
+        keys.manifest_key(job_id),
         json.dumps(
             {
                 "chapter": "1",
-                "pages_base": "pages",  # relative on disk
+                "pages_base": "pages",  # relative as stored
                 "pages": [
                     {
                         "image": "001.webp",
                         "width": 800,
                         "height": 1200,
                         "panels": [],
+                        "boxes": [],
                     }
                 ],
             }
-        )
+        ).encode(),
+        "application/json",
     )
     asyncio.run(registry.update(job_id, state=JobState.ready, message="Ready!"))
-    return job_dir
 
 
 class TestManifest:
@@ -66,10 +70,10 @@ class TestManifest:
         assert r.json()["status"]["state"] == "queued"
 
     def test_returns_manifest_with_absolute_pages_base(
-        self, client: TestClient, tmp_path: Path
+        self, client: TestClient
     ):
         job_id = _create_job(client)
-        _make_ready(client, job_id, tmp_path)
+        _make_ready(client, job_id)
         r = client.get(f"/chapters/{job_id}/manifest")
         assert r.status_code == 200
         m = r.json()
@@ -82,25 +86,25 @@ class TestPageImage:
         r = client.get("/chapters/nope/pages/001.webp")
         assert r.status_code == 404
 
-    def test_404_missing_file(self, client: TestClient, tmp_path: Path):
+    def test_404_missing_file(self, client: TestClient):
         job_id = _create_job(client)
-        _make_ready(client, job_id, tmp_path)
+        _make_ready(client, job_id)
         r = client.get(f"/chapters/{job_id}/pages/002.webp")
         assert r.status_code == 404
 
     def test_serves_page_bytes_with_cache_header(
-        self, client: TestClient, tmp_path: Path
+        self, client: TestClient
     ):
         job_id = _create_job(client)
-        _make_ready(client, job_id, tmp_path)
+        _make_ready(client, job_id)
         r = client.get(f"/chapters/{job_id}/pages/001.webp")
         assert r.status_code == 200
         assert r.content == b"fake-webp-bytes"
         assert "immutable" in r.headers["cache-control"]
 
-    def test_rejects_path_traversal(self, client: TestClient, tmp_path: Path):
+    def test_rejects_path_traversal(self, client: TestClient):
         job_id = _create_job(client)
-        _make_ready(client, job_id, tmp_path)
+        _make_ready(client, job_id)
         r = client.get(f"/chapters/{job_id}/pages/..%2Fmanifest.json")
         # 400 (our validator) or 404 (starlette normalizes) — never 200.
         assert r.status_code in (400, 404)
@@ -108,8 +112,8 @@ class TestPageImage:
             ("application/json", "text/plain")
         )
 
-    def test_rejects_disallowed_extension(self, client: TestClient, tmp_path: Path):
+    def test_rejects_disallowed_extension(self, client: TestClient):
         job_id = _create_job(client)
-        _make_ready(client, job_id, tmp_path)
+        _make_ready(client, job_id)
         r = client.get(f"/chapters/{job_id}/pages/status.json")
         assert r.status_code == 400

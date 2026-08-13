@@ -22,7 +22,52 @@ class Settings(BaseSettings):
     # ── Data on disk ─────────────────────────────────────────────
     data_dir: Path = Field(
         default=Path("data"),
-        description="Root directory for job artifacts (data/jobs/{id}/…).",
+        description=(
+            "Local root. Holds the pipeline's scratch directory always, and "
+            "the durable artifacts too when storage=local."
+        ),
+    )
+
+    # ── Artifact storage ─────────────────────────────────────────
+    # `spaces` is the real backend and is meant to be used in dev as
+    # well as prod (separated by storage_prefix), so the deployed S3
+    # path is never the first time that code runs. `local` exists for
+    # the offline case: the test suite and credential-less `make dev`.
+    storage: Literal["local", "spaces"] = Field(
+        default="local",
+        description="Artifact backend. `spaces` requires the SVR_SPACES_* keys.",
+    )
+    storage_prefix: str = Field(
+        default="",
+        description=(
+            "Key prefix isolating environments inside one bucket — e.g. "
+            "`dev/` locally, `prod/` deployed. Normalised to end with `/`."
+        ),
+    )
+    spaces_bucket: str = Field(
+        default="smart-vanga-reader",
+        description="DigitalOcean Spaces bucket name.",
+    )
+    spaces_region: str = Field(
+        default="ams3",
+        description="Spaces region slug.",
+    )
+    spaces_endpoint: str = Field(
+        default="https://ams3.digitaloceanspaces.com",
+        description="Region endpoint (not the bucket-scoped origin).",
+    )
+    spaces_key: str | None = Field(
+        default=None,
+        description="Spaces access key ID. Secret — never commit.",
+    )
+    spaces_secret: str | None = Field(
+        default=None,
+        description="Spaces secret access key. Secret — never commit.",
+    )
+    presigned_ttl_seconds: int = Field(
+        default=3600,
+        gt=0,
+        description="Lifetime of presigned page-image URLs handed to the reader.",
     )
 
     # ── Detector ─────────────────────────────────────────────────
@@ -117,6 +162,18 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @field_validator("storage_prefix", mode="after")
+    @classmethod
+    def _normalize_prefix(cls, value: str) -> str:
+        """Guarantee a trailing ``/`` so key joins are plain concatenation.
+
+        ``SVR_STORAGE_PREFIX=dev`` and ``dev/`` must mean the same thing —
+        getting this wrong silently writes to ``devjobs/…``.
+        """
+        if value and not value.endswith("/"):
+            return value + "/"
+        return value
+
     @field_validator("data_dir", "magi_v3_adapter", "magi_v2_ultra_weights", mode="after")
     @classmethod
     def _resolve_relative_to_repo_root(cls, value: Path | None) -> Path | None:
@@ -127,6 +184,17 @@ class Settings(BaseSettings):
         ``apps/api/models/...`` and silently fail to load.
         """
         return anchor_to_repo(value)
+
+    @property
+    def scratch_dir(self) -> Path:
+        """Disposable working directory for in-flight pipeline runs.
+
+        ``svr.download`` and the detectors need real files, so a job runs
+        against local disk and uploads each stage's output to storage as
+        it completes. Nothing under here survives the job — the durable
+        copy lives in :mod:`svr_api.storage`.
+        """
+        return self.data_dir / "scratch"
 
 
 @lru_cache

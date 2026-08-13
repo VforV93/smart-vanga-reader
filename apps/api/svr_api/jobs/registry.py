@@ -1,31 +1,36 @@
-"""Job registry — in-memory ``JobStatus`` cache with disk persistence
-and SSE fan-out (§4.4 of docs/webapp-architecture.md).
+"""Job registry — in-memory ``JobStatus`` cache backed by a
+:class:`~svr_api.storage.Storage`, with SSE fan-out (§4.4 of
+docs/webapp-architecture.md).
 
 Design notes:
     * The registry is a single-process object; every API worker must
       share the same instance. We rely on FastAPI's app.state for that.
     * All state mutations go through :meth:`update`. Direct callers
       never touch the in-memory dict, so we can enforce invariants
-      (updated_at bump, terminal ⇒ finished_at, atomic disk writes,
+      (updated_at bump, terminal ⇒ finished_at, durable writes,
       throttled SSE broadcasts) in one place.
-    * ``status.json`` is written atomically via ``tempfile → os.replace``.
-      A crash mid-write leaves the previous version intact.
-    * SSE broadcasts are throttled to ``tick_hz`` for *progress-only*
-      updates. Every state transition is broadcast immediately.
+    * Persistence goes through ``Storage``, which may be a network
+      round-trip to Spaces. Every write is therefore off-loaded to a
+      worker thread — a blocking PUT inside the per-job lock would stall
+      the event loop for every other job's SSE stream.
+    * Persistence is throttled on the same schedule as SSE broadcasts:
+      state transitions always write, pure progress ticks coalesce to
+      ``tick_hz``. Progress is ephemeral by design (a job caught mid-
+      flight by a restart is failed as ``interrupted`` regardless), and
+      the unthrottled alternative is one billable PUT per downloaded page.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
+from svr_api.jobs import keys
 from svr_api.schemas import (
     TERMINAL_STATES,
     JobError,
@@ -33,19 +38,19 @@ from svr_api.schemas import (
     JobStatus,
     ModelInfo,
 )
+from svr_api.storage import Storage
 
 logger = logging.getLogger(__name__)
 
 
 class JobAlreadyExistsError(Exception):
     """Raised when :meth:`JobRegistry.create` is called for a job that
-    already has an entry (either in memory or on disk)."""
+    already has an entry (either in memory or in storage)."""
 
 
 class JobRegistry:
-    def __init__(self, data_dir: Path, *, tick_hz: float = 2.0) -> None:
-        self._data_dir = data_dir
-        self._jobs_dir = data_dir / "jobs"
+    def __init__(self, storage: Storage, *, tick_hz: float = 2.0) -> None:
+        self._storage = storage
         self._jobs: dict[str, JobStatus] = {}
         self._subs: dict[str, list[asyncio.Queue[JobStatus | None]]] = defaultdict(list)
         self._locks: dict[str, asyncio.Lock] = {}
@@ -53,16 +58,9 @@ class JobRegistry:
         self._min_interval = 1.0 / max(tick_hz, 0.01)
         self.create_lock = asyncio.Lock()  # public: guards submit critical section
 
-    # ── Paths ────────────────────────────────────────────────────
-
-    def job_dir(self, job_id: str) -> Path:
-        return self._jobs_dir / job_id
-
-    def status_path(self, job_id: str) -> Path:
-        return self.job_dir(job_id) / "status.json"
-
-    def error_log_path(self, job_id: str) -> Path:
-        return self.job_dir(job_id) / "error.log"
+    @property
+    def storage(self) -> Storage:
+        return self._storage
 
     # ── Lookups ──────────────────────────────────────────────────
 
@@ -70,7 +68,24 @@ class JobRegistry:
         return job_id in self._jobs
 
     def get(self, job_id: str) -> JobStatus | None:
+        """In-memory lookup only. Use :meth:`fetch` from request handlers."""
         return self._jobs.get(job_id)
+
+    async def fetch(self, job_id: str) -> JobStatus | None:
+        """Look up a job, falling back to storage on an in-memory miss.
+
+        The fallback is what lets a restarted API answer for a job it
+        never queued itself — the durable ``status.json`` outlives the
+        process that wrote it. Hydrates the cache on a hit so repeat
+        polls (and the SSE stream) stay in-process.
+        """
+        cached = self._jobs.get(job_id)
+        if cached is not None:
+            return cached
+        status = await asyncio.to_thread(self._read_status, job_id)
+        if status is not None:
+            self._jobs[job_id] = status
+        return status
 
     # ── Mutations ────────────────────────────────────────────────
 
@@ -82,13 +97,15 @@ class JobRegistry:
         model: ModelInfo,
         pipeline_version: str,
     ) -> JobStatus:
-        """Create a fresh job entry (folder + status.json + in-memory).
+        """Create a fresh job entry (in-memory + durable ``status.json``).
 
         Callers should hold :attr:`create_lock` around the existence
         check + this call so two concurrent POSTs for the same URL don't
         race. Raises :class:`JobAlreadyExistsError` on collision.
         """
-        if job_id in self._jobs or self.status_path(job_id).exists():
+        if job_id in self._jobs or await asyncio.to_thread(
+            self._storage.exists, keys.status_key(job_id)
+        ):
             raise JobAlreadyExistsError(job_id)
 
         async with self._get_lock(job_id):
@@ -104,9 +121,8 @@ class JobRegistry:
                 model=model,
                 pipeline_version=pipeline_version,
             )
-            self.job_dir(job_id).mkdir(parents=True, exist_ok=True)
             self._jobs[job_id] = status
-            self._write_status(status)
+            await asyncio.to_thread(self._write_status, status)
             return status
 
     async def update(self, job_id: str, **updates: Any) -> JobStatus:
@@ -116,8 +132,9 @@ class JobRegistry:
         the job into a terminal state, sets ``finished_at`` and closes
         the SSE stream to current subscribers.
 
-        SSE broadcast is throttled: state transitions always fire; pure
-        progress ticks are coalesced to at most ``tick_hz``/sec.
+        Persistence and SSE broadcast share one throttle: state
+        transitions always fire; pure progress ticks are coalesced to at
+        most ``tick_hz``/sec.
         """
         async with self._get_lock(job_id):
             current = self._jobs.get(job_id)
@@ -147,27 +164,27 @@ class JobRegistry:
 
             new = current.model_copy(update=merged)
             self._jobs[job_id] = new
-            self._write_status(new)
 
-            should_broadcast = state_changed or (
+            should_flush = state_changed or (
                 time.monotonic()
                 - self._last_broadcast.get(job_id, 0.0)
                 >= self._min_interval
             )
-            if should_broadcast:
+            if should_flush:
                 self._last_broadcast[job_id] = time.monotonic()
+                await asyncio.to_thread(self._write_status, new)
                 await self._broadcast(job_id, new)
 
             return new
 
     async def write_error_log(self, job_id: str, text: str) -> None:
-        """Persist the full exception trace next to ``status.json``.
-
-        Runs the blocking write on a worker thread — even short syncs
-        can add up when many subscribers are competing for the loop.
-        """
-        path = self.error_log_path(job_id)
-        await asyncio.to_thread(path.write_text, text)
+        """Persist the full exception trace next to ``status.json``."""
+        await asyncio.to_thread(
+            self._storage.put_bytes,
+            keys.error_log_key(job_id),
+            text.encode(),
+            "text/plain; charset=utf-8",
+        )
 
     # ── SSE ──────────────────────────────────────────────────────
 
@@ -216,26 +233,20 @@ class JobRegistry:
 
     # ── Startup ──────────────────────────────────────────────────
 
-    def load_from_disk(self) -> None:
-        """Populate in-memory state from ``data/jobs/*/status.json``.
+    def load_from_storage(self) -> None:
+        """Populate in-memory state from every ``jobs/*/status.json``.
 
         Any job persisted in a non-terminal state is downgraded to
         ``failed(interrupted)`` — see §4.11. Called synchronously at
         server startup (before any request can hit the registry), so
         no lock is required.
         """
-        if not self._jobs_dir.exists():
-            return
-        for job_dir in self._jobs_dir.iterdir():
-            if not job_dir.is_dir():
+        for key in self._storage.list_prefix(keys.JOBS_ROOT):
+            job_id = keys.job_id_from_status_key(key)
+            if job_id is None:
                 continue
-            path = job_dir / "status.json"
-            if not path.exists():
-                continue
-            try:
-                status = JobStatus.model_validate_json(path.read_text())
-            except Exception as e:
-                logger.warning("registry.load.parse_error path=%s err=%s", path, e)
+            status = self._read_status(job_id)
+            if status is None:
                 continue
             if status.state not in TERMINAL_STATES:
                 now = datetime.now(timezone.utc)
@@ -272,9 +283,25 @@ class JobRegistry:
             self._locks[job_id] = lock
         return lock
 
+    def _read_status(self, job_id: str) -> JobStatus | None:
+        """Blocking read of one ``status.json``. ``None`` if absent or
+        unparseable — a corrupt artifact must not take the server down."""
+        try:
+            raw = self._storage.get_bytes(keys.status_key(job_id))
+        except KeyError:
+            return None
+        except Exception as e:
+            logger.warning("registry.read.error job_id=%s err=%s", job_id, e)
+            return None
+        try:
+            return JobStatus.model_validate_json(raw)
+        except Exception as e:
+            logger.warning("registry.load.parse_error job_id=%s err=%s", job_id, e)
+            return None
+
     def _write_status(self, status: JobStatus) -> None:
-        path = self.status_path(status.job_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(status.model_dump_json(indent=2))
-        os.replace(tmp, path)
+        self._storage.put_bytes(
+            keys.status_key(status.job_id),
+            status.model_dump_json(indent=2).encode(),
+            "application/json",
+        )

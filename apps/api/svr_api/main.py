@@ -16,19 +16,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from svr.detect.base import Predictor
-
 from svr_api.config import Settings, get_settings
 from svr_api.jobs.registry import JobRegistry
 from svr_api.routes import chapters as chapters_routes
 from svr_api.routes import jobs as jobs_routes
+from svr_api.storage import build_storage
 
 logger = structlog.get_logger(__name__)
 
@@ -58,13 +58,23 @@ _configure_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    logger.info("api.startup", data_dir=str(settings.data_dir), device=settings.device)
+    logger.info(
+        "api.startup",
+        storage=settings.storage,
+        storage_prefix=settings.storage_prefix,
+        data_dir=str(settings.data_dir),
+        device=settings.device,
+    )
 
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
-    (settings.data_dir / "jobs").mkdir(exist_ok=True)
+    # Scratch is local regardless of backend — the pipeline hands real
+    # paths to svr.download and the detectors.
+    settings.scratch_dir.mkdir(parents=True, exist_ok=True)
 
-    registry = JobRegistry(settings.data_dir, tick_hz=settings.sse_tick_hz)
-    registry.load_from_disk()  # marks non-terminal jobs as failed(interrupted) — §4.11
+    storage = build_storage(settings)
+    app.state.storage = storage
+
+    registry = JobRegistry(storage, tick_hz=settings.sse_tick_hz)
+    registry.load_from_storage()  # non-terminal jobs → failed(interrupted), §4.11
     app.state.registry = registry
 
     predictor = await _build_predictor(settings)

@@ -14,7 +14,7 @@ router = APIRouter(tags=["jobs"])
 @router.get("/jobs/{job_id}", response_model=JobStatus)
 async def get_job(job_id: str, request: Request) -> JobStatus:
     registry: JobRegistry = request.app.state.registry
-    status = registry.get(job_id)
+    status = await registry.fetch(job_id)
     if status is None:
         raise HTTPException(status_code=404, detail="job not found")
     return status
@@ -28,7 +28,8 @@ async def job_events(job_id: str, request: Request) -> EventSourceResponse:
     progress tick. The connection closes cleanly after a terminal state.
     """
     registry: JobRegistry = request.app.state.registry
-    if registry.get(job_id) is None:
+    # fetch() hydrates the in-memory cache, which subscribe() reads from.
+    if await registry.fetch(job_id) is None:
         raise HTTPException(status_code=404, detail="job not found")
 
     async def stream():

@@ -5,21 +5,29 @@ job runs at a time (see §4 non-goals). Concurrent submissions sit in
 ``queued`` state and the SSE stream shows "Waiting for the previous
 chapter to finish…".
 
-All blocking work (network I/O, PyTorch inference, filesystem writes)
-runs on ``asyncio.to_thread`` so the event loop stays responsive to
-other API traffic (SSE writes, status polls).
+All blocking work (network I/O, PyTorch inference, filesystem writes,
+uploads) runs on ``asyncio.to_thread`` so the event loop stays
+responsive to other API traffic (SSE writes, status polls).
+
+**Scratch vs storage.** ``svr.download`` and the detectors work in real
+files, so each job gets a local scratch directory to run in. Scratch is
+disposable — every durable artifact is uploaded to
+:class:`~svr_api.storage.Storage` as its stage completes, and the
+directory is removed afterwards. Nothing downstream (the manifest
+endpoint, the page endpoint, a restarted process) reads scratch.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import traceback
 from pathlib import Path
 
 from svr.detect.base import Predictor
 from svr.download import mangakatana as mk
-
+from svr_api.jobs import keys
 from svr_api.jobs.registry import JobRegistry
 from svr_api.schemas import (
     ChapterMeta,
@@ -27,6 +35,7 @@ from svr_api.schemas import (
     JobProgress,
     JobState,
 )
+from svr_api.storage import Storage
 
 logger = logging.getLogger(__name__)
 
@@ -49,18 +58,20 @@ async def run_pipeline(
     source_url: str,
     registry: JobRegistry,
     predictor: Predictor,
+    scratch_root: Path,
 ) -> None:
     """Run the full pipeline for a single job.
 
     On any typed :class:`mk.MangaKatanaError`, transitions to
     ``failed`` with the matching error code. On any unexpected exception,
     transitions to ``failed(internal)`` and writes the full traceback
-    to ``{job_dir}/error.log``.
+    to the job's ``error.log``.
 
     Never raises — the caller (typically ``asyncio.create_task``) has
     no one to catch for it.
     """
-    job_dir = registry.job_dir(job_id)
+    scratch = scratch_root / job_id
+    storage = registry.storage
     loop = asyncio.get_running_loop()
     slot = _get_slot()
 
@@ -73,9 +84,9 @@ async def run_pipeline(
             )
 
         async with slot:
-            await _do_download(job_id, source_url, job_dir, registry, loop)
-            await _do_detect(job_id, job_dir, registry, predictor)
-            await _do_manifest(job_id, job_dir, registry)
+            await _do_download(job_id, source_url, scratch, registry, storage, loop)
+            await _do_detect(job_id, scratch, registry, storage, predictor)
+            await _do_manifest(job_id, scratch, registry, storage)
 
             await registry.update(
                 job_id,
@@ -98,6 +109,14 @@ async def run_pipeline(
         await _fail(
             registry, job_id, "internal", "Unexpected error — see error.log.", e
         )
+    finally:
+        # Scratch is disposable; a failed job's durable artifacts (status,
+        # error.log) are already in storage. Never let cleanup mask the
+        # real outcome.
+        try:
+            await asyncio.to_thread(shutil.rmtree, scratch, True)
+        except Exception:  # pragma: no cover — best-effort
+            logger.warning("pipeline.scratch_cleanup_failed job_id=%s", job_id)
 
 
 # ── Stage helpers ────────────────────────────────────────────────────────
@@ -106,8 +125,9 @@ async def run_pipeline(
 async def _do_download(
     job_id: str,
     source_url: str,
-    job_dir: Path,
+    scratch: Path,
     registry: JobRegistry,
+    storage: Storage,
     loop: asyncio.AbstractEventLoop,
 ) -> None:
     await registry.update(
@@ -131,11 +151,16 @@ async def _do_download(
         )
         fut.result()
 
+    pages_dir = scratch / "pages"
     meta = await asyncio.to_thread(
         mk.download_chapter,
         source_url,
-        job_dir / "pages",
+        pages_dir,
         on_progress=_on_page,
+    )
+
+    await asyncio.to_thread(
+        _upload_dir, storage, pages_dir, keys.pages_prefix(job_id)
     )
 
     await registry.update(
@@ -152,12 +177,13 @@ async def _do_download(
 
 async def _do_detect(
     job_id: str,
-    job_dir: Path,
+    scratch: Path,
     registry: JobRegistry,
+    storage: Storage,
     predictor: Predictor,
 ) -> None:
-    pages_dir = job_dir / "pages"
-    preds_dir = job_dir / "preds"
+    pages_dir = scratch / "pages"
+    preds_dir = scratch / "preds"
     pages = _collect_pages(pages_dir)
 
     await registry.update(
@@ -174,6 +200,7 @@ async def _do_detect(
 
         anns = predictor.predict_pages(pages)
         write_predictions(anns, preds_dir)
+        _upload_dir(storage, preds_dir, keys.preds_prefix(job_id))
 
     await asyncio.to_thread(_run)
     # Any detector crash propagates to the general Exception handler in
@@ -184,18 +211,20 @@ async def _do_detect(
 
 async def _do_manifest(
     job_id: str,
-    job_dir: Path,
+    scratch: Path,
     registry: JobRegistry,
+    storage: Storage,
 ) -> None:
     def _run() -> None:
         from svr.reader.manifest import build_manifest, write_manifest
 
         manifest = build_manifest(
-            pred_dir=job_dir / "preds",
-            pages_dir=job_dir / "pages",
+            pred_dir=scratch / "preds",
+            pages_dir=scratch / "pages",
             pages_base="pages",
         )
-        write_manifest(manifest, job_dir / "manifest.json")
+        path = write_manifest(manifest, scratch / "manifest.json")
+        storage.put_file(keys.manifest_key(job_id), path, "application/json")
 
     await asyncio.to_thread(_run)
 
@@ -212,6 +241,13 @@ def _collect_pages(pages_dir: Path) -> list[Path]:
         for p in pages_dir.iterdir()
         if p.is_file() and p.suffix.lower() in _PAGE_SUFFIXES
     )
+
+
+def _upload_dir(storage: Storage, local_dir: Path, key_prefix: str) -> None:
+    """Blocking upload of every file in ``local_dir`` (non-recursive)."""
+    for path in sorted(local_dir.iterdir()):
+        if path.is_file():
+            storage.put_file(f"{key_prefix}{path.name}", path)
 
 
 async def _fail(
