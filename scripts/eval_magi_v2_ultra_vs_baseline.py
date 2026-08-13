@@ -224,6 +224,13 @@ def main() -> int:
     parser.add_argument(
         "--checkpoints", nargs="+", default=["step-2000", "step-4000", "step-6000", "step-8000", "step-10000", "final"],
     )
+    parser.add_argument(
+        "--checkpoint-path", action="append", default=[],
+        help="Explicit '<label>:<absolute-or-relative-path>' pair. Repeatable. "
+             "When one or more are provided, --checkpoints-root/--checkpoints "
+             "are ignored and only these paths are evaluated. Use to compare "
+             "checkpoints across training runs in one table.",
+    )
     parser.add_argument("--val-fraction", type=float, default=0.02)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="cuda")
@@ -252,15 +259,31 @@ def main() -> int:
     predictor_specs: list[tuple[str, callable]] = []
     if args.include_baseline:
         predictor_specs.append(("magi_v2 (baseline)", lambda: make_baseline(args.device)))
-    for name in args.checkpoints:
-        weights = args.checkpoints_root / name
-        if not weights.is_dir():
-            print(f"[skip] {name}: no checkpoint at {weights}")
-            continue
-        # Use a default-argument trick so each lambda captures its own name/weights.
-        predictor_specs.append(
-            (name, lambda w=weights: make_ultra(w, args.device, args.score_threshold))
-        )
+
+    # Explicit --checkpoint-path pairs take precedence over the
+    # --checkpoints-root sweep — that's how we compare across training runs.
+    if args.checkpoint_path:
+        for spec in args.checkpoint_path:
+            if ":" not in spec:
+                raise SystemExit(f"--checkpoint-path expects '<label>:<path>', got {spec!r}")
+            label, _, raw_path = spec.partition(":")
+            weights = Path(raw_path)
+            if not weights.is_dir():
+                print(f"[skip] {label}: no checkpoint at {weights}")
+                continue
+            predictor_specs.append(
+                (label, lambda w=weights: make_ultra(w, args.device, args.score_threshold))
+            )
+    else:
+        for name in args.checkpoints:
+            weights = args.checkpoints_root / name
+            if not weights.is_dir():
+                print(f"[skip] {name}: no checkpoint at {weights}")
+                continue
+            # Default-argument trick so each lambda captures its own name/weights.
+            predictor_specs.append(
+                (name, lambda w=weights: make_ultra(w, args.device, args.score_threshold))
+            )
 
     manga_results: list[tuple[str, dict]] = []
     mha_results: list[tuple[str, dict]] = []

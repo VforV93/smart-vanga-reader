@@ -69,7 +69,7 @@ class ModelInfo(BaseModel):
     submit time so a cached job is traceable back to a model version
     even after upgrades.
     """
-    name: Literal["magi_v2", "magi_v3"] = "magi_v2"
+    name: Literal["magi_v2", "magi_v2_ultra", "magi_v3", "magi_v3_vanilla"] = "magi_v2"
     revision: str = "unknown"
     device: Literal["cuda", "mps", "cpu"]
 

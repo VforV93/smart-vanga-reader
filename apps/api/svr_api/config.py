@@ -51,11 +51,12 @@ class Settings(BaseSettings):
         description="MagiV2Predictor upsample factor (ignored for magi_v3/magi_v2_ultra).",
     )
     magi_v2_ultra_weights: Path | None = Field(
-        default=Path("models/finetune/magi-v2-ultra-v1/final"),
+        default=Path("models/finetune/magi-v2-ultra-merged-v2/step-12000"),
         description=(
             "HF save dir for the fine-tuned magi_v2_ultra ConditionalDETR "
             "(written by `svr-finetune train-magiv2`). Ignored when "
-            "detector != magi_v2_ultra."
+            "detector != magi_v2_ultra. Default is the current best "
+            "checkpoint (see docs/magi-v2-ultra-eval.md)."
         ),
     )
     magi_v2_ultra_score_threshold: float = Field(
