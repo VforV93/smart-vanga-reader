@@ -100,6 +100,7 @@ class JobRegistry:
                 source_url=source_url,
                 created_at=now,
                 updated_at=now,
+                state_started_at=now,
                 model=model,
                 pipeline_version=pipeline_version,
             )
@@ -129,8 +130,20 @@ class JobRegistry:
             state_changed = (
                 "state" in updates and updates["state"] != current.state
             )
-            if state_changed and updates["state"] in TERMINAL_STATES:
-                merged.setdefault("finished_at", now)
+            if state_changed:
+                # Roll the previous state's elapsed time into the accumulator
+                # and reset the state-start timestamp for the new phase.
+                if current.state_started_at is not None:
+                    prev_ms = int(
+                        (now - current.state_started_at).total_seconds() * 1000
+                    )
+                    merged["state_durations_ms"] = {
+                        **current.state_durations_ms,
+                        current.state.value: prev_ms,
+                    }
+                merged["state_started_at"] = now
+                if updates["state"] in TERMINAL_STATES:
+                    merged.setdefault("finished_at", now)
 
             new = current.model_copy(update=merged)
             self._jobs[job_id] = new
@@ -226,6 +239,13 @@ class JobRegistry:
                 continue
             if status.state not in TERMINAL_STATES:
                 now = datetime.now(timezone.utc)
+                # Freeze whatever phase the job was in when the server
+                # crashed, so the FE can still show the partial timeline.
+                durations = dict(status.state_durations_ms)
+                if status.state_started_at is not None:
+                    durations[status.state.value] = int(
+                        (now - status.state_started_at).total_seconds() * 1000
+                    )
                 status = status.model_copy(
                     update={
                         "state": JobState.failed,
@@ -236,6 +256,8 @@ class JobRegistry:
                         ),
                         "finished_at": now,
                         "updated_at": now,
+                        "state_started_at": now,
+                        "state_durations_ms": durations,
                     }
                 )
                 self._write_status(status)

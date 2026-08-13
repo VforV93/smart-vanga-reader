@@ -15,13 +15,13 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from svr.detect.magiv3_format import TUNED_PROMPT
 from svr.finetune.train.dataset import (
     Manga109sDataset,
     Manga109sTrainConfig,
     load_samples,
     train_val_split,
 )
-from svr.finetune.train.format import TRAIN_PROMPT
 from svr.finetune.train.model import (
     Magi3Collator,
     MagiV3ModelConfig,
@@ -87,7 +87,7 @@ def _init_wandb(train_cfg: TrainConfig, model_cfg: MagiV3ModelConfig, data_cfg: 
                     k: str(v) if isinstance(v, Path) else v
                     for k, v in data_cfg.__dict__.items()
                 },
-                "prompt": TRAIN_PROMPT,
+                "prompt": TUNED_PROMPT,
             },
         )
     except Exception as e:  # noqa: BLE001 — wandb.init surfaces many failure modes
@@ -270,8 +270,8 @@ def _run_detection_eval(
     in the eval module changes.
     """
     from svr.detect.magi_v3 import ensure_can_generate, generate_boxes_for_page
+    from svr.detect.magiv3_format import TUNED_CATEGORY_MAP, TUNED_PROMPT
     from svr.eval.detection_eval import run_detection_eval
-    from svr.finetune.train.format import CATEGORY_MAP, TRAIN_PROMPT
 
     ensure_can_generate(model)
     model.eval()
@@ -279,7 +279,7 @@ def _run_detection_eval(
     def predict_boxes(image):
         return generate_boxes_for_page(
             model, processor, device, image,
-            prompt=TRAIN_PROMPT, category_map=CATEGORY_MAP,
+            prompt=TUNED_PROMPT, category_map=TUNED_CATEGORY_MAP,
             num_beams=num_beams,
         )
 

@@ -7,7 +7,7 @@ from svr.detect.postprocess import (
     refine_text_boxes,
     suppress_contained_boxes,
 )
-from svr.labels.schema import Box
+from svr.core.schema import Box
 
 
 # --- NMS ------------------------------------------------------------------

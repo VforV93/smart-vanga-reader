@@ -1,4 +1,4 @@
-"""Detection metrics: IoU, per-class precision/recall/AP, mAP.
+"""Detection metrics: per-class precision/recall/AP, mAP.
 
 Scope: axis-aligned boxes only, single-image or multi-image aggregate.
 Follows the standard PASCAL VOC greedy-matching definition:
@@ -10,6 +10,9 @@ Follows the standard PASCAL VOC greedy-matching definition:
 - Precision-recall curve → AP is the area under the *interpolated* PR curve
   computed via the "all-points" method (COCO / newer VOC).
 
+The IoU primitive lives in :mod:`svr.core.geometry` — reader-order,
+postprocessing, and this file all share it.
+
 Deliberately no third-party deps here so it can run in any Python env.
 """
 
@@ -18,22 +21,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from svr.labels.schema import CLASSES, Annotation, Box
-
-
-def iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
-    """Intersection-over-union of two xyxy boxes."""
-    ax1, ay1, ax2, ay2 = a
-    bx1, by1, bx2, by2 = b
-    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
-    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
-    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
-    inter = iw * ih
-    if inter == 0.0:
-        return 0.0
-    area_a = (ax2 - ax1) * (ay2 - ay1)
-    area_b = (bx2 - bx1) * (by2 - by1)
-    return inter / (area_a + area_b - inter)
+from svr.core.geometry import iou
+from svr.core.schema import CLASSES, Annotation, Box
 
 
 @dataclass

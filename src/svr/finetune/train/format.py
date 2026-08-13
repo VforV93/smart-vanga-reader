@@ -1,70 +1,16 @@
-"""magiv3 target-string encoding for our six-class taxonomy.
+"""magiv3 target-string builder (training only).
 
-Format (verbatim mirror of magiv3's native serialisation)::
-
-    <panel><loc_x1><loc_y1><loc_x2><loc_y2><panel>...<text><loc_...>...
-
-* Tags are BART special tokens; they're registered once by
-  :func:`ensure_special_tokens`.
-* Box coordinates are quantised per-image by the processor's
-  ``BoxQuantizer`` — we hand it raw pixel ``(x1, y1, x2, y2)`` and let
-  the processor emit the ``<loc_N>`` tokens.
-* The three-character prefix of each tag (``<pa``, ``<te``, ``<ba``,
-  ``<sf``, ``<ch``, ``<fa``) is what magiv3's decoder uses to map back
-  to a class label — see the extended ``CATEGORY_MAP`` below. We
-  chose the new tags precisely so all seven prefixes stay unique.
-
-We intentionally drop magiv3's native ``<tail>`` from *training*
-targets: the base weights stay frozen (LoRA) and the adapter is
-toggled off when you want tail predictions back.
+The static schema — special tokens, class ordering, category map,
+prompts, tokenizer setup — lives with the detector in
+:mod:`svr.detect.magiv3_format` because inference needs it too. This
+module only owns the training-time transform: given a page's boxes,
+produce the ``(text_with_placeholders, boxes_per_placeholder)`` pair
+magiv3's processor expects when computing the LM loss.
 """
 
 from __future__ import annotations
 
-# Order matters — determines the sequence in which boxes are serialised
-# inside a page's target string. Grouping by class keeps the LM's
-# generation stable (and matches the pattern magiv3 was trained on).
-CLASS_ORDER: tuple[str, ...] = (
-    "panel",
-    "text",
-    "balloon",
-    "sfx",
-    "character",
-    "face",
-)
-
-# Class -> special token used in the target string.
-CLASS_TAG: dict[str, str] = {
-    "panel": "<panel>",
-    "text": "<text>",
-    "balloon": "<balloon>",
-    "sfx": "<sfx>",
-    "character": "<character>",
-    "face": "<face>",
-}
-
-# Tokens we need to ADD to magiv3's tokenizer (the rest are already there).
-NEW_SPECIAL_TOKENS: tuple[str, ...] = ("<balloon>", "<sfx>", "<face>")
-
-# 3-char prefix -> class name. Used at decode time to parse the model's
-# generated string back into (class, xyxy) tuples. Extends magiv3's
-# hard-coded {<pa,<te,<ch,<ta} map with our three new classes.
-CATEGORY_MAP: dict[str, str] = {
-    "<pa": "panel",
-    "<te": "text",
-    "<ba": "balloon",
-    "<sf": "sfx",
-    "<ch": "character",
-    "<fa": "face",
-    # Kept for parsing base-model outputs when the adapter is disabled.
-    "<ta": "tail",
-}
-
-# Training prompt sent to the encoder. Enumerates only the classes we
-# supervise — tail is intentionally omitted (see module docstring).
-TRAIN_PROMPT: str = (
-    "Find all panels, texts, balloons, sfx, characters, and faces in the image."
-)
+from svr.detect.magiv3_format import CLASS_ORDER, CLASS_TAG
 
 
 def build_target(
@@ -94,19 +40,3 @@ def build_target(
         x1, y1, x2, y2 = b["xyxy"]
         per_placeholder.append([(float(x1), float(y1), float(x2), float(y2))])
     return "".join(text_parts), per_placeholder
-
-
-def ensure_special_tokens(tokenizer) -> int:
-    """Register the new class tags on the tokenizer.
-
-    Returns the number of tokens added — the caller uses this to decide
-    whether ``model.resize_token_embeddings(...)`` is necessary. Safe to
-    call repeatedly: tokens already registered are treated as no-ops.
-    """
-    existing = set(getattr(tokenizer, "additional_special_tokens", []) or [])
-    to_add = [t for t in NEW_SPECIAL_TOKENS if t not in existing]
-    if not to_add:
-        return 0
-    return tokenizer.add_special_tokens(
-        {"additional_special_tokens": list(existing) + to_add}
-    )

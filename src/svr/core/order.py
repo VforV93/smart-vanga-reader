@@ -28,7 +28,7 @@ top-edge — when no cut is separable.
 
 from __future__ import annotations
 
-from svr.labels.schema import Box
+from svr.core.schema import Box
 
 # Allowed overlap (in pixels) between two panel edges before we still
 # consider them cleanly separable. Absorbs detection jitter where

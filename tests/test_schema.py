@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from svr.labels.schema import (
+from svr.core.schema import (
     CLASSES,
     PAGE_FLAGS,
     Box,
@@ -19,7 +19,7 @@ def test_text_is_a_canonical_class():
     """`text` is a first-class label — tight text bbox, co-labeled with
     a balloon shape when inside a bubble or standalone for floating text
     (chapter titles). Historically an eval pseudo-class only."""
-    from svr.labels.schema import TEXT_CLASSES
+    from svr.core.schema import TEXT_CLASSES
 
     assert "text" in CLASSES
     assert "text" in TEXT_CLASSES  # participates in --text-any collapse

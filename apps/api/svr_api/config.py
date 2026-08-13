@@ -15,8 +15,7 @@ from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# apps/api/svr_api/config.py -> svr_api -> api -> apps -> repo root.
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+from svr.core.paths import anchor_to_repo
 
 
 class Settings(BaseSettings):
@@ -27,11 +26,18 @@ class Settings(BaseSettings):
     )
 
     # ── Detector ─────────────────────────────────────────────────
+    # Default is `magi_v2` because production serves inference on CPU
+    # and the v3 autoregressive decoder is too slow there for
+    # interactive reads. Override to v3 on a GPU box.
     # `magi_v3` = fine-tuned adapter from SVR_MAGI_V3_ADAPTER.
     # `magi_v3_vanilla` = stock magiv3 with its native taxonomy — much
-    #     faster (emits far fewer boxes) but no balloon / sfx classes.
-    detector: Literal["magi_v2", "magi_v3", "magi_v3_vanilla"] = Field(
-        default="magi_v3",
+    #     faster than the adapter (fewer boxes) but no balloon / sfx.
+    # `magi_v2_ultra` = fully fine-tuned ConditionalDETR from
+    #     SVR_MAGI_V2_ULTRA_WEIGHTS. Emits panel/text/character/tail/
+    #     face/balloon/sfx directly with no TrOCR/crop-embedder pass —
+    #     faster than stock magi_v2 on CPU and richer taxonomy.
+    detector: Literal["magi_v2", "magi_v2_ultra", "magi_v3", "magi_v3_vanilla"] = Field(
+        default="magi_v2",
         description="Which detector backend to load at startup.",
     )
     device: Literal["auto", "cuda", "mps", "cpu"] = Field(
@@ -42,18 +48,33 @@ class Settings(BaseSettings):
         default=1.0,
         ge=0.25,
         le=4.0,
-        description="MagiV2Predictor upsample factor (ignored for magi_v3).",
+        description="MagiV2Predictor upsample factor (ignored for magi_v3/magi_v2_ultra).",
+    )
+    magi_v2_ultra_weights: Path | None = Field(
+        default=Path("models/finetune/magi-v2-ultra-merged-v2/step-12000"),
+        description=(
+            "HF save dir for the fine-tuned magi_v2_ultra ConditionalDETR "
+            "(written by `svr-finetune train-magiv2`). Ignored when "
+            "detector != magi_v2_ultra. Default is the current best "
+            "checkpoint (see docs/magi-v2-ultra-eval.md)."
+        ),
+    )
+    magi_v2_ultra_score_threshold: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description="DETR classification-score cutoff for magi_v2_ultra predictions.",
     )
     magi_v3_adapter: Path | None = Field(
         default=Path("models/finetune/magiv3-svr-v2/final/language_model"),
         description=(
             "LoRA adapter dir for magi_v3. None = stock magiv3 with native "
-            "prompt (panel/text/character/tail). Ignored when detector=magi_v2."
+            "prompt (panel/text/character/tail). Ignored unless detector=magi_v3."
         ),
     )
     magi_v3_dtype: Literal["auto", "fp16", "bf16", "fp32"] = Field(
         default="auto",
-        description="Torch dtype for magi_v3. Ignored when detector=magi_v2.",
+        description="Torch dtype for magi_v3. Ignored unless detector=magi_v3.",
     )
     magi_v3_num_beams: int = Field(
         default=3,
@@ -96,7 +117,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    @field_validator("data_dir", "magi_v3_adapter", mode="after")
+    @field_validator("data_dir", "magi_v3_adapter", "magi_v2_ultra_weights", mode="after")
     @classmethod
     def _resolve_relative_to_repo_root(cls, value: Path | None) -> Path | None:
         """Anchor relative paths to the repo root, not the process cwd.
@@ -105,9 +126,7 @@ class Settings(BaseSettings):
         path like ``models/...`` would otherwise resolve to
         ``apps/api/models/...`` and silently fail to load.
         """
-        if value is None or value.is_absolute():
-            return value
-        return _REPO_ROOT / value
+        return anchor_to_repo(value)
 
 
 @lru_cache

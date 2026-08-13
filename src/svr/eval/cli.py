@@ -5,11 +5,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from dataclasses import replace
-
+from svr.core.schema import load_dir
+from svr.eval.collapse import collapse_balloon_like, collapse_text_like
 from svr.eval.metrics import evaluate
 from svr.eval.order_metrics import evaluate_order
-from svr.labels.schema import TEXT_CLASSES, Annotation, Box, load_dir
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,12 +78,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.text_any and args.balloon_any:
         parser.error("--text-any and --balloon-any are mutually exclusive views")
     if args.text_any:
-        gt = {k: _collapse_text(v) for k, v in gt.items()}
-        pred = {k: _collapse_text(v) for k, v in pred.items()}
+        gt = {k: collapse_text_like(v) for k, v in gt.items()}
+        pred = {k: collapse_text_like(v) for k, v in pred.items()}
         classes = ("panel", "text", "character")
     elif args.balloon_any:
-        gt = {k: _collapse_balloon(v) for k, v in gt.items()}
-        pred = {k: _collapse_balloon(v) for k, v in pred.items()}
+        gt = {k: collapse_balloon_like(v) for k, v in gt.items()}
+        pred = {k: collapse_balloon_like(v) for k, v in pred.items()}
         classes = ("panel", "balloon", "character")
     else:
         classes = None
@@ -104,43 +103,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n=== reading order (match IoU >= {args.order_iou}) ===")
         print(order_report.format())
     return 0
-
-
-# For --text-any, merge every class that names a text-carrying region
-# into the "text" super-class. This includes:
-# * TEXT_CLASSES        — GT-side sub-typing (speech/thought/narration/sfx)
-# * "balloon"           — magi_v3 finetune's container-region output
-# * "text"              — a no-op that keeps the pseudo-class-native
-#                         detector outputs (already "text") flowing through
-# The alternative — leaving balloon/text pseudos untouched — hides them
-# from the scored super-class because the eval only iterates known classes.
-_TEXT_ANY_MERGE: frozenset[str] = TEXT_CLASSES | frozenset({"balloon", "text"})
-
-
-def _collapse_text(ann: Annotation) -> Annotation:
-    """Rewrite every text-carrying box to a single ``text`` super-class."""
-    new_boxes = [
-        replace(b, cls="text") if b.cls in _TEXT_ANY_MERGE else b for b in ann.boxes
-    ]
-    return replace(ann, boxes=new_boxes)
-
-
-# For --balloon-any, merge every class that names a balloon *shape* into
-# "balloon". Excludes ``sfx`` (onomatopoeia isn't a balloon) and ``text``
-# (magi_v3's tight text bbox — should stay separate from balloon regions).
-# ``balloon`` itself is included as a no-op so magi_v3-native predictions
-# pass through cleanly.
-_BALLOON_ANY_MERGE: frozenset[str] = frozenset(
-    {"speech_balloon", "thought_balloon", "narration_box", "balloon"}
-)
-
-
-def _collapse_balloon(ann: Annotation) -> Annotation:
-    """Rewrite every balloon-shape box to a single ``balloon`` super-class."""
-    new_boxes = [
-        replace(b, cls="balloon") if b.cls in _BALLOON_ANY_MERGE else b for b in ann.boxes
-    ]
-    return replace(ann, boxes=new_boxes)
 
 
 if __name__ == "__main__":

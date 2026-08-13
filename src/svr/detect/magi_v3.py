@@ -14,8 +14,8 @@ Two modes, selected by whether ``adapter_dir`` is set:
 The generated string schema is a bare concatenation of
 ``<class><loc_x1><loc_y1><loc_x2><loc_y2>``. We ignore magiv3's own
 ``predict_detections_and_associations`` (its class map is hard-coded)
-and parse the string ourselves against the extended category map that
-lives with the trainer in ``svr.finetune.train.format``.
+and parse the string ourselves against the category maps in
+:mod:`svr.detect.magiv3_format`.
 
 Coordinates are dequantised per axis via
 ``pixel = (loc_bin + 0.5) * dim / 1000`` — the ``+0.5`` centres the
@@ -24,7 +24,6 @@ bin, matching magiv3's own ``BoxQuantizer.dequantise`` (proc:316-393).
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,20 +31,15 @@ from typing import Iterable
 
 from PIL import Image
 
-from svr.finetune.train.format import (
-    CATEGORY_MAP as _TUNED_CATEGORY_MAP,
-    TRAIN_PROMPT as _TUNED_PROMPT,
+from svr.core.schema import Annotation, Box
+from svr.detect.device import resolve_device, resolve_dtype
+from svr.detect.magiv3_format import (
+    BASE_CATEGORY_MAP,
+    BASE_PROMPT,
+    TUNED_CATEGORY_MAP,
+    TUNED_PROMPT,
     ensure_special_tokens,
 )
-from svr.labels.schema import Annotation, Box
-
-_BASE_PROMPT = "Find all panels, texts, characters, and speech-bubble tails in the image."
-_BASE_CATEGORY_MAP: dict[str, str] = {
-    "<pa": "panel",
-    "<te": "text",
-    "<ch": "character",
-    "<ta": "tail",
-}
 
 # Matches four consecutive <loc_N> tokens. The class tag lives immediately
 # before this run in the generated string.
@@ -169,26 +163,6 @@ def generate_boxes_for_page(
     return _parse_generation(text, (w, h), category_map)
 
 
-def _resolve_device(device: str):
-    import torch
-
-    if device != "auto":
-        return torch.device(device)
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
-
-
-def _resolve_dtype(dtype: str, device):
-    import torch
-
-    if dtype == "auto":
-        return torch.float16 if device.type == "cuda" else torch.float32
-    return {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[dtype]
-
-
 @dataclass
 class MagiV3Predictor:
     model_id: str = "ragavsachdeva/magiv3"
@@ -225,8 +199,8 @@ class MagiV3Predictor:
             return
         from transformers import AutoModel, AutoProcessor
 
-        device = _resolve_device(self.device)
-        dtype = _resolve_dtype(self.dtype, device)
+        device = resolve_device(self.device)
+        dtype = resolve_dtype(self.dtype, device)
 
         processor = AutoProcessor.from_pretrained(self.model_id, trust_remote_code=True)
         model = AutoModel.from_pretrained(
@@ -259,11 +233,11 @@ class MagiV3Predictor:
                 state = torch.load(shared_pt, map_location="cpu")
                 inner = model.language_model.base_model.model
                 inner.model.shared.load_state_dict(state)
-            self._prompt = _TUNED_PROMPT
-            self._cat_map = _TUNED_CATEGORY_MAP
+            self._prompt = TUNED_PROMPT
+            self._cat_map = TUNED_CATEGORY_MAP
         else:
-            self._prompt = _BASE_PROMPT
-            self._cat_map = _BASE_CATEGORY_MAP
+            self._prompt = BASE_PROMPT
+            self._cat_map = BASE_CATEGORY_MAP
 
         model = model.to(device).eval()
         ensure_can_generate(model)
@@ -335,23 +309,3 @@ class MagiV3Predictor:
         return panels + others
 
 
-def annotation_to_json(ann: Annotation) -> dict:
-    return {
-        "image": ann.image,
-        "width": ann.width,
-        "height": ann.height,
-        "flags": sorted(ann.flags),
-        "boxes": [
-            {"cls": b.cls, "xyxy": list(b.xyxy), "score": b.score} for b in ann.boxes
-        ],
-    }
-
-
-def write_predictions(anns: Iterable[Annotation], out_dir: Path) -> list[Path]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
-    for ann in anns:
-        dest = out_dir / f"{Path(ann.image).stem}.json"
-        dest.write_text(json.dumps(annotation_to_json(ann), indent=2))
-        written.append(dest)
-    return written

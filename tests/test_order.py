@@ -1,9 +1,9 @@
-from svr.labels.schema import Box
-from svr.reader.order import (
+from svr.core.order import (
     assign_texts_to_panels,
     assign_texts_with_bridges,
     order_panels,
 )
+from svr.core.schema import Box
 
 
 def _panel(x1, y1, x2, y2):

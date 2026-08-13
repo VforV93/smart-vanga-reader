@@ -124,6 +124,84 @@ class TestUpdate:
             assert not f.name.endswith(".tmp"), f"stray tmp file: {f}"
 
 
+class TestStateTimings:
+    """`state_started_at` + `state_durations_ms` power the FE's ETA."""
+
+    async def _seed(self, registry: JobRegistry) -> JobStatus:
+        return await registry.create(
+            job_id="timings",
+            source_url="https://mangakatana.com/manga/x.1/c1",
+            model=_model_info(),
+            pipeline_version="0.0.1",
+        )
+
+    async def test_create_stamps_state_started_at(self, registry: JobRegistry):
+        status = await self._seed(registry)
+        assert status.state_started_at == status.created_at
+        assert status.state_durations_ms == {}
+
+    async def test_state_transition_records_previous_duration(
+        self, registry: JobRegistry
+    ):
+        created = await self._seed(registry)
+        await asyncio.sleep(0.01)
+        after = await registry.update(
+            "timings", state=JobState.downloading, message="dl"
+        )
+        # Previous "queued" phase was recorded.
+        assert "queued" in after.state_durations_ms
+        assert after.state_durations_ms["queued"] >= 10  # slept ≥ 10 ms
+        # And the new phase's start timestamp advanced past the create time.
+        assert after.state_started_at is not None
+        assert after.state_started_at > created.state_started_at
+
+    async def test_progress_only_updates_dont_reset_timer(
+        self, registry: JobRegistry
+    ):
+        await self._seed(registry)
+        started = await registry.update(
+            "timings", state=JobState.downloading, message="dl"
+        )
+        await asyncio.sleep(0.01)
+        ticked = await registry.update(
+            "timings",
+            message="Downloading page 2 of 24…",
+            progress=JobProgress(current=2, total=24),
+        )
+        # Same-state progress tick must not restart the phase clock.
+        assert ticked.state_started_at == started.state_started_at
+        assert "downloading" not in ticked.state_durations_ms
+
+    async def test_multiple_transitions_accumulate(self, registry: JobRegistry):
+        await self._seed(registry)
+        await registry.update("timings", state=JobState.downloading, message="dl")
+        await registry.update("timings", state=JobState.detecting, message="det")
+        final = await registry.update("timings", state=JobState.ready, message="done")
+        # queued → downloading → detecting → ready: three completed phases.
+        assert set(final.state_durations_ms) == {"queued", "downloading", "detecting"}
+
+
+class TestInterruptionFreezesDuration:
+    async def test_interrupted_records_final_phase_duration(self, tmp_path: Path):
+        reg1 = JobRegistry(tmp_path)
+        await reg1.create(
+            job_id="int1",
+            source_url="https://mangakatana.com/manga/x.1/c1",
+            model=_model_info(),
+            pipeline_version="0.0.1",
+        )
+        await reg1.update("int1", state=JobState.downloading, message="…")
+        await asyncio.sleep(0.01)
+
+        reg2 = JobRegistry(tmp_path)
+        reg2.load_from_disk()
+        recovered = reg2.get("int1")
+        assert recovered is not None
+        # The interrupted-mid-download phase's elapsed time is preserved.
+        assert "downloading" in recovered.state_durations_ms
+        assert recovered.state_durations_ms["downloading"] >= 10
+
+
 class TestSubscribe:
     async def _seed(self, registry: JobRegistry) -> JobStatus:
         return await registry.create(

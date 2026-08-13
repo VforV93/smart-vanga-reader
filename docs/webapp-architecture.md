@@ -261,7 +261,7 @@ class Manifest(BaseModel):
     pages:      list[Page]
 ```
 
-**Note on `TextClass`:** the union list matches the classes the current pipeline can emit (`svr/labels/schema.py`). Keep in sync with any future class additions.
+**Note on `TextClass`:** the union list matches the classes the current pipeline can emit (`svr/core/schema.py`). Keep in sync with any future class additions.
 
 ### 4.3 Job state machine
 

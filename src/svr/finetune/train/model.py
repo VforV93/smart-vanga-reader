@@ -11,11 +11,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from svr.finetune.train.format import (
-    TRAIN_PROMPT,
-    build_target,
-    ensure_special_tokens,
-)
+from svr.detect.device import resolve_device, resolve_dtype
+from svr.detect.magiv3_format import TUNED_PROMPT, ensure_special_tokens
+from svr.finetune.train.format import build_target
 
 
 @dataclass
@@ -29,26 +27,6 @@ class MagiV3ModelConfig:
     lora_dropout: float = 0.05
 
 
-def _resolve_device(device: str):
-    import torch
-
-    if device != "auto":
-        return torch.device(device)
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
-
-
-def _resolve_dtype(dtype: str, device):
-    import torch
-
-    if dtype == "auto":
-        return torch.float16 if device.type == "cuda" else torch.float32
-    return {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[dtype]
-
-
 def load_magiv3(cfg: MagiV3ModelConfig) -> tuple[Any, Any, Any, Any]:
     """Load magiv3, extend the tokenizer with our new tags, apply LoRA.
 
@@ -60,8 +38,8 @@ def load_magiv3(cfg: MagiV3ModelConfig) -> tuple[Any, Any, Any, Any]:
     import torch
     from transformers import AutoModel, AutoProcessor
 
-    device = _resolve_device(cfg.device)
-    dtype = _resolve_dtype(cfg.dtype, device)
+    device = resolve_device(cfg.device)
+    dtype = resolve_dtype(cfg.dtype, device)
 
     processor = AutoProcessor.from_pretrained(cfg.model_id, trust_remote_code=True)
     # ``attn_implementation="eager"`` sidesteps a transformers>=4.57 check
@@ -144,7 +122,7 @@ class Magi3Collator:
     here — this keeps the collator model-agnostic.
     """
 
-    def __init__(self, processor, dtype, prompt: str = TRAIN_PROMPT) -> None:
+    def __init__(self, processor, dtype, prompt: str = TUNED_PROMPT) -> None:
         self.processor = processor
         self.dtype = dtype
         self.prompt = prompt

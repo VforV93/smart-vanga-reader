@@ -1,4 +1,4 @@
-"""Manga109-s → svr.labels.schema.Annotation JSONs.
+"""Manga109-s → svr.core.schema.Annotation JSONs.
 
 Consumes an extracted Manga109-s release directory (the contents of
 ``Manga109s_released_YYYY_MM_DD.zip``). Its published layout is::
@@ -10,14 +10,16 @@ Consumes an extracted Manga109-s release directory (the contents of
       books.txt                             # one book name per line
 
 Emits one JSON per page under ``<out>/labels/<BookName>__<XXX>.json``
-following the on-disk schema in ``svr.labels.schema``. We prefix with
+following the on-disk schema in ``svr.core.schema``. We prefix with
 the book name because Manga109 pages are numbered per-book and we
 need a flat namespace for the trainer's file lookups.
 
 Class mapping::
 
     frame           -> panel
-    text            -> text        (flat — split later, see target.py)
+    text            -> text        (flat — Manga109-s doesn't split
+                                    speech/thought/narration; that's
+                                    downstream if it happens at all)
     body            -> character
     face            -> face        (finetune pseudo-class)
     COO polygon     -> sfx         (axis-aligned bbox of the polygon)
@@ -35,7 +37,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from svr.labels.schema import Annotation, Box
+from svr.core.schema import Annotation, Box
 
 # Image extensions Manga109 has shipped over the years. The current
 # release is .jpg but keep the fallbacks so an older extracted archive

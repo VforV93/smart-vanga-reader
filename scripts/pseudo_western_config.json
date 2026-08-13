@@ -1,0 +1,15 @@
+{
+  "_comment": "Series -> MangaKatana series URL + chapter numbers to download. Chapter URL is `{url}/c{chapter}`. Solo Leveling deliberately excluded — webtoon vertical format breaks the DETR panel head. Aim: ~30% of the Manga109+MS92 corpus in pseudo-labels after curation (~2800 pages from ~3500 raw).",
+  "series": {
+    "berserk":         {"url": "https://mangakatana.com/manga/berserk.1087",         "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "chainsaw-man":    {"url": "https://mangakatana.com/manga/chainsaw-man.21890",   "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "attack-on-titan": {"url": "https://mangakatana.com/manga/attack-on-titan.842",  "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "tokyo-ghoul":     {"url": "https://mangakatana.com/manga/tokyo-ghoul.3476",     "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "one-piece":       {"url": "https://mangakatana.com/manga/one-piece.49",         "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "vagabond":        {"url": "https://mangakatana.com/manga/vagabond.3120",        "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "bleach":          {"url": "https://mangakatana.com/manga/bleach.47",            "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "kingdom":         {"url": "https://mangakatana.com/manga/kingdom.143",          "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "jujutsu-kaisen":  {"url": "https://mangakatana.com/manga/jujutsu-kaisen.20224", "chapters": ["1","2","3","4","5","6","7","8","9","10"]},
+    "dorohedoro":      {"url": "https://mangakatana.com/manga/dorohedoro.20149",     "chapters": ["1","2","3","4","5","6","7","8","9","10"]}
+  }
+}

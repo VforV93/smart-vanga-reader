@@ -6,7 +6,7 @@ on:
 
 # The eval runs entirely on the committed label + prediction JSONs
 # under data/labels and data/predictions — no model, no torch, no
-# raw images required. Anything that changes svr.reader.order or
+# raw images required. Anything that changes svr.core.order or
 # svr.eval.* will be caught here as a metric shift.
 
 jobs:
@@ -55,8 +55,8 @@ jobs:
           python - <<'PY'
           import sys
           from pathlib import Path
+          from svr.core.schema import load_dir
           from svr.eval.order_metrics import evaluate_order
-          from svr.labels.schema import load_dir
 
           FLOORS = {
               # (pred_dir): (panel_tau_min, text_assign_min, text_tau_min)

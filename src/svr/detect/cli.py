@@ -61,6 +61,22 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    p_ultra = sub.add_parser(
+        "magi_v2_ultra",
+        help="Fine-tuned magi_v2_ultra (HF ConditionalDETR, 7 classes incl. face/balloon/sfx).",
+    )
+    p_ultra.add_argument("--pages", type=Path, required=True, help="Directory of page images")
+    p_ultra.add_argument("--out", type=Path, required=True, help="Output directory for JSON")
+    p_ultra.add_argument(
+        "--weights", type=Path, required=True,
+        help="HF save directory written by `svr-finetune train-magiv2` (e.g. models/finetune/magi-v2-ultra-v1/final).",
+    )
+    p_ultra.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
+    p_ultra.add_argument(
+        "--score-threshold", type=float, default=0.3,
+        help="Drop boxes below this DETR classification score before emitting.",
+    )
+
     p_magi3 = sub.add_parser(
         "magi_v3",
         help="Magi v3 (ragavsachdeva/magiv3), optionally with our LoRA adapter.",
@@ -127,7 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"detecting on {len(pages)} pages -> {args.out}")
 
     if args.model == "magi_v2":
-        from svr.detect.magi_v2 import MagiV2Predictor, write_predictions
+        from svr.detect.io import write_predictions
+        from svr.detect.magi_v2 import MagiV2Predictor
 
         predictor = MagiV2Predictor(
             device=args.device,
@@ -144,8 +161,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {len(written)} files, {total_boxes} boxes")
         return 0
 
+    if args.model == "magi_v2_ultra":
+        from svr.detect.io import write_predictions
+        from svr.detect.magi_v2_ultra import MagiV2UltraPredictor
+
+        predictor = MagiV2UltraPredictor(
+            weights_dir=args.weights,
+            device=args.device,
+            score_threshold=args.score_threshold,
+        )
+        anns = predictor.predict_pages(pages)
+        written = write_predictions(anns, args.out)
+        total_boxes = sum(len(a.boxes) for a in anns)
+        print(f"wrote {len(written)} files, {total_boxes} boxes")
+        return 0
+
     if args.model == "magi_v3":
-        from svr.detect.magi_v3 import MagiV3Predictor, write_predictions
+        from svr.detect.io import write_predictions
+        from svr.detect.magi_v3 import MagiV3Predictor
 
         predictor = MagiV3Predictor(
             adapter_dir=args.adapter,

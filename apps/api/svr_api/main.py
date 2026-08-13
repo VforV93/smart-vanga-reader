@@ -2,7 +2,8 @@
 
 Boots the app with:
     * settings loaded from env / .env
-    * detector (magi_v2 or magi_v3) warmed up in the lifespan (per §4.6
+    * the configured detector (SVR_DETECTOR — magi_v2, magi_v2_ultra,
+      magi_v3, or magi_v3_vanilla) warmed up in the lifespan (per §4.6
       of the design doc) so the first user request pays no cold-start cost
     * CORS middleware (dev only; prod is same-origin)
     * a ``/healthz`` endpoint
@@ -21,6 +22,8 @@ from typing import AsyncIterator
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+from svr.detect.base import Predictor
 
 from svr_api.config import Settings, get_settings
 from svr_api.jobs.registry import JobRegistry
@@ -73,12 +76,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("api.shutdown")
 
 
-async def _build_predictor(settings: Settings):
+async def _build_predictor(settings: Settings) -> Predictor:
     """Instantiate the configured predictor and (optionally) preload weights.
 
     Preloading is off-loaded to a worker thread because it reads a ~1 GB
     model and would otherwise block the event loop.
     """
+    predictor: Predictor
     if settings.detector in ("magi_v3", "magi_v3_vanilla"):
         from svr.detect.magi_v3 import MagiV3Predictor  # heavy import; keep lazy
 
@@ -90,6 +94,19 @@ async def _build_predictor(settings: Settings):
             device=settings.device,
             dtype=settings.magi_v3_dtype,
             num_beams=settings.magi_v3_num_beams,
+        )
+    elif settings.detector == "magi_v2_ultra":
+        from svr.detect.magi_v2_ultra import MagiV2UltraPredictor  # heavy import; keep lazy
+
+        if settings.magi_v2_ultra_weights is None:
+            raise RuntimeError(
+                "SVR_DETECTOR=magi_v2_ultra requires SVR_MAGI_V2_ULTRA_WEIGHTS to point "
+                "at the fine-tuned HF save directory."
+            )
+        predictor = MagiV2UltraPredictor(
+            weights_dir=settings.magi_v2_ultra_weights,
+            device=settings.device,
+            score_threshold=settings.magi_v2_ultra_score_threshold,
         )
     else:
         from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy

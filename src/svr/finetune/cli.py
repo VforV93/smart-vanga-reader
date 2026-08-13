@@ -138,6 +138,77 @@ def _add_train(sub: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_train_magiv2(sub: argparse._SubParsersAction) -> None:
+    p = sub.add_parser(
+        "train-magiv2",
+        help=(
+            "Full fine-tune magi_v2_ultra: extract Magi v2's ConditionalDETR "
+            "with 7 classes (adds face/balloon/sfx to native 4), train on the "
+            "prepared Manga109-s + MS92 corpus, save HF-native weights."
+        ),
+    )
+    # Data — one primary corpus + any number of extras, all unioned at load
+    # time. Batches shuffle across the full union so training mixes corpora
+    # instead of walking them in sequence (avoids catastrophic forgetting).
+    p.add_argument("--data-root", type=Path, required=True,
+                   help="Primary corpus root (labels/ + images/). "
+                        "Typically output of `svr-finetune prepare manga109s`.")
+    p.add_argument("--ms92-root", type=Path, default=None,
+                   help="MS92 balloon overlay for the PRIMARY corpus.")
+    p.add_argument("--tail-overlay-root", type=Path, default=None,
+                   help="Pseudo-tail overlay for the PRIMARY corpus (from "
+                        "scripts/generate_tail_pseudolabels.py).")
+    p.add_argument(
+        "--extra-data-root", type=Path, action="append", default=[],
+        help="Additional corpus root to union with the primary one. Repeatable "
+             "(e.g. --extra-data-root data/finetune/pseudo-western-curated). "
+             "Each extra can carry its own tail overlay via a parallel "
+             "--extra-tail-overlay-root; MS92 does not apply to non-Manga109 "
+             "corpora and is intentionally not exposed per-extra.",
+    )
+    p.add_argument(
+        "--extra-tail-overlay-root", type=Path, action="append", default=[],
+        help="Tail overlay for the extra corpus at the same list position. "
+             "If fewer are passed than --extra-data-root, later extras get no "
+             "tail overlay.",
+    )
+    p.add_argument("--limit", type=int, default=None, help="Cap sample count (smoke tests).")
+    p.add_argument("--val-fraction", type=float, default=0.02)
+    # Model
+    p.add_argument("--magi-v2-id", default="ragavsachdeva/magiv2")
+    p.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
+    p.add_argument("--dtype", default="auto", choices=["auto", "fp16", "bf16", "fp32"])
+    p.add_argument("--num-queries", type=int, default=305,
+                   help="Object queries. Default 305 = Magi v2's native value.")
+    # Optim
+    p.add_argument("--epochs", type=int, default=10)
+    p.add_argument("--batch-size", type=int, default=2)
+    p.add_argument("--grad-accum-steps", type=int, default=4)
+    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--backbone-lr-mult", type=float, default=0.1,
+                   help="Backbone lr = lr * this. 0.1 = DETR paper default.")
+    p.add_argument("--weight-decay", type=float, default=1e-4)
+    p.add_argument("--warmup-ratio", type=float, default=0.03)
+    p.add_argument("--grad-clip-norm", type=float, default=0.1)
+    p.add_argument("--seed", type=int, default=0)
+    # Loop
+    p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--log-every", type=int, default=20)
+    p.add_argument("--eval-every", type=int, default=500)
+    p.add_argument("--save-every", type=int, default=0)
+    # wandb
+    p.add_argument("--wandb-project", default="smart-vanga-reader")
+    p.add_argument("--wandb-run-name", default=None)
+    # Detection eval — mirrors the magi_v3 train subcommand.
+    p.add_argument("--eval-gt-dir", type=Path, default=None,
+                   help="LabelMe GT dir; enables detection eval at checkpoints + final.")
+    p.add_argument("--eval-pages-dir", type=Path, default=None,
+                   help="Raw page images matching --eval-gt-dir.")
+    p.add_argument("--eval-score-threshold", type=float, default=0.3)
+    p.add_argument("--no-eval-at-checkpoints", action="store_true",
+                   help="Skip detection eval at every save_every checkpoint (still runs at final).")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prepare and fine-tune manga detectors.")
     root = parser.add_subparsers(dest="cmd", required=True)
@@ -148,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     _add_ms92(prep_sub)
 
     _add_train(root)
+    _add_train_magiv2(root)
 
     args = parser.parse_args(argv)
 
@@ -222,6 +294,70 @@ def main(argv: list[str] | None = None) -> int:
             eval_pages_dir=args.eval_pages_dir,
             eval_num_beams=args.eval_num_beams,
             eval_at_checkpoints=not args.no_eval_at_checkpoints,
+        )
+        run(data_cfg, model_cfg, train_cfg)
+        return 0
+
+    if args.cmd == "train-magiv2":
+        from svr.finetune.train.magiv2_dataset import (
+            CorpusSpec,
+            MagiV2UltraDataConfig,
+        )
+        from svr.finetune.train.magiv2_loop import MagiV2UltraTrainConfig, run
+        from svr.finetune.train.magiv2_model import MagiV2UltraModelConfig
+
+        # Primary corpus + one CorpusSpec per --extra-data-root, matched
+        # positionally to --extra-tail-overlay-root. MS92 balloon overlays
+        # are only meaningful on Manga109 (the extras are typically Western
+        # magi_v3 pseudo-labels that already emit balloon directly), so we
+        # attach ms92 to the primary corpus only.
+        corpora = [
+            CorpusSpec(
+                data_root=args.data_root,
+                ms92_root=args.ms92_root,
+                tail_overlay_root=args.tail_overlay_root,
+            )
+        ]
+        for i, extra in enumerate(args.extra_data_root):
+            tail = (
+                args.extra_tail_overlay_root[i]
+                if i < len(args.extra_tail_overlay_root)
+                else None
+            )
+            corpora.append(CorpusSpec(data_root=extra, tail_overlay_root=tail))
+
+        data_cfg = MagiV2UltraDataConfig(
+            corpora=corpora,
+            limit=args.limit,
+            seed=args.seed,
+        )
+        model_cfg = MagiV2UltraModelConfig(
+            magi_v2_id=args.magi_v2_id,
+            device=args.device,
+            dtype=args.dtype,
+            num_queries=args.num_queries,
+        )
+        train_cfg = MagiV2UltraTrainConfig(
+            out_dir=args.out_dir,
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            grad_accum_steps=args.grad_accum_steps,
+            lr=args.lr,
+            backbone_lr_mult=args.backbone_lr_mult,
+            weight_decay=args.weight_decay,
+            warmup_ratio=args.warmup_ratio,
+            grad_clip_norm=args.grad_clip_norm,
+            val_fraction=args.val_fraction,
+            log_every=args.log_every,
+            eval_every=args.eval_every,
+            save_every=args.save_every,
+            wandb_project=args.wandb_project,
+            wandb_run_name=args.wandb_run_name,
+            seed=args.seed,
+            eval_gt_dir=args.eval_gt_dir,
+            eval_pages_dir=args.eval_pages_dir,
+            eval_at_checkpoints=not args.no_eval_at_checkpoints,
+            eval_score_threshold=args.eval_score_threshold,
         )
         run(data_cfg, model_cfg, train_cfg)
         return 0

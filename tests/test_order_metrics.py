@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 
+from svr.core.schema import Annotation, Box, load_labelme
 from svr.eval.order_metrics import evaluate_order, kendall_tau
-from svr.labels.schema import Annotation, Box, load_labelme
 
 
 # ── Kendall τ ──────────────────────────────────────────────────────────
