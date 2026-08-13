@@ -116,10 +116,24 @@ def hf_output_to_boxes(
 
 
 def load_calibration(path: Path) -> dict:
-    """Read a calibration JSON file. Missing file -> empty dict."""
-    if not path.exists():
+    """Read a calibration JSON file. Missing/empty/unreadable -> empty dict.
+
+    Callers pass ``Path("/dev/null")`` (or similar) to opt out of auto-
+    discovery — treating an empty or non-JSON file as "no calibration"
+    keeps that pattern robust without needing a separate opt-out flag.
+    """
+    if not path.exists() or not path.is_file():
         return {}
-    return json.loads(path.read_text())
+    try:
+        text = path.read_text()
+    except OSError:
+        return {}
+    if not text.strip():
+        return {}
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {}
 
 
 def _threshold_for(cls: str, spec: float | Mapping[str, float]) -> float:

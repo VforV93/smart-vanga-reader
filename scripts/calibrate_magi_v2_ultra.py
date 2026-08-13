@@ -64,15 +64,27 @@ _SVR_TARGETS: tuple[str, ...] = (
 
 
 def _annotation_from_prep(sample: dict) -> Annotation:
-    """Rehydrate a load_samples() dict into a proper ``Annotation``."""
+    """Rehydrate a load_samples() dict into a proper ``Annotation``.
+
+    Apply the predictor's ``_CLASS_REMAP`` on the way in so GT class names
+    match what the predictor emits. Without this, MS92-supplied
+    ``balloon`` GT boxes never match the predictor's ``speech_balloon``
+    output and calibration silently reports "no GT" for that class.
+    Also strips classes the predictor can't emit (nothing in remap ->
+    dropped) so the sweep doesn't spuriously credit unmatched GT.
+    """
+    boxes: list[Box] = []
+    for b in sample["boxes"]:
+        raw = b["cls"]
+        cls = _CLASS_REMAP.get(raw, raw)
+        if cls not in _CLASS_REMAP.values():
+            continue
+        boxes.append(Box(cls=cls, xyxy=tuple(b["xyxy"]), score=float(b.get("score", 1.0))))
     return Annotation(
         image=sample["image_path"].name,
         width=sample["width"],
         height=sample["height"],
-        boxes=[
-            Box(cls=b["cls"], xyxy=tuple(b["xyxy"]), score=float(b.get("score", 1.0)))
-            for b in sample["boxes"]
-        ],
+        boxes=boxes,
     )
 
 
@@ -207,7 +219,9 @@ def main() -> int:
         device=args.device,
         score_threshold=args.base_cutoff,   # keep everything
         nms_iou=None,                       # don't dedupe pre-calibration
-        calibration_file=Path("/dev/null"), # don't auto-load existing calibration
+        # Empty path opts out of auto-discovery — otherwise we'd re-apply
+        # the calibration we're about to overwrite.
+        calibration_file=Path("__no_calibration_autoload__"),
     )
     print(f"[model] loading {args.weights_dir}")
     predictor._ensure_loaded()
