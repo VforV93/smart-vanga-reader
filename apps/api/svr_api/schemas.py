@@ -103,26 +103,46 @@ class JobStatus(BaseModel):
 # ── Manifest (mirrors svr.reader.manifest) ───────────────────────────────
 
 
-TextClass = Literal[
+# The subset of svr.core.schema.CLASSES that can carry a discrete
+# utterance the reader uncovers one click at a time. ``sfx`` is
+# deliberately absent — onomatopoeia is painted into the art and has no
+# reading position. Mirrors ``svr.reader.manifest.REVEAL_CLASSES``.
+RevealClass = Literal[
     "speech_balloon",
     "narration_box",
     "thought_balloon",
-    "sfx",
-    "text_bubble",
-    "narration",
-    "other",
+    "text",
 ]
 
 
 class TextBox(BaseModel):
-    cls: TextClass
+    """One utterance the reader uncovers per click, in reading order."""
+
+    cls: RevealClass
     xyxy: tuple[float, float, float, float]
     bridge_to: int | None = None
 
 
 class Panel(BaseModel):
     xyxy: tuple[float, float, float, float]
-    texts: list[TextBox]
+    texts: list[TextBox]  # reading order; reveal units only
+
+
+class Box(BaseModel):
+    """Every raw detection on the page, whatever its class.
+
+    ``cls`` is a plain ``str`` rather than a Literal because detectors
+    emit fine-tune pseudo-classes (``balloon``/``face``/``tail``) beyond
+    ``svr.core.schema.CLASSES``, and the reader colour-codes whatever it
+    is handed. ``reveal`` is true iff this box also appears in some
+    ``Panel.texts``, so the reader draws the unordered overlays as
+    ``boxes.filter(b => !b.reveal)`` without re-deriving anything.
+    """
+
+    cls: str
+    xyxy: tuple[float, float, float, float]
+    score: float
+    reveal: bool
 
 
 class Page(BaseModel):
@@ -130,6 +150,7 @@ class Page(BaseModel):
     width: int
     height: int
     panels: list[Panel]
+    boxes: list[Box]
     skip: bool = False
 
 
