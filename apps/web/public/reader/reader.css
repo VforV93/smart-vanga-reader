@@ -31,37 +31,59 @@ html, body {
   -webkit-user-drag: none;
 }
 
-/* Each bubble is an opaque overlay sitting on top of the page image, in
-   image-coordinate space. It fades out when we advance to reveal that
-   particular balloon. */
-.bubble {
-  position: absolute;
-  background: #f5f5f0;
-  border: 2px dashed rgba(0, 0, 0, .35);
-  border-radius: 6px;
-  transition: opacity 280ms ease;
-  opacity: .93;
-  pointer-events: none;
-}
+/* ── Class palette ──────────────────────────────────────────────────────
+   One hue per detector class, exposed as --cls so covers, overlays,
+   labels, and the settings swatches all read from the same source. Every
+   class the shipping detectors emit is listed: magi_v2 emits
+   panel/speech_balloon/sfx/character, magi_v2_ultra adds text/face/tail,
+   magi_v3 adds the remaining balloon shapes. Anything a future detector
+   adds still renders, just in the neutral fallback hue. */
+.cover, .overlay, .settings-row { --cls: #64748b; }
+.cls-panel           { --cls: #22c55e; }
+.cls-speech_balloon  { --cls: #3b82f6; }
+.cls-thought_balloon { --cls: #8b5cf6; }
+.cls-narration_box   { --cls: #14b8a6; }
+/* Silver, not a hue. `text` is the class that spends most of its time as
+   an opaque cover sitting inside a white balloon, so it wants to read as
+   "blank paper", not as an alert. */
+.cls-text            { --cls: #9ca3af; }
+.cls-sfx             { --cls: #f97316; }
+.cls-character       { --cls: #eab308; }
+.cls-face            { --cls: #ec4899; }
+.cls-tail            { --cls: #06b6d4; }
 
-.bubble.narration_box { background: #f0efe8; }
-.bubble.thought_balloon { background: #f5f5f0; border-style: dotted; }
-.bubble.sfx { background: rgba(255, 210, 130, .85); }
-
-.bubble.revealed { opacity: 0; }
-
-/* Debug overlay — every raw detection, colour-coded by class. Toggled
-   with "D" or served with --debug-boxes. Uses inline SVG-style outlines
-   with a translucent fill so the underlying artwork is still readable. */
-.debug-box {
+/* Covers hide one utterance until the reader clicks past it. Paper-toned
+   so they read as blank bubble interior rather than as a UI chrome
+   rectangle, tinted with the class hue so you can still tell at a glance
+   what the detector called it. */
+.cover {
   position: absolute;
   box-sizing: border-box;
-  border: 3px solid rgba(255, 255, 255, .9);
-  background: rgba(255, 255, 255, .06);
+  background: color-mix(in srgb, var(--cls) 12%, #f3f2ee);
+  border: 2px dashed color-mix(in srgb, var(--cls) 55%, transparent);
+  border-radius: 6px;
+  transition: opacity 280ms ease;
+  /* Fully opaque on purpose: even a few percent of transparency leaves
+     the lettering legible, which is the one thing a cover must not do. */
+  opacity: 1;
   pointer-events: none;
-  z-index: 10;
+  z-index: 8;
 }
-.debug-label {
+
+.cover.revealed { opacity: 0; }
+
+/* Static overlays — the unordered classes. Outline only, so the artwork
+   underneath stays fully readable; these are annotations, not covers. */
+.overlay {
+  position: absolute;
+  box-sizing: border-box;
+  border: 3px solid var(--cls);
+  background: color-mix(in srgb, var(--cls) 8%, transparent);
+  pointer-events: none;
+  z-index: 6;
+}
+/* Debug mode labels each box with its class and score. */
+.overlay-label {
   position: absolute;
   top: -22px;
   left: -3px;
@@ -70,25 +92,13 @@ html, body {
   color: #000;
   white-space: nowrap;
   border-radius: 3px;
+  background: var(--cls);
 }
-/* Per-class palette. Covers every class the shipping detectors emit:
-   adapter → panel/text/balloon/sfx/character/face, vanilla → adds tail.
-   Border, tint, and label chip share the same hue so the class of every
-   box is instantly readable. */
-.debug-cls-panel     { border-color: #22c55e; background: rgba(34,197,94,.08); }
-.debug-cls-panel     .debug-label { background: #22c55e; }
-.debug-cls-text      { border-color: #ef4444; background: rgba(239,68,68,.08); }
-.debug-cls-text      .debug-label { background: #ef4444; color: #fff; }
-.debug-cls-balloon   { border-color: #3b82f6; background: rgba(59,130,246,.08); }
-.debug-cls-balloon   .debug-label { background: #3b82f6; color: #fff; }
-.debug-cls-sfx       { border-color: #f97316; background: rgba(249,115,22,.08); }
-.debug-cls-sfx       .debug-label { background: #f97316; color: #fff; }
-.debug-cls-character { border-color: #eab308; background: rgba(234,179,8,.08); }
-.debug-cls-character .debug-label { background: #eab308; }
-.debug-cls-face      { border-color: #ec4899; background: rgba(236,72,153,.08); }
-.debug-cls-face      .debug-label { background: #ec4899; color: #fff; }
-.debug-cls-tail      { border-color: #06b6d4; background: rgba(6,182,212,.08); }
-.debug-cls-tail      .debug-label { background: #06b6d4; }
+/* Dark hues need light text to stay legible in their chip. */
+.cls-speech_balloon > .overlay-label,
+.cls-thought_balloon > .overlay-label,
+.cls-sfx > .overlay-label,
+.cls-face > .overlay-label { color: #fff; }
 
 #hud {
   position: absolute;
@@ -99,6 +109,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 16px;
   padding: 0 20px;
   background: #050506;
   border-top: 1px solid #1a1a1c;
@@ -109,11 +120,20 @@ html, body {
 #progress { font-variant-numeric: tabular-nums; }
 #hint { opacity: .6; }
 
-#progress-block {
+#progress-block, #hud-right {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
+#hud-right { flex-shrink: 1; }
+#hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#settings-open { flex-shrink: 0; }
+#settings-open[data-open="true"] { color: #e5e5e7; background: #1a1a1c; }
 
 .hud-nav {
   background: transparent;
@@ -128,21 +148,126 @@ html, body {
 .hud-nav:hover:not(:disabled) { color: #e5e5e7; background: #1a1a1c; }
 .hud-nav:disabled { opacity: .3; cursor: default; }
 
+/* ── Layer settings ─────────────────────────────────────────────────── */
+#settings {
+  position: absolute;
+  right: 12px;
+  bottom: 56px;
+  z-index: 20;
+  width: 268px;
+  max-height: calc(100% - 80px);
+  overflow-y: auto;
+  padding: 12px 14px 10px;
+  background: rgba(14, 14, 16, .97);
+  border: 1px solid #2a2a2e;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
+  font-size: 13px;
+}
+
+#settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  color: #e5e5e7;
+}
+#settings-close {
+  background: transparent;
+  border: none;
+  color: #9a9aa2;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+#settings-close:hover { color: #e5e5e7; background: #1a1a1c; }
+
+.settings-note {
+  margin: 6px 0 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #77777f;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  user-select: none;
+}
+.settings-row:hover { background: #17171a; }
+.settings-row input { margin: 0; accent-color: var(--cls); cursor: pointer; }
+.settings-swatch {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  background: var(--cls);
+}
+.settings-name {
+  flex: 1;
+  color: #d4d4d8;
+  font-variant-numeric: tabular-nums;
+}
+.settings-row.is-empty .settings-name { color: #55555c; }
+/* The reveal badge marks the classes that drive the click-through
+   sequence — turning one off shortens the reading path, which is a very
+   different act from hiding a decorative overlay. */
+.settings-tag {
+  font-size: 10px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 999px;
+  color: #0e0e10;
+  background: var(--cls);
+}
+.settings-count {
+  font-size: 11px;
+  color: #6a6a72;
+  font-variant-numeric: tabular-nums;
+}
+
+#settings-foot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #222226;
+}
+.settings-btn {
+  width: 100%;
+  padding: 5px;
+  font-size: 12px;
+  color: #9a9aa2;
+  background: transparent;
+  border: 1px solid #2a2a2e;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.settings-btn:hover { color: #e5e5e7; border-color: #3a3a40; }
+
 /* Big side arrows that appear when we're viewing the whole page (either
    via F full-page toggle or on a filler page). Positioned in the viewport
-   letterbox so they never overlap the artwork. */
+   letterbox so they never overlap the artwork. Sized to advertise the
+   click zones behind them: in this mode the outer thirds of the viewport
+   turn the page (see PAGE_TURN_EDGE_* in reader.js) and the middle band
+   is inert. */
 .page-nav {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  width: 56px;
-  height: 96px;
+  width: 76px;
+  height: 40%;
+  min-height: 120px;
   background: rgba(20, 20, 22, .6);
   color: #e5e5e7;
   border: none;
   border-radius: 8px;
   cursor: pointer;
-  font-size: 42px;
+  font-size: 58px;
   line-height: 1;
   padding: 0;
   z-index: 5;

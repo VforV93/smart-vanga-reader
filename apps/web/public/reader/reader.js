@@ -1,4 +1,18 @@
 // Smart Vanga Reader — vanilla JS, single module, no build step.
+//
+// Two kinds of detection are on screen at once, and they behave very
+// differently:
+//
+//   * Ordered — panels, and the reveal units inside them (`panel.texts`).
+//     These drive the click-through: one panel at a time, one utterance
+//     at a time, in the reading order the manifest baked in.
+//   * Unordered — everything else the detector saw (characters, faces,
+//     tails, sfx, balloon shells whose lettering was detected separately).
+//     No reading position, so they're drawn in place as outlines and
+//     never cover anything.
+//
+// Which classes are on screen at all is a per-user setting, persisted in
+// a cookie. See LAYER_COOKIE.
 
 const state = {
   manifest: null,
@@ -11,8 +25,12 @@ const state = {
   shownBridges: new Set(), // page-scoped: bridges the user has already
                            // seen (revealed in a bridge view). Bridge
                            // bubbles stay revealed once consumed.
-  debugBoxes: false,       // when true, overlay all raw detections
-                           // colour-coded by class. Toggle with "D".
+  debugBoxes: false,       // when true, drop the covers and label every
+                           // box with its class + score. Toggle with "D".
+  classes: [],             // every class present in this manifest, in
+                           // display order, with counts + reveal flag.
+  defaultOn: new Set(),    // classes shown unless the user says otherwise.
+  overrides: {},           // cls -> bool, only where the user has chosen.
 };
 
 const els = {
@@ -25,13 +43,48 @@ const els = {
   hudNext: document.getElementById("hud-next"),
   pageNavPrev: document.getElementById("page-nav-prev"),
   pageNavNext: document.getElementById("page-nav-next"),
+  settings: document.getElementById("settings"),
+  settingsOpen: document.getElementById("settings-open"),
+  settingsClose: document.getElementById("settings-close"),
+  settingsClasses: document.getElementById("settings-classes"),
+  settingsReset: document.getElementById("settings-reset"),
 };
+
+// Display order for the layer list — reading machinery first, then the
+// art annotations. Classes a future detector adds land at the end.
+// Full-page click zones, as fractions of the viewport width. The middle
+// band between them is deliberately inert: in full-page mode you're
+// looking at the artwork, and a stray click on it shouldn't cost you your
+// place. The edges are wide enough to hit without aiming, and the side
+// arrows sit inside them so the affordance matches the behaviour.
+const PAGE_TURN_EDGE_LEFT = 0.35;
+const PAGE_TURN_EDGE_RIGHT = 0.65;
+
+const CLASS_ORDER = [
+  "panel",
+  "speech_balloon",
+  "thought_balloon",
+  "narration_box",
+  "text",
+  "sfx",
+  "character",
+  "face",
+  "tail",
+];
 
 // Progress persistence — keyed by manifest URL so it works whether the
 // reader is embedded (React app) or standalone (svr-reader serve).
 // localStorage is same-origin, so the parent window sees updates via
 // the "storage" event and can display "page X/Y" in the recent list.
 let progressStorageKey = null;
+
+// Layer visibility is a property of the *reader*, not of one chapter, so
+// it lives in a single cookie shared by every manifest. Only explicit
+// user choices are stored: a class the user never touched keeps taking
+// the manifest-derived default, which is what makes the same cookie work
+// across detectors that emit different class sets.
+const LAYER_COOKIE = "svr_reader_layers";
+const LAYER_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 
 function saveProgress() {
   if (!progressStorageKey || !state.manifest) return;
@@ -62,7 +115,7 @@ function loadProgress() {
     const page = currentPage();
     if (typeof d.panel_idx === "number" && d.panel_idx >= 0 && d.panel_idx < page.panels.length) {
       state.panelIdx = d.panel_idx;
-      const nTexts = currentPanel().texts.length;
+      const nTexts = panelTexts().length;
       if (typeof d.text_idx === "number" && d.text_idx >= -1 && d.text_idx < nTexts) {
         state.textIdx = d.text_idx;
       }
@@ -75,6 +128,142 @@ function loadProgress() {
   } catch { /* corrupt entry — start fresh */ }
 }
 
+// ── Layer settings ───────────────────────────────────────────────────────
+
+function readLayerCookie() {
+  const hit = document.cookie
+    .split("; ")
+    .find(c => c.startsWith(`${LAYER_COOKIE}=`));
+  if (!hit) return {};
+  try {
+    const parsed = JSON.parse(decodeURIComponent(hit.slice(LAYER_COOKIE.length + 1)));
+    if (!parsed || typeof parsed !== "object") return {};
+    const out = {};
+    for (const [cls, on] of Object.entries(parsed)) {
+      if (typeof on === "boolean") out[cls] = on;
+    }
+    return out;
+  } catch { return {}; }
+}
+
+function writeLayerCookie() {
+  const value = encodeURIComponent(JSON.stringify(state.overrides));
+  document.cookie =
+    `${LAYER_COOKIE}=${value}; path=/; max-age=${LAYER_COOKIE_MAX_AGE}; samesite=lax`;
+}
+
+function initLayers() {
+  // Survey the manifest: which classes exist, how often, and which of
+  // them actually drive the reveal sequence.
+  const counts = new Map();
+  const revealCounts = new Map();
+  for (const page of state.manifest.pages) {
+    for (const b of page.boxes || []) {
+      counts.set(b.cls, (counts.get(b.cls) || 0) + 1);
+      if (b.reveal) revealCounts.set(b.cls, (revealCounts.get(b.cls) || 0) + 1);
+    }
+  }
+  // A class is the click-through layer when *most* of its boxes are
+  // reveal units, not merely when one of them is. magi_v2_ultra emits a
+  // stray shell here and there whose lettering it missed; those shouldn't
+  // promote all 139 speech_balloons into the reading path.
+  const isRevealLayer = cls =>
+    (revealCounts.get(cls) || 0) * 2 >= (counts.get(cls) || 0);
+  state.classes = Array.from(counts.keys())
+    .sort((a, b) => {
+      const ia = CLASS_ORDER.indexOf(a);
+      const ib = CLASS_ORDER.indexOf(b);
+      if (ia !== ib) return (ia < 0 ? CLASS_ORDER.length : ia) - (ib < 0 ? CLASS_ORDER.length : ib);
+      return a.localeCompare(b);
+    })
+    .map(cls => ({ cls, count: counts.get(cls), reveal: isRevealLayer(cls) }));
+  // Default to a clean read: the classes that carry the dialogue you
+  // click through, and nothing else. Which classes those are depends on
+  // the detector — magi_v2 reveals balloon shells, magi_v2_ultra reveals
+  // the tight text boxes inside them — so it's derived, not hardcoded.
+  state.defaultOn = new Set(state.classes.filter(c => c.reveal).map(c => c.cls));
+  state.overrides = readLayerCookie();
+  buildSettingsRows();
+}
+
+function classEnabled(cls) {
+  const override = state.overrides[cls];
+  return override === undefined ? state.defaultOn.has(cls) : override;
+}
+
+function setClassEnabled(cls, on) {
+  if (state.defaultOn.has(cls) === on) delete state.overrides[cls];
+  else state.overrides[cls] = on;
+  writeLayerCookie();
+  onLayersChanged();
+}
+
+function resetLayers() {
+  state.overrides = {};
+  writeLayerCookie();
+  onLayersChanged();
+}
+
+function onLayersChanged() {
+  // Hiding a reveal class shortens the current panel's click sequence, so
+  // the cursor can end up past the end. Clamp before anything reads it.
+  const n = panelTexts().length;
+  if (state.textIdx >= n) state.textIdx = n - 1;
+  syncSettingsRows();
+  render();
+}
+
+function buildSettingsRows() {
+  els.settingsClasses.replaceChildren();
+  for (const { cls, count, reveal } of state.classes) {
+    const row = document.createElement("label");
+    row.className = `settings-row cls-${cls}`;
+    if (!count) row.classList.add("is-empty");
+
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.dataset.cls = cls;
+    box.addEventListener("change", () => setClassEnabled(cls, box.checked));
+
+    const swatch = document.createElement("span");
+    swatch.className = "settings-swatch";
+
+    const name = document.createElement("span");
+    name.className = "settings-name";
+    name.textContent = cls;
+
+    row.append(box, swatch, name);
+    if (reveal) {
+      const tag = document.createElement("span");
+      tag.className = "settings-tag";
+      tag.textContent = "reveal";
+      tag.title = "Revealed one at a time, in reading order";
+      row.appendChild(tag);
+    }
+    const n = document.createElement("span");
+    n.className = "settings-count";
+    n.textContent = count;
+    row.appendChild(n);
+
+    els.settingsClasses.appendChild(row);
+  }
+  syncSettingsRows();
+}
+
+function syncSettingsRows() {
+  for (const box of els.settingsClasses.querySelectorAll("input[data-cls]")) {
+    box.checked = classEnabled(box.dataset.cls);
+  }
+}
+
+function toggleSettings(force) {
+  const open = force === undefined ? els.settings.hidden : force;
+  els.settings.hidden = !open;
+  els.settingsOpen.dataset.open = open ? "true" : "false";
+}
+
+// ── Boot ─────────────────────────────────────────────────────────────────
+
 async function boot() {
   const qs = new URLSearchParams(location.search);
   const url = qs.get("manifest") || "./manifest.json";
@@ -85,17 +274,21 @@ async function boot() {
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     state.manifest = await res.json();
     if (!state.manifest.pages?.length) throw new Error("manifest has no pages");
+    initLayers();
     loadProgress();
     render();
     saveProgress();
     window.addEventListener("resize", updateTransform);
     document.addEventListener("keydown", onKey);
-    els.viewport.addEventListener("click", advance);
+    els.viewport.addEventListener("click", onViewportClick);
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
     els.hudPrev.addEventListener("click", stop(prevPage));
     els.hudNext.addEventListener("click", stop(nextPage));
     els.pageNavPrev.addEventListener("click", stop(prevPage));
     els.pageNavNext.addEventListener("click", stop(nextPage));
+    els.settingsOpen.addEventListener("click", stop(() => toggleSettings()));
+    els.settingsClose.addEventListener("click", stop(() => toggleSettings(false)));
+    els.settingsReset.addEventListener("click", stop(resetLayers));
   } catch (err) {
     els.error.hidden = false;
     els.error.textContent = `Failed to load manifest from ${url}\n\n${err.message}`;
@@ -105,6 +298,13 @@ async function boot() {
 function currentPage() { return state.manifest.pages[state.pageIdx]; }
 function currentPanel() { return currentPage().panels[state.panelIdx]; }
 function isSkipPage(page) { return page.skip === true || page.panels.length === 0; }
+
+/** Reveal units of a panel, minus the classes the user switched off. */
+function panelTexts(panelIdx = state.panelIdx) {
+  const panel = currentPage().panels[panelIdx];
+  if (!panel) return [];
+  return panel.texts.filter(t => classEnabled(t.cls));
+}
 
 function bridgeKey(a, b) { return a < b ? `${a}-${b}` : `${b}-${a}`; }
 function isBridge(bubble) { return typeof bubble.bridge_to === "number"; }
@@ -130,20 +330,22 @@ function render() {
   }
   els.canvas.style.width = page.width + "px";
   els.canvas.style.height = page.height + "px";
-  renderBubbles();
-  renderDebugBoxes();
+  renderCovers();
+  renderOverlays();
   updateTransform();
   updateHUD();
 }
 
-function renderDebugBoxes() {
-  els.canvas.querySelectorAll(".debug-box").forEach(n => n.remove());
-  if (!state.debugBoxes) return;
-  const page = currentPage();
-  const boxes = page.boxes || [];
-  for (const b of boxes) {
+/** Static outlines for boxes with no reading position. */
+function renderOverlays() {
+  els.canvas.querySelectorAll(".overlay").forEach(n => n.remove());
+  for (const b of currentPage().boxes || []) {
+    // Reveal units are drawn as covers, not outlines — except in debug
+    // mode, where the covers are off and we want to see every raw box.
+    if (b.reveal && !state.debugBoxes) continue;
+    if (!classEnabled(b.cls)) continue;
     const el = document.createElement("div");
-    el.className = `debug-box debug-cls-${b.cls}`;
+    el.className = `overlay cls-${b.cls}`;
     const [x1, y1, x2, y2] = b.xyxy;
     Object.assign(el.style, {
       left: x1 + "px",
@@ -151,50 +353,51 @@ function renderDebugBoxes() {
       width: (x2 - x1) + "px",
       height: (y2 - y1) + "px",
     });
-    const label = document.createElement("span");
-    label.className = "debug-label";
-    label.textContent = b.score < 1 ? `${b.cls} ${b.score.toFixed(2)}` : b.cls;
-    el.appendChild(label);
+    if (state.debugBoxes) {
+      const label = document.createElement("span");
+      label.className = "overlay-label";
+      label.textContent = b.score < 1 ? `${b.cls} ${b.score.toFixed(2)}` : b.cls;
+      el.appendChild(label);
+    }
     els.canvas.appendChild(el);
   }
 }
 
 function toggleDebug() {
   state.debugBoxes = !state.debugBoxes;
-  // Re-render everything — clip-path, bubble visibility, and the debug
-  // overlay all depend on this flag.
+  // Re-render everything — clip-path, cover visibility, and the overlay
+  // labels all depend on this flag.
   render();
 }
 
-function renderBubbles() {
-  els.canvas.querySelectorAll(".bubble").forEach(n => n.remove());
-  // Hide the reveal-overlay covers in debug mode — they'd occlude the
-  // colour-coded raw detections we're actually here to look at.
+function renderCovers() {
+  els.canvas.querySelectorAll(".cover").forEach(n => n.remove());
+  // Debug mode drops the covers entirely — they'd occlude the raw
+  // detections we're here to inspect.
   if (state.fullPage || state.debugBoxes || isSkipPage(currentPage())) return;
   const page = currentPage();
-  const panel = currentPanel();
-  // Own bubbles: non-bridge revealed via textIdx; bridge bubbles only
-  // revealed when the bridge itself has been (or is being) shown.
-  panel.texts.forEach((t, i) => {
+  // Own reveal units: non-bridge revealed via textIdx; bridge bubbles
+  // only revealed when the bridge itself has been (or is being) shown.
+  panelTexts().forEach((t, i) => {
     const revealed = isBridge(t)
       ? isBridgeRevealed(state.panelIdx, t)
       : i <= state.textIdx;
-    els.canvas.appendChild(makeBubble(t, revealed));
+    els.canvas.appendChild(makeCover(t, revealed));
   });
   // "Intruder" bubbles: primary in a later panel but bleeding into this
   // one. Cover them until the bridge view reveals them.
   page.panels.forEach((p, idx) => {
     if (idx <= state.panelIdx) return;
-    p.texts.forEach(t => {
+    panelTexts(idx).forEach(t => {
       if (t.bridge_to !== state.panelIdx) return;
-      els.canvas.appendChild(makeBubble(t, isBridgeRevealed(idx, t)));
+      els.canvas.appendChild(makeCover(t, isBridgeRevealed(idx, t)));
     });
   });
 }
 
-function makeBubble(t, revealed) {
+function makeCover(t, revealed) {
   const b = document.createElement("div");
-  b.className = `bubble ${t.cls}`;
+  b.className = `cover cls-${t.cls}`;
   if (revealed) b.classList.add("revealed");
   const [x1, y1, x2, y2] = t.xyxy;
   Object.assign(b.style, {
@@ -209,10 +412,9 @@ function makeBubble(t, revealed) {
 function findBridgeBubble(fromIdx, toIdx) {
   // A bridge across the fromIdx <-> toIdx border may be stored on either
   // panel, depending on which one contains most of the bubble's area.
-  const panels = currentPage().panels;
   return (
-    panels[fromIdx].texts.find(t => t.bridge_to === toIdx) ||
-    panels[toIdx].texts.find(t => t.bridge_to === fromIdx) ||
+    panelTexts(fromIdx).find(t => t.bridge_to === toIdx) ||
+    panelTexts(toIdx).find(t => t.bridge_to === fromIdx) ||
     null
   );
 }
@@ -289,7 +491,7 @@ function updateHUD() {
   } else {
     const panel = state.panelIdx + 1;
     const nPanels = page.panels.length;
-    const nTexts = currentPanel().texts.length;
+    const nTexts = panelTexts().length;
     const shown = state.textIdx + 1;
     els.progress.textContent =
       `page ${p}/${P}  ·  panel ${panel}/${nPanels}` +
@@ -313,21 +515,42 @@ function updateHUD() {
 function nextRevealableTextIdx(from) {
   // Skip over bridge bubbles when advancing — they belong to the bridge
   // view, not the inline reading sequence.
-  const texts = currentPanel().texts;
+  const texts = panelTexts();
   let i = from;
   while (i < texts.length && isBridge(texts[i])) i += 1;
   return i;
 }
 
 function prevRevealableTextIdx(from) {
-  const texts = currentPanel().texts;
+  const texts = panelTexts();
   let i = from;
   while (i >= 0 && isBridge(texts[i])) i -= 1;
   return i;
 }
 
+/** True when the view has no panel sequence to step through, so the only
+ *  meaningful navigation is turning the page. */
+function pageTurnMode() {
+  return state.fullPage || isSkipPage(currentPage());
+}
+
+/** Viewport clicks turn the page in full-page mode — right edge forward,
+ *  left edge back — and step the reveal sequence otherwise. */
+function onViewportClick(e) {
+  if (!pageTurnMode()) {
+    advance();
+    return;
+  }
+  const rect = els.viewport.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const x = (e.clientX - rect.left) / rect.width;
+  if (x >= PAGE_TURN_EDGE_RIGHT) nextPage();
+  else if (x <= PAGE_TURN_EDGE_LEFT) prevPage();
+  // Between the two edges nothing happens, by design — see the constants.
+}
+
 function advance() {
-  if (state.fullPage) return;
+  if (state.fullPage) { nextPage(); return; }
   if (isSkipPage(currentPage())) {
     if (state.pageIdx < state.manifest.pages.length - 1) {
       state.pageIdx += 1;
@@ -339,11 +562,10 @@ function advance() {
     }
     return;
   }
-  const panel = currentPanel();
   const nextText = nextRevealableTextIdx(state.textIdx + 1);
-  if (nextText < panel.texts.length) {
+  if (nextText < panelTexts().length) {
     state.textIdx = nextText;
-    renderBubbles();
+    renderCovers();
     updateHUD();
     return;
   }
@@ -358,7 +580,7 @@ function advance() {
     ) {
       state.bridgeTo = nextIdx;
       state.shownBridges.add(bridgeKey(state.panelIdx, nextIdx));
-      renderBubbles();
+      renderCovers();
       updateTransform();
       updateHUD();
       return;
@@ -381,7 +603,7 @@ function advance() {
 }
 
 function back() {
-  if (state.fullPage) return;
+  if (state.fullPage) { prevPage(); return; }
   if (isSkipPage(currentPage())) {
     if (state.pageIdx > 0) {
       state.pageIdx -= 1;
@@ -389,7 +611,7 @@ function back() {
       state.panelIdx = Math.max(0, prev.panels.length - 1);
       state.textIdx = isSkipPage(prev)
         ? -1
-        : prevRevealableTextIdx(currentPanel().texts.length - 1);
+        : prevRevealableTextIdx(panelTexts().length - 1);
       state.bridgeTo = -1;
       state.shownBridges = new Set();
       render();
@@ -400,7 +622,7 @@ function back() {
   // bubble stays visible on the current panel.
   if (state.bridgeTo >= 0) {
     state.bridgeTo = -1;
-    renderBubbles();
+    renderCovers();
     updateTransform();
     updateHUD();
     return;
@@ -408,15 +630,14 @@ function back() {
   if (state.textIdx >= 0) {
     // Step back one non-bridge bubble so "back" mirrors "advance".
     state.textIdx = prevRevealableTextIdx(state.textIdx - 1);
-    renderBubbles();
+    renderCovers();
     updateHUD();
     return;
   }
   if (state.panelIdx > 0) {
     state.panelIdx -= 1;
-    state.textIdx = currentPanel().texts.length - 1;
     // Land after any trailing bridge bubbles.
-    state.textIdx = prevRevealableTextIdx(state.textIdx);
+    state.textIdx = prevRevealableTextIdx(panelTexts().length - 1);
     render();
     return;
   }
@@ -428,7 +649,7 @@ function back() {
       state.textIdx = -1;
     } else {
       state.panelIdx = prev.panels.length - 1;
-      state.textIdx = prevRevealableTextIdx(currentPanel().texts.length - 1);
+      state.textIdx = prevRevealableTextIdx(panelTexts().length - 1);
     }
     state.shownBridges = new Set();
     render();
@@ -458,7 +679,7 @@ function prevPage() {
 function toggleFullPage() {
   state.fullPage = !state.fullPage;
   state.bridgeTo = -1;
-  renderBubbles();
+  renderCovers();
   updateTransform();
   updateHUD();
 }
@@ -466,13 +687,14 @@ function toggleFullPage() {
 function restartPanel() {
   state.textIdx = -1;
   state.bridgeTo = -1;
-  renderBubbles();
+  renderCovers();
   updateTransform();
   updateHUD();
 }
 
 function onKey(e) {
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+  if (e.key === "Escape") { toggleSettings(false); return; }
   if (e.shiftKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
     e.preventDefault();
     (e.key === "ArrowRight" ? nextPage : prevPage)();
@@ -492,6 +714,8 @@ function onKey(e) {
       restartPanel(); break;
     case "d": case "D":
       toggleDebug(); break;
+    case "s": case "S":
+      toggleSettings(); break;
   }
 }
 

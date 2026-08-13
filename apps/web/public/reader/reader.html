@@ -4,16 +4,30 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Smart Vanga Reader</title>
-  <link rel="stylesheet" href="reader.css?v=12">
+  <link rel="stylesheet" href="reader.css?v=15">
 </head>
 <body>
   <div id="viewport">
     <div id="page-canvas">
       <img id="page-image" alt="">
-      <!-- .bubble overlays inserted dynamically -->
+      <!-- .cover / .overlay boxes inserted dynamically -->
     </div>
     <button id="page-nav-prev" class="page-nav" type="button" aria-label="Previous page">‹</button>
     <button id="page-nav-next" class="page-nav" type="button" aria-label="Next page">›</button>
+  </div>
+  <div id="settings" hidden>
+    <div id="settings-head">
+      <span>Layers</span>
+      <button id="settings-close" type="button" aria-label="Close settings">✕</button>
+    </div>
+    <p class="settings-note">
+      Panels and text are revealed in reading order. Everything else is
+      drawn in place, or hidden.
+    </p>
+    <div id="settings-classes"><!-- one .settings-row per class --></div>
+    <div id="settings-foot">
+      <button id="settings-reset" class="settings-btn" type="button">Reset to defaults</button>
+    </div>
   </div>
   <div id="hud">
     <span id="progress-block">
@@ -21,9 +35,12 @@
       <span id="progress">loading…</span>
       <button id="hud-next" class="hud-nav" type="button" aria-label="Next page">▶</button>
     </span>
-    <span id="hint">→ / Space: next · ← : back · Shift+←/→: page · F: full page · R: restart panel · D: debug</span>
+    <span id="hud-right">
+      <span id="hint">→ / Space: next · ← : back · Shift+←/→: page · F: full page · R: restart panel · D: debug · S: layers</span>
+      <button id="settings-open" class="hud-nav" type="button" aria-label="Layer settings">⚙ layers</button>
+    </span>
   </div>
   <div id="error" hidden></div>
-  <script src="reader.js?v=12" type="module"></script>
+  <script src="reader.js?v=15" type="module"></script>
 </body>
 </html>

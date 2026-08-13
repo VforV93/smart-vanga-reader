@@ -235,24 +235,33 @@ class JobStatus(BaseModel):
 
 # ── Manifest (mirrors src/svr/reader/manifest.py) ─────────────
 
-TextClass = Literal[
-    "speech_balloon", "narration_box", "thought_balloon", "sfx", "other",
+RevealClass = Literal[
+    "speech_balloon", "narration_box", "thought_balloon", "text",
 ]
 
 class TextBox(BaseModel):
-    cls:       TextClass
+    """One utterance the reader uncovers per click."""
+    cls:       RevealClass
     xyxy:      tuple[float, float, float, float]
     bridge_to: int | None = None
 
 class Panel(BaseModel):
     xyxy:  tuple[float, float, float, float]
-    texts: list[TextBox]
+    texts: list[TextBox]        # reading order; reveal units only
+
+class Box(BaseModel):
+    """Every raw detection, whatever its class."""
+    cls:    str
+    xyxy:   tuple[float, float, float, float]
+    score:  float
+    reveal: bool                # true iff it also appears in a Panel.texts
 
 class Page(BaseModel):
     image:  str
     width:  int
     height: int
     panels: list[Panel]
+    boxes:  list[Box]
     skip:   bool = False
 
 class Manifest(BaseModel):
@@ -261,7 +270,7 @@ class Manifest(BaseModel):
     pages:      list[Page]
 ```
 
-**Note on `TextClass`:** the union list matches the classes the current pipeline can emit (`svr/core/schema.py`). Keep in sync with any future class additions.
+**Note on the ordered/unordered split:** only panels and the reveal units inside them carry a reading position. `Panel.texts` holds one entry per utterance — when a detector emits both a balloon shell and a tight box around its lettering, only the lettering survives (`svr.reader.manifest.reveal_boxes`). Everything else the detector saw (characters, faces, tails, sfx, consumed shells) has no reading position and lives only in `Page.boxes`, where the reader draws it as a static, per-class-toggleable overlay. `RevealClass` is the subset of `svr/core/schema.py`'s classes that can be revealed; keep both in sync with future class additions.
 
 ### 4.3 Job state machine
 
