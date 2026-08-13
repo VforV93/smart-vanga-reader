@@ -283,13 +283,22 @@ def run(
                     _log_val_loss(model, val_ds, collator, device, dtype, global_step, run_)
 
                 if train_cfg.save_every and global_step % train_cfg.save_every == 0:
-                    _save(model, image_processor, train_cfg.out_dir / f"step-{global_step}")
+                    _save(
+                        model, image_processor,
+                        train_cfg.out_dir / f"step-{global_step}",
+                        model_cfg=model_cfg, train_cfg=train_cfg, data_cfg=data_cfg,
+                        global_step=global_step, wandb_run=run_,
+                    )
                     if train_cfg.eval_at_checkpoints:
                         _log_detection_eval(
                             model, image_processor, device, train_cfg, global_step, run_
                         )
 
-    _save(model, image_processor, train_cfg.out_dir / "final")
+    _save(
+        model, image_processor, train_cfg.out_dir / "final",
+        model_cfg=model_cfg, train_cfg=train_cfg, data_cfg=data_cfg,
+        global_step=global_step, wandb_run=run_,
+    )
 
     if val_ds is not None:
         _log_val_loss(
@@ -390,14 +399,101 @@ def _log_detection_eval(
         run_.log(tag_prefixed, step=step)
 
 
-def _save(model, image_processor, out_dir: Path) -> None:
-    """HF-native save: ``model.save_pretrained`` + ``processor.save_pretrained``.
+def _save(
+    model, image_processor, out_dir: Path,
+    *,
+    model_cfg: MagiV2UltraModelConfig | None = None,
+    train_cfg: MagiV2UltraTrainConfig | None = None,
+    data_cfg: MagiV2UltraDataConfig | None = None,
+    global_step: int | None = None,
+    wandb_run=None,
+) -> None:
+    """HF-native save + a co-located ``training_config.json``.
 
     The inference adapter (:class:`svr.detect.magi_v2_ultra.MagiV2UltraPredictor`)
     reloads via ``ConditionalDetrForObjectDetection.from_pretrained`` — so
     layout must be a standard HF save directory (config.json + model.safetensors).
+
+    ``training_config.json`` sits next to the HF files with a full-fidelity
+    dump of the three cfg dataclasses, the git commit hash, and the wandb run
+    URL. Everything you need to audit or reproduce this checkpoint without
+    grepping through server logs. Absent kwargs are simply omitted from the
+    JSON — older callers that didn't pass configs still work.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(out_dir)
     image_processor.save_pretrained(out_dir)
+    if any(cfg is not None for cfg in (model_cfg, train_cfg, data_cfg)):
+        _write_training_config(
+            out_dir,
+            model_cfg=model_cfg, train_cfg=train_cfg, data_cfg=data_cfg,
+            global_step=global_step, wandb_run=wandb_run,
+        )
     print(f"[save] {out_dir}", flush=True)
+
+
+def _write_training_config(
+    out_dir: Path,
+    *,
+    model_cfg: MagiV2UltraModelConfig | None,
+    train_cfg: MagiV2UltraTrainConfig | None,
+    data_cfg: MagiV2UltraDataConfig | None,
+    global_step: int | None,
+    wandb_run,
+) -> None:
+    """Serialise cfg + git + wandb metadata as ``training_config.json``."""
+    import json
+    import subprocess
+    from datetime import datetime, timezone
+
+    def _sanitize(value):
+        """Recursively convert Paths / dataclasses into JSON-friendly types."""
+        from dataclasses import asdict, is_dataclass
+        if isinstance(value, Path):
+            return str(value)
+        if is_dataclass(value) and not isinstance(value, type):
+            return _sanitize(asdict(value))
+        if isinstance(value, dict):
+            return {k: _sanitize(v) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [_sanitize(v) for v in value]
+        return value
+
+    def _git(*args):
+        try:
+            return subprocess.check_output(
+                ["git", *args], stderr=subprocess.DEVNULL, text=True
+            ).strip()
+        except Exception:  # noqa: BLE001 — best-effort; missing git isn't fatal
+            return None
+
+    payload: dict = {
+        "family": "magi_v2_ultra",
+        "checkpoint_name": out_dir.name,
+        "global_step": global_step,
+        "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "git": {
+            "commit": _git("rev-parse", "HEAD"),
+            "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
+            "dirty": bool(_git("status", "--porcelain")) if _git("status", "--porcelain") is not None else None,
+        },
+    }
+    if model_cfg is not None:
+        payload["model"] = _sanitize(model_cfg)
+    if train_cfg is not None:
+        payload["train"] = _sanitize(train_cfg)
+    if data_cfg is not None:
+        payload["data"] = _sanitize(data_cfg)
+    if wandb_run is not None:
+        try:
+            payload["wandb"] = {
+                "project": wandb_run.project,
+                "entity": wandb_run.entity,
+                "run_id": wandb_run.id,
+                "run_name": wandb_run.name,
+                "url": wandb_run.get_url(),
+            }
+        except Exception:  # noqa: BLE001 — wandb may be a no-op stub
+            pass
+
+    (out_dir / "training_config.json").write_text(json.dumps(payload, indent=2))
