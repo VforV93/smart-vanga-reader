@@ -34,6 +34,7 @@ from typing import Iterable
 from PIL import Image
 
 from svr.core.schema import Annotation, Box
+from svr.detect.device import resolve_device
 
 
 # Model output class name -> SVR canonical class name. See module
@@ -86,18 +87,6 @@ def hf_output_to_boxes(
     return out
 
 
-def _resolve_device(device: str):
-    import torch
-
-    if device != "auto":
-        return torch.device(device)
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
-
-
 @dataclass
 class MagiV2UltraPredictor:
     """Predictor for a fine-tuned magi_v2_ultra checkpoint.
@@ -125,7 +114,7 @@ class MagiV2UltraPredictor:
             ConditionalDetrImageProcessor,
         )
 
-        device = _resolve_device(self.device)
+        device = resolve_device(self.device)
         # fp32 on CPU (only supported), fp16 on GPU if the checkpoint
         # was saved in fp16 — HF's from_pretrained honours the config's
         # ``torch_dtype`` when it's set, so we don't override here.

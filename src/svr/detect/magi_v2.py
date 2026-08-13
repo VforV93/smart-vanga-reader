@@ -31,6 +31,7 @@ import numpy as np
 from PIL import Image
 
 from svr.core.schema import Annotation, Box, CLASSES  # noqa: F401 (schema contract)
+from svr.detect.device import resolve_device
 from svr.detect.postprocess import (
     nms_per_class,
     refine_text_boxes,
@@ -78,16 +79,9 @@ def _magiv2_load_patches():
 def _load_model(device: str):
     # Imports live inside the function so the rest of svr can be imported
     # in environments where torch/transformers aren't installed.
-    import torch
     from transformers import AutoConfig, AutoModel
 
-    if device == "auto":
-        if torch.cuda.is_available():
-            device = "cuda"
-        elif torch.backends.mps.is_available():
-            device = "mps"
-        else:
-            device = "cpu"
+    resolved = resolve_device(device)
 
     config = AutoConfig.from_pretrained("ragavsachdeva/magiv2", trust_remote_code=True)
     config.detection_model_config.use_pretrained_backbone = False
@@ -95,8 +89,8 @@ def _load_model(device: str):
     with _magiv2_load_patches():
         model = AutoModel.from_pretrained(
             "ragavsachdeva/magiv2", trust_remote_code=True, config=config
-        ).to(device).eval()
-    return model, device
+        ).to(resolved).eval()
+    return model, resolved
 
 
 def _clamp_box(

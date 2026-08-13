@@ -41,6 +41,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from svr.detect.device import resolve_device
 from svr.finetune.train.magiv2_format import (
     CLASS_ORDER,
     ID2LABEL,
@@ -62,25 +63,18 @@ class MagiV2UltraModelConfig:
     num_queries: int = NUM_QUERIES
 
 
-def _resolve_device(device: str):
-    import torch
-
-    if device != "auto":
-        return torch.device(device)
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
-
-
 def _resolve_dtype(dtype: str):
+    """DETR-flavoured dtype resolution.
+
+    Deliberately not :func:`svr.detect.device.resolve_dtype` — that
+    helper's ``auto`` policy is "fp16 on cuda", which is the right call
+    for generative transformers but breaks the Hungarian matcher on
+    log-softmax that ConditionalDETR trains under. Every DETR variant
+    trains in fp32 (or bf16 on Ampere+); we stick to fp32 by default.
+    """
     import torch
 
     if dtype == "auto":
-        # DETR's loss (Hungarian matcher on log-softmax) accumulates
-        # instabilities in fp16 — pretty much every DETR variant trains
-        # in fp32 or bf16. Stick with fp32 by default.
         return torch.float32
     return {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[dtype]
 
@@ -182,7 +176,7 @@ def load_magiv2_ultra(cfg: MagiV2UltraModelConfig) -> tuple[Any, Any, Any, Any]:
     """
     from transformers import ConditionalDetrImageProcessor
 
-    device = _resolve_device(cfg.device)
+    device = resolve_device(cfg.device)
     dtype = _resolve_dtype(cfg.dtype)
 
     magi = _load_magi_v2_stripped(cfg.magi_v2_id)
