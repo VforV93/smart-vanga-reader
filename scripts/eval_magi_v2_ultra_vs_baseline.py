@@ -32,6 +32,7 @@ from svr.core.schema import Annotation, Box, load_dir
 from svr.eval.collapse import collapse_balloon_like, collapse_text_like
 from svr.eval.metrics import evaluate
 from svr.finetune.train.magiv2_dataset import (
+    CorpusSpec,
     MagiV2UltraDataConfig,
     load_samples,
     train_val_split,
@@ -66,10 +67,7 @@ def load_manga109_val(
 ) -> tuple[dict[str, Annotation], list[Path]]:
     """Reproduce the trainer's val split. No tail overlay — see module doc."""
     cfg = MagiV2UltraDataConfig(
-        data_root=data_root,
-        ms92_root=ms92_root,
-        tail_overlay_root=None,
-        limit=None,
+        corpora=[CorpusSpec(data_root=data_root, ms92_root=ms92_root)],
         seed=seed,
     )
     samples = load_samples(cfg)

@@ -47,31 +47,10 @@ class CorpusSpec:
 
 @dataclass
 class MagiV2UltraDataConfig:
-    """One or more corpora to union at training time.
-
-    Kept backward-compatible with the old single-root API: callers that
-    still pass ``data_root``/``ms92_root``/``tail_overlay_root`` get an
-    auto-materialised single-item ``corpora`` list in ``__post_init__``.
-    New callers should build ``corpora=[...]`` directly.
-    """
-    corpora: list[CorpusSpec] | None = None
-    data_root: Path | None = None
-    ms92_root: Path | None = None
-    tail_overlay_root: Path | None = None
+    """One or more corpora to union at training time."""
+    corpora: list[CorpusSpec]
     limit: int | None = None
     seed: int = 0
-
-    def __post_init__(self) -> None:
-        if self.corpora is None:
-            if self.data_root is None:
-                raise ValueError("MagiV2UltraDataConfig needs either corpora=[…] or data_root=…")
-            self.corpora = [
-                CorpusSpec(
-                    data_root=self.data_root,
-                    ms92_root=self.ms92_root,
-                    tail_overlay_root=self.tail_overlay_root,
-                )
-            ]
 
 
 def _load_overlay_index(root: Path | None) -> dict[str, list[dict]]:
@@ -131,7 +110,7 @@ def load_samples(cfg: MagiV2UltraDataConfig) -> list[dict]:
     layer Western pseudo-labels on top of Manga109.
     """
     samples: list[dict] = []
-    for spec in cfg.corpora:  # type: ignore[union-attr]
+    for spec in cfg.corpora:
         n_before = len(samples)
         samples.extend(_load_corpus(spec))
         print(f"[data] corpus {spec.data_root}: +{len(samples) - n_before} pages")

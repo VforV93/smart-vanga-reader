@@ -185,7 +185,7 @@ def run(
 
     train_cfg.out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[data] loading samples from {data_cfg.data_root}")
+    print(f"[data] loading samples from {len(data_cfg.corpora)} corpora")
     samples = load_samples(data_cfg)
     print(f"[data] {len(samples)} pages with supervised boxes")
     if not samples:
@@ -402,11 +402,11 @@ def _log_detection_eval(
 def _save(
     model, image_processor, out_dir: Path,
     *,
-    model_cfg: MagiV2UltraModelConfig | None = None,
-    train_cfg: MagiV2UltraTrainConfig | None = None,
-    data_cfg: MagiV2UltraDataConfig | None = None,
-    global_step: int | None = None,
-    wandb_run=None,
+    model_cfg: MagiV2UltraModelConfig,
+    train_cfg: MagiV2UltraTrainConfig,
+    data_cfg: MagiV2UltraDataConfig,
+    global_step: int,
+    wandb_run,
 ) -> None:
     """HF-native save + a co-located ``training_config.json``.
 
@@ -417,28 +417,27 @@ def _save(
     ``training_config.json`` sits next to the HF files with a full-fidelity
     dump of the three cfg dataclasses, the git commit hash, and the wandb run
     URL. Everything you need to audit or reproduce this checkpoint without
-    grepping through server logs. Absent kwargs are simply omitted from the
-    JSON — older callers that didn't pass configs still work.
+    grepping through server logs. ``wandb_run`` is the only kwarg that can
+    be ``None`` — wandb init is best-effort and may legitimately be missing.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(out_dir)
     image_processor.save_pretrained(out_dir)
-    if any(cfg is not None for cfg in (model_cfg, train_cfg, data_cfg)):
-        _write_training_config(
-            out_dir,
-            model_cfg=model_cfg, train_cfg=train_cfg, data_cfg=data_cfg,
-            global_step=global_step, wandb_run=wandb_run,
-        )
+    _write_training_config(
+        out_dir,
+        model_cfg=model_cfg, train_cfg=train_cfg, data_cfg=data_cfg,
+        global_step=global_step, wandb_run=wandb_run,
+    )
     print(f"[save] {out_dir}", flush=True)
 
 
 def _write_training_config(
     out_dir: Path,
     *,
-    model_cfg: MagiV2UltraModelConfig | None,
-    train_cfg: MagiV2UltraTrainConfig | None,
-    data_cfg: MagiV2UltraDataConfig | None,
-    global_step: int | None,
+    model_cfg: MagiV2UltraModelConfig,
+    train_cfg: MagiV2UltraTrainConfig,
+    data_cfg: MagiV2UltraDataConfig,
+    global_step: int,
     wandb_run,
 ) -> None:
     """Serialise cfg + git + wandb metadata as ``training_config.json``."""
@@ -467,6 +466,7 @@ def _write_training_config(
         except Exception:  # noqa: BLE001 — best-effort; missing git isn't fatal
             return None
 
+    porcelain = _git("status", "--porcelain")
     payload: dict = {
         "family": "magi_v2_ultra",
         "checkpoint_name": out_dir.name,
@@ -475,15 +475,12 @@ def _write_training_config(
         "git": {
             "commit": _git("rev-parse", "HEAD"),
             "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
-            "dirty": bool(_git("status", "--porcelain")) if _git("status", "--porcelain") is not None else None,
+            "dirty": bool(porcelain) if porcelain is not None else None,
         },
+        "model": _sanitize(model_cfg),
+        "train": _sanitize(train_cfg),
+        "data": _sanitize(data_cfg),
     }
-    if model_cfg is not None:
-        payload["model"] = _sanitize(model_cfg)
-    if train_cfg is not None:
-        payload["train"] = _sanitize(train_cfg)
-    if data_cfg is not None:
-        payload["data"] = _sanitize(data_cfg)
     if wandb_run is not None:
         try:
             payload["wandb"] = {
