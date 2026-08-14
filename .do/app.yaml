@@ -1,0 +1,151 @@
+# DigitalOcean App Platform spec — smart-vanga-reader.
+#
+#   doctl apps spec validate --spec .do/app.yaml
+#   doctl apps create --spec .do/app.yaml
+#   doctl apps update <app-id> --spec .do/app.yaml
+#
+# Three components, deployed independently (§18 of the deployment note):
+#
+#   web        static site   — React app + the vanilla-JS reader
+#   api        service       — HTTP, no torch, ~692 MB image
+#   ml-worker  worker        — CPU inference, ~2 GB image, no ingress
+#
+# SECRETS ARE NOT IN THIS FILE. SVR_SPACES_KEY, SVR_SPACES_SECRET and
+# SVR_INTERNAL_TOKEN must be set in the App Platform console (or with
+# `doctl apps update`) as encrypted values. The placeholders below exist
+# so the shape is visible; a deploy with them unset will fail at boot,
+# which is the intended behaviour — see svr_api/main.py.
+
+name: smart-vanga-reader
+region: ams   # same region as the Spaces bucket, so artifact I/O stays local
+
+# ── Frontend ─────────────────────────────────────────────────────────────
+static_sites:
+  - name: web
+    github:
+      repo: VforV93/smart-vanga-reader
+      branch: main
+      deploy_on_push: true
+    source_dir: apps/web
+    build_command: npm ci && npm run build
+    output_dir: dist
+    # Catch-all. Listed last in intent: the API's paths below are more
+    # specific and App Platform routes longest-prefix-first.
+    routes:
+      - path: /
+    # The React app is a single-page app; unknown paths must fall through
+    # to index.html or a refresh on /read/:jobId 404s.
+    catchall_document: index.html
+
+# ── API ──────────────────────────────────────────────────────────────────
+services:
+  - name: api
+    github:
+      repo: VforV93/smart-vanga-reader
+      branch: main
+      deploy_on_push: true
+    dockerfile_path: apps/api/Dockerfile
+    source_dir: /
+    http_port: 8080
+    # MUST stay 1. The job queue lives in this process's memory
+    # (svr_api/jobs/queue.py), so a second instance owns a second queue
+    # and workers claim from whichever they reach. A ValkeyQueue is what
+    # lifts this.
+    instance_count: 1
+    # Measured peak 80 MiB serving a real chapter — 512 MiB is ample.
+    instance_size_slug: basic-xxs
+    health_check:
+      http_path: /healthz
+      initial_delay_seconds: 10
+      period_seconds: 10
+      failure_threshold: 3
+    routes:
+      - path: /chapters
+      - path: /jobs
+      - path: /healthz
+      # /internal is deliberately absent: the worker reaches it over the
+      # app's internal network, and it must not be publicly routable.
+    envs:
+      - key: SVR_STORAGE
+        value: spaces
+      - key: SVR_STORAGE_PREFIX
+        value: prod/
+      - key: SVR_SPACES_BUCKET
+        value: smart-vanga-reader
+      - key: SVR_SPACES_REGION
+        value: ams3
+      - key: SVR_SPACES_ENDPOINT
+        value: https://ams3.digitaloceanspaces.com
+      - key: SVR_SPACES_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: REPLACE_ME
+      - key: SVR_SPACES_SECRET
+        scope: RUN_TIME
+        type: SECRET
+        value: REPLACE_ME
+      - key: SVR_INTERNAL_TOKEN
+        scope: RUN_TIME
+        type: SECRET
+        value: REPLACE_ME
+
+# ── ML worker ────────────────────────────────────────────────────────────
+workers:
+  - name: ml-worker
+    github:
+      repo: VforV93/smart-vanga-reader
+      branch: main
+      deploy_on_push: true
+    dockerfile_path: apps/worker/Dockerfile
+    source_dir: /
+    instance_count: 1
+    # Measured peak 801 MiB with the model loaded and a chapter in flight.
+    # basic-xs (1 GiB) would run at ~80% utilisation with no headroom for a
+    # longer chapter; 2 GiB is the honest choice.
+    instance_size_slug: basic-s
+    envs:
+      # Bindable variable — resolves to the api component's internal URL.
+      # VERIFY on first deploy: if the worker logs claim.unreachable, this
+      # is the first thing to check.
+      - key: SVR_API_BASE_URL
+        value: ${api.PRIVATE_URL}
+      - key: SVR_INTERNAL_TOKEN
+        scope: RUN_TIME
+        type: SECRET
+        value: REPLACE_ME
+      # Storage must match the API exactly, or the worker writes artifacts
+      # where the API cannot find them.
+      - key: SVR_STORAGE
+        value: spaces
+      - key: SVR_STORAGE_PREFIX
+        value: prod/
+      - key: SVR_SPACES_BUCKET
+        value: smart-vanga-reader
+      - key: SVR_SPACES_REGION
+        value: ams3
+      - key: SVR_SPACES_ENDPOINT
+        value: https://ams3.digitaloceanspaces.com
+      - key: SVR_SPACES_KEY
+        scope: RUN_TIME
+        type: SECRET
+        value: REPLACE_ME
+      - key: SVR_SPACES_SECRET
+        scope: RUN_TIME
+        type: SECRET
+        value: REPLACE_ME
+      # Weights are fetched from Spaces: models/ is git-ignored, so the
+      # image has no checkpoint of its own.
+      - key: SVR_DETECTOR
+        value: magi_v2_ultra
+      - key: SVR_MODEL_SOURCE
+        value: spaces
+      - key: SVR_MODEL_REVISION
+        value: step-12000
+      - key: SVR_DEVICE
+        value: cpu
+      # One shared vCPU: one job, few threads. These multiply, and
+      # oversubscription is slower than running serially (§10).
+      - key: SVR_WORKER_CONCURRENCY
+        value: "1"
+      - key: SVR_MODEL_THREADS
+        value: "2"

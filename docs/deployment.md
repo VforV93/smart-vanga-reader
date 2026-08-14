@@ -1,0 +1,139 @@
+# Deployment — DigitalOcean App Platform
+
+Three independently deployable components sharing one Spaces bucket:
+
+```
+        Browser
+           │ HTTPS
+     ┌─────▼──────────────────────────────────┐
+     │ App Platform                           │
+     │                                        │
+     │  web (static)      /                   │
+     │  api (service)     /chapters /jobs      │
+     │                    /healthz            │
+     │       ▲                                │
+     │       │ long-poll /internal/jobs/next  │
+     │       │ push     /internal/jobs/{id}/… │
+     │  ml-worker (worker, no ingress)        │
+     └───────┬────────────────────────────────┘
+             │
+     ┌───────▼────────────────────────────────┐
+     │ Spaces  smart-vanga-reader (ams3)      │
+     │   prod/jobs/{id}/…   artifacts         │
+     │   dev/jobs/{id}/…    local development │
+     │   models/{detector}/{revision}/…       │
+     └────────────────────────────────────────┘
+```
+
+**Why the worker polls the API** rather than the reverse: App Platform
+Worker components have no HTTP ingress. Inverting the direction also let
+the job registry — and therefore the whole SSE fan-out — stay exactly as
+it was when the pipeline ran in-process.
+
+## One-time setup
+
+### 1. Spaces
+
+Bucket `smart-vanga-reader` in `ams3`, **private**. Page images are
+served through short-lived presigned URLs, so nothing needs public read.
+
+Generate a **Spaces key** (API → Spaces Keys — *not* a Personal Access
+Token; a PAT cannot read bucket objects), scoped to this bucket with
+read + write + delete.
+
+### 2. Publish the model checkpoint
+
+`models/` is git-ignored, so the image ships without weights:
+
+```bash
+python scripts/upload_model.py \
+  --name magi_v2_ultra --revision step-12000 \
+  --source-dir models/finetune/magi-v2-ultra-merged-v2/step-12000
+```
+
+Objects land at `models/{name}/{revision}/` with **no environment
+prefix** — a checkpoint is immutable and identified by its revision, so
+one copy serves dev and prod.
+
+### 3. Internal token
+
+```bash
+openssl rand -hex 32
+```
+
+The same value goes on **both** the api and ml-worker components. Without
+it the API refuses to boot: an unauthenticated `/internal/*` would let
+anyone drain the queue or forge job progress.
+
+### 4. Create the app
+
+```bash
+doctl apps spec validate .do/app.yaml     # exits 0 if the spec is sound
+doctl apps create --spec .do/app.yaml
+```
+
+Then set the three secrets (`SVR_SPACES_KEY`, `SVR_SPACES_SECRET`,
+`SVR_INTERNAL_TOKEN`) in the console — the committed spec carries
+`REPLACE_ME` placeholders, and a deploy with those unset fails at boot
+by design.
+
+## Sizing
+
+Measured on a real 22-page chapter, not estimated:
+
+| Component | Peak memory | Slug | $/mo |
+|---|---|---|---|
+| api | 80 MiB | `basic-xxs` (512 MiB) | 5 |
+| ml-worker | 801 MiB | `basic-s` (2 GiB) | 20 |
+| web | — | static | 0–3 |
+| Spaces | — | — | ~5 |
+
+`basic-xs` (1 GiB, $10) would run the worker at ~80% utilisation with no
+headroom for a longer chapter. 2 GiB is the honest choice.
+
+Throughput on one shared vCPU: **~1.3 s/page** for detection (vs 0.4 s
+on Apple-silicon MPS). A 52-page chapter is roughly 40 s download +
+70 s detect.
+
+**The API must stay at `instance_count: 1`.** The job queue lives in
+that process's memory, so a second instance owns a second queue and
+workers claim from whichever they happen to reach. Replacing
+`InMemoryQueue` with a Valkey-backed one is what lifts this.
+
+## Local rehearsal
+
+`docker compose up --build` runs the same two images against the real
+bucket under the `dev/` prefix. This covers everything except App
+Platform's router.
+
+## Known gaps
+
+- **SSE through the platform router is unverified.** `use-job-events.ts`
+  is a bare `EventSource` with no fallback. If App Platform buffers
+  `text/event-stream`, progress will appear frozen and the reader will
+  look hung while the job actually completes. First thing to check after
+  the first deploy; the fix is a polling fallback on `GET /jobs/{id}`,
+  which already returns the same payload.
+- **No rate limiting and no retention** (Phase 4). A public URL that
+  triggers CPU-heavy work with neither means anyone who finds it can
+  queue unbounded jobs, and `prod/` grows forever. A Spaces lifecycle
+  rule on `prod/jobs/` is the cheapest first mitigation.
+- **Cold start re-downloads the checkpoint.** App Platform disks are
+  ephemeral, so every restart pulls ~174 MB from Spaces. Same region,
+  so seconds — but it is on the critical path before the first job.
+- **URL ingestion only.** Upload support (Phase 3) is not built. Source
+  reachability from a datacenter IP was verified from an Azure runner;
+  DigitalOcean's egress is a different ASN and is only truly proven by
+  this deployment.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| API exits at boot | `SVR_INTERNAL_TOKEN` unset |
+| API exits with `StorageError` | `SVR_SPACES_KEY`/`SECRET` unset |
+| `worker.claim.unreachable` in logs | `${api.PRIVATE_URL}` did not resolve |
+| Worker 401s on every claim | token differs between the two components |
+| `WeightsNotFoundError` at boot | checkpoint not published, or `SVR_MODEL_REVISION` mismatch |
+| Jobs stay `queued` forever | no worker running, or it cannot reach the API |
+| Manifest 500s on a `ready` job | artifacts deleted under a running API (see retention gap) |

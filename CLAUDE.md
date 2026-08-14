@@ -62,6 +62,12 @@ git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint
    `apps/api/openapi.json` is gitignored — always regenerate.
 7. No `Path(__file__).parents[N]` chains — use `svr.core.paths` or an `SVR_` env var.
 8. The design doc is `docs/webapp-architecture.md`; API code cites its § numbers inline.
+   Deployment lives in `docs/deployment.md` + `.do/app.yaml`.
+9. **The API runs at `instance_count: 1`.** The job queue is in-process memory, so a
+   second instance owns a second queue. Don't scale it without replacing `InMemoryQueue`.
+10. **Container images must set `SVR_REPO_ROOT`.** `svr.core.paths` infers the repo root
+   from the package location, which lands on the Python prefix once installed into
+   site-packages — a relative `SVR_DATA_DIR=data` then resolves outside the app.
 
 ## Style rules
 
@@ -88,4 +94,6 @@ git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint
 - Run training jobs, large downloads, or touch in-flight training branches as verification.
 - Run the pytest suites together, hand-edit `api.generated.ts`, or add a second
   lockfile/package manager to apps/web.
+- Install torch in the worker image without the CPU index — the default PyPI wheel
+  bundles CUDA and triples the image for a deployment that has no GPU.
 - Import torch (or anything that pulls it) from `svr_api` — that would undo the split.
