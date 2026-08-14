@@ -12,6 +12,7 @@
 .PHONY: help install install-python install-web \
         dev dev-api dev-worker dev-web \
         test test-svr test-api test-worker build-web \
+        images images-push deploy-spec \
         codegen fmt clean
 
 PY := .venv/bin/python
@@ -77,6 +78,36 @@ build-web:  ## Type-check + production build of apps/web.
 codegen:  ## Dump OpenAPI schema and regenerate TS types.
 	$(PY) apps/api/scripts/dump_openapi.py
 	cd apps/web && npm run codegen
+
+# ── Deployment images ────────────────────────────────────────────────────
+# App Platform runs linux/amd64. Building on Apple silicon therefore needs
+# an explicit --platform; the emulation cost is small here because nothing
+# compiles from source (measured: api 35s, worker 83s).
+#
+# Tags are main-<short-sha> so a running app is traceable to a commit, and
+# a rollback is `doctl apps update` pointing at an earlier tag. `latest`
+# moves alongside but the app spec never points at it.
+
+REGISTRY ?= registry.digitalocean.com/smart-vanga-reader
+IMAGE_TAG ?= main-$(shell git rev-parse --short HEAD)
+
+images:  ## Build linux/amd64 images for both deployables.
+	docker buildx build --platform linux/amd64 -f apps/api/Dockerfile \
+	  -t $(REGISTRY)/api:$(IMAGE_TAG) -t $(REGISTRY)/api:latest --load .
+	docker buildx build --platform linux/amd64 -f apps/worker/Dockerfile \
+	  -t $(REGISTRY)/worker:$(IMAGE_TAG) -t $(REGISTRY)/worker:latest --load .
+
+images-push: images  ## Build and push both images to DOCR.
+	doctl registry login
+	docker push $(REGISTRY)/api:$(IMAGE_TAG)
+	docker push $(REGISTRY)/api:latest
+	docker push $(REGISTRY)/worker:$(IMAGE_TAG)
+	docker push $(REGISTRY)/worker:latest
+	@echo "\nPushed $(IMAGE_TAG). Point the app at it by editing .do/app.yaml"
+	@echo "and running: doctl apps update <app-id> --spec .do/app.yaml"
+
+deploy-spec:  ## Validate the App Platform spec.
+	doctl apps spec validate .do/app.yaml
 
 # ── Housekeeping ─────────────────────────────────────────────────────────
 

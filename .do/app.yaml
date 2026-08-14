@@ -6,9 +6,16 @@
 #
 # Three components, deployed independently (§18 of the deployment note):
 #
-#   web        static site   — React app + the vanilla-JS reader
-#   api        service       — HTTP, no torch, ~692 MB image
-#   ml-worker  worker        — CPU inference, ~2 GB image, no ingress
+#   web        static site   — React app + the vanilla-JS reader (built from git)
+#   api        service       — HTTP, no torch      (DOCR image, 161 MB compressed)
+#   ml-worker  worker        — CPU inference       (DOCR image, 467 MB compressed)
+#
+# The api and worker deploy from DigitalOcean Container Registry rather
+# than source builds, so what runs is an immutable artifact traceable to
+# a commit. Tags are `main-<short-sha>`; `latest` moves alongside for
+# convenience but is NOT what the app points at — pinning the sha is what
+# makes a rollback "point at the previous tag" instead of "rebuild and
+# hope". Build and push with `make images-push`.
 #
 # SECRETS ARE NOT IN THIS FILE. SVR_SPACES_KEY, SVR_SPACES_SECRET and
 # SVR_INTERNAL_TOKEN must be set in the App Platform console (or with
@@ -23,8 +30,11 @@ region: ams   # same region as the Spaces bucket, so artifact I/O stays local
 static_sites:
   - name: web
     github:
+      # NOTE: points at the feature branch for the first deploy. Change to
+      # `main` once this work is merged, or the site will silently keep
+      # deploying from a branch nobody looks at.
       repo: VforV93/smart-vanga-reader
-      branch: main
+      branch: deployment
       deploy_on_push: true
     source_dir: apps/web
     build_command: npm ci && npm run build
@@ -40,12 +50,10 @@ static_sites:
 # ── API ──────────────────────────────────────────────────────────────────
 services:
   - name: api
-    github:
-      repo: VforV93/smart-vanga-reader
-      branch: main
-      deploy_on_push: true
-    dockerfile_path: apps/api/Dockerfile
-    source_dir: /
+    image:
+      registry_type: DOCR
+      repository: api
+      tag: main-281ead5
     http_port: 8080
     # MUST stay 1. The job queue lives in this process's memory
     # (svr_api/jobs/queue.py), so a second instance owns a second queue
@@ -92,12 +100,10 @@ services:
 # ── ML worker ────────────────────────────────────────────────────────────
 workers:
   - name: ml-worker
-    github:
-      repo: VforV93/smart-vanga-reader
-      branch: main
-      deploy_on_push: true
-    dockerfile_path: apps/worker/Dockerfile
-    source_dir: /
+    image:
+      registry_type: DOCR
+      repository: worker
+      tag: main-281ead5
     instance_count: 1
     # Measured peak 801 MiB with the model loaded and a chapter in flight.
     # basic-xs (1 GiB) would run at ~80% utilisation with no headroom for a
