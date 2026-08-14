@@ -116,17 +116,24 @@ workers:
       repository: worker
       tag: main-a49c150
     instance_count: 1
-    # Measured peak 801 MiB with the model loaded and a chapter in flight,
-    # so 2 GiB would suffice for memory. This is sized for CPU instead —
-    # benchmarked s/page for detection, same ~19-page chapter each time:
-    #   basic-s          1 shared vCPU  threads=2   7.20   $20
-    #   basic-s          1 shared vCPU  threads=1   5.77   $20
-    #   basic-m          2 shared vCPU  threads=2   5.56   $40
-    #   apps-d-4vcpu-8gb 4 DEDICATED    threads=4   1.65  $156
-    # Note 1->2 *shared* vCPU bought almost nothing (3.6%): shared cores
-    # are throttled. The 3.5x from the 4-vCPU box conflates core count
-    # with dedicated CPU; apps-d-1vcpu-2gb ($39) is the untested point
-    # that would separate them.
+    # Memory is not the constraint (peak 801 MiB with a chapter in
+    # flight); CPU is. Detection s/page, measured through the live app:
+    #
+    #   basic-s           1 shared     threads=2   7.20   $20
+    #   basic-s           1 shared     threads=1   5.77   $20
+    #   basic-m           2 shared     threads=2   5.56   $40
+    #   apps-d-1vcpu-2gb  1 DEDICATED  threads=1   4.74   $39
+    #   apps-d-4vcpu-8gb  4 DEDICATED  threads=4   1.65  $156
+    #
+    # Separating the two variables: dedication alone is worth 1.22x
+    # (5.77 -> 4.74), while going 1 -> 4 *dedicated* cores is worth 2.87x
+    # (4.74 -> 1.65). Shared cores past the first are nearly worthless
+    # here — 1 -> 2 shared bought 1.04x.
+    #
+    # basic-m is chosen over the cheaper, faster-per-chapter dedicated
+    # single core because two shared cores can run two chapters at once
+    # (see SVR_WORKER_CONCURRENCY below). That is ~64% more aggregate
+    # throughput, traded for ~18% worse latency on a single chapter.
     instance_size_slug: basic-m
     envs:
       # Bindable variable — resolves to the api component's internal URL.
