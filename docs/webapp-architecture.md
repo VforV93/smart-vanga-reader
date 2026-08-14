@@ -1,6 +1,10 @@
 # Smart Vanga Reader — Web App Architecture Plan
 
-**Status:** Draft, awaiting review.
+**Status:** Implemented, then superseded in part by the deployment work.
+The design below is what was built for the single-machine phase. Where it
+and reality now differ, the differences are called out inline and the
+authority is `docs/deployment.md`. Nothing here is aspirational: the
+callouts mark what *changed*, not what is planned.
 **Scope:** Design of the browser-facing web application that wraps the existing `svr` pipeline (`download` → `detect` → `reader manifest`) so users can paste a MangaKatana chapter URL and read it immediately.
 
 ---
@@ -19,11 +23,22 @@
 ### Non-goals (this phase)
 
 - **No user accounts, no chapter library, no history.** The app is stateless from the user's perspective.
-- **No persistent DB.** Filesystem-only. Postgres migration planned for later.
+- **No persistent DB.** Postgres migration planned for later. Artifacts are no longer on
+  the filesystem either — everything durable lives in object storage behind
+  `svr_api.storage.Storage` (DigitalOcean Spaces in every environment, separated by key
+  prefix; local disk only for offline tests).
 - **No explicit cache invalidation UI.** Cache = "the folder exists"; retry = "delete + re-run" (only on `failed` state).
-- **No queue of >1 job.** A single semaphore serializes the pipeline. Extra requests wait.
-- **No horizontal scale.** Single process, single machine, single GPU/CPU.
-- **No auth, no rate limiting.** Local / trusted-network deploy.
+- ~~**No queue of >1 job.** A single semaphore serializes the pipeline. Extra requests wait.~~
+  **Superseded.** There is a real queue (`svr_api/jobs/queue.py`) that workers claim from.
+  It is still in-process memory, and bounded by `SVR_MAX_QUEUE_DEPTH`.
+- ~~**No horizontal scale.** Single process, single machine, single GPU/CPU.~~
+  **Partly superseded.** ML runs in a separate deployable (`apps/worker`) that scales
+  independently. The *API* is still pinned to one instance, because the queue lives in its
+  memory — replacing `InMemoryQueue` with a Valkey-backed one is what lifts that.
+- ~~**No auth, no rate limiting.** Local / trusted-network deploy.~~
+  **Superseded.** The deployment is public: submissions are rate-limited per client, the
+  queue is depth-capped, request bodies are size-capped, and `/internal/*` (the worker
+  protocol) is behind a shared bearer token and is not publicly routed.
 
 ---
 
@@ -40,39 +55,54 @@
                      └───────────────┬────────────────────────┘
                                      │  HTTP (fetch + SSE)
                      ┌───────────────▼────────────────────────┐
-                     │  apps/api  (FastAPI, single process)   │
+                     │  apps/api  (FastAPI, no torch)         │
                      │                                        │
                      │   POST /chapters                       │
                      │   GET  /jobs/{id}                      │
                      │   GET  /jobs/{id}/events   (SSE)       │
                      │   GET  /chapters/{id}/manifest         │
                      │   GET  /chapters/{id}/pages/{file}     │
+                     │   ── internal, token-guarded ──        │
+                     │   GET  /internal/jobs/next   (claim)   │
+                     │   POST /internal/jobs/{id}/status      │
                      │                                        │
                      │   ┌────────────────────────────────┐   │
                      │   │ JobRegistry                    │   │
                      │   │  – in-memory {id → JobStatus}  │   │
                      │   │  – SSE fan-out queues          │   │
-                     │   │  – atomic status.json writes   │   │
-                     │   └───────────┬────────────────────┘   │
-                     │               │                        │
-                     │   ┌───────────▼────────────────────┐   │
-                     │   │ Pipeline runner (Semaphore(1)) │   │
-                     │   │  1. download  (svr.download.*) │   │
-                     │   │  2. detect    (svr.detect.*)   │   │
-                     │   │  3. manifest  (svr.reader.*)   │   │
+                     │   │  – writes through Storage      │   │
                      │   └────────────────────────────────┘   │
+                     │   ┌────────────────────────────────┐   │
+                     │   │ InMemoryQueue (depth-capped)   │   │
+                     │   └───────────▲────────────────────┘   │
+                     └───────────────┼────────────────────────┘
+                                     │ long-poll claim
+                                     │ push status
+                     ┌───────────────┴────────────────────────┐
+                     │  apps/worker  (no HTTP ingress)        │
+                     │   1. download  (svr.download.*)        │
+                     │   2. detect    (svr.detect.*)          │
+                     │   3. manifest  (svr.reader.*)          │
+                     │   weights fetched from object storage  │
                      └───────────────┬────────────────────────┘
                                      │
                      ┌───────────────▼────────────────────────┐
-                     │  data/jobs/{jobId}/                    │
-                     │    status.json                         │
-                     │    pages/*.webp                        │
-                     │    preds/*.json                        │
-                     │    manifest.json                       │
+                     │  Storage  (Spaces, or local disk)      │
+                     │    {prefix}jobs/{jobId}/status.json    │
+                     │                        pages/*.jpg     │
+                     │                        preds/*.json    │
+                     │                        manifest.json   │
+                     │    models/{detector}/{revision}/…      │
                      └────────────────────────────────────────┘
 ```
 
-Everything ML runs in-process (Magi v2 loads once at startup, is invoked from a worker thread). No separate worker/broker.
+**Changed from the original design.** ML no longer runs in-process. It moved to
+`apps/worker`, so the API container carries no torch and can be redeployed without
+touching the ML environment. Workers have no HTTP ingress on the target platform, so the
+direction is inverted: the worker long-polls for a claim and pushes progress back through
+`/internal/*`, which the API applies via the *same* `registry.update()` the in-process
+pipeline used — SSE fan-out is untouched. The `Semaphore(1)` that serialized the pipeline
+is gone; concurrency is now `SVR_WORKER_CONCURRENCY` on the worker.
 
 ---
 
@@ -333,6 +363,11 @@ class JobRegistry:
 
 ### 4.5 Pipeline runner
 
+> **Moved.** This now lives in `apps/worker/svr_worker/pipeline.py`. The stages are
+> unchanged; progress is pushed to the API over HTTP instead of mutating a registry in
+> the same process, and the single-slot semaphore is replaced by `SVR_WORKER_CONCURRENCY`.
+
+
 ```python
 # jobs/runner.py — sketch
 _pipeline_slot = asyncio.Semaphore(1)
@@ -456,6 +491,11 @@ data: {"job_id":"a1b2…","state":"downloading","message":"Downloading page 3 of
 ```
 
 ### 4.8 Filesystem layout per job
+
+> **Moved to object storage.** The layout below is preserved as *keys* under
+> `svr_api.storage.Storage` (see `svr_api/jobs/keys.py`), not as files on the API's disk.
+> The worker keeps a disposable scratch directory while a job runs.
+
 
 ```
 data/jobs/{jobId}/
@@ -859,11 +899,11 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | 2 | Monorepo tooling | Makefile only. No Turbo / Bun scripts / Nx. |
 | 3 | `.env.example` | Committed at `apps/api/.env.example`. Real `.env` git-ignored. |
 | 4 | Reader location | **Moved** from root `web/` to `apps/web/public/reader/`. `svr-reader serve` CLI updated accordingly (§6.3). |
-| 5 | Model warm-up | Loaded in FastAPI `lifespan` at startup — first user request pays zero cold-start cost (§4.6). |
-| 6 | CORS | Same-origin deployment. CORS config exists only for the Vite dev server (§4.13). |
-| 7 | Job GC | **Not implemented.** Folder grows unbounded — user is aware and will address later. Metadata captured (§4.15) so a future GC job has everything it needs (`created_at`, `finished_at`, `model.revision`). |
+| 5 | Model warm-up | ~~Loaded in FastAPI `lifespan`~~ — **moved**. The worker warms it at its own startup (`SVR_WARM_MODEL`); the API loads no model at all. |
+| 6 | CORS | Same-origin deployment. CORS config exists only for the Vite dev server (§4.13). Still true: in production `web` and `api` sit behind one hostname. |
+| 7 | Job GC | **Still not implemented, now a deliberate decision.** Measured: ~10 MB/chapter against 250 GiB included storage (~27k chapters), and one worker is too slow to fill it. When added, it must call `registry.evict()` as well as deleting objects, or the API keeps serving `ready` for chapters that no longer exist. |
 | — | Auto-retry on failed | **Never.** Failed jobs are terminal; full errors preserved in `error.log`. See §4.9 / §4.14 / §5.3. |
-| — | Model isolation | Detector runs in-thread via `asyncio.to_thread` for now. A future refactor will extract it into a separate process/service. |
+| — | Model isolation | ~~In-thread via `asyncio.to_thread`~~ — **done**. The detector runs in `apps/worker`, a separately deployable component; the API never imports torch. |
 
 ---
 
