@@ -25,9 +25,9 @@ bin, matching magiv3's own ``BoxQuantizer.dequantise`` (proc:316-393).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 from PIL import Image
 
@@ -246,16 +246,25 @@ class MagiV3Predictor:
         self._processor = processor
         self._device = device
 
-    def predict_pages(self, pages: Iterable[Path]) -> list[Annotation]:
+    def predict_pages(
+        self,
+        pages: Iterable[Path],
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[Annotation]:
         """Run the (possibly adapter-loaded) model on each page.
 
         Uses the shared :func:`generate_boxes_for_page` for the actual
         forward pass so the trainer's mid-training eval sees the exact
         same pipeline as production inference.
+
+        Pages are independent here, so ``on_progress`` fires after each.
         """
         self._ensure_loaded()
+        page_list = list(pages)
+        total = len(page_list)
         anns: list[Annotation] = []
-        for path in pages:
+        for done, path in enumerate(page_list, start=1):
             image = Image.open(path).convert("RGB")
             w, h = image.size
             boxes = generate_boxes_for_page(
@@ -270,6 +279,8 @@ class MagiV3Predictor:
             )
             boxes = self._postprocess(boxes)
             anns.append(Annotation(image=path.name, width=w, height=h, boxes=boxes))
+            if on_progress is not None:
+                on_progress(done, total)
         return anns
 
     def _postprocess(self, boxes: list[Box]) -> list[Box]:

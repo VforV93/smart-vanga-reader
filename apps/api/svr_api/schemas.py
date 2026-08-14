@@ -14,7 +14,6 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, HttpUrl
 
-
 # ── Requests ─────────────────────────────────────────────────────────────
 
 
@@ -34,6 +33,13 @@ class JobState(str, Enum):
 
 
 TERMINAL_STATES: frozenset[JobState] = frozenset({JobState.ready, JobState.failed})
+
+# States only a worker that has claimed the job can set. Silence in one
+# of these means the worker is gone, which is what the registry's stale
+# reaper keys on. `queued` is deliberately absent: it has no owner yet.
+CLAIMED_STATES: frozenset[JobState] = frozenset(
+    {JobState.downloading, JobState.detecting}
+)
 
 
 class JobProgress(BaseModel):
@@ -65,9 +71,11 @@ class ChapterMeta(BaseModel):
 
 
 class ModelInfo(BaseModel):
-    """Which detector produced the manifest for this job. Captured at
-    submit time so a cached job is traceable back to a model version
-    even after upgrades.
+    """Which detector produced the manifest for this job.
+
+    Reported by the worker when it claims the job — the API loads no
+    model and could only guess. Recorded so a cached chapter stays
+    traceable to the model version that built it, even after upgrades.
     """
     name: Literal["magi_v2", "magi_v2_ultra", "magi_v3", "magi_v3_vanilla"] = "magi_v2"
     revision: str = "unknown"
@@ -87,7 +95,11 @@ class JobStatus(BaseModel):
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None = None
-    model: ModelInfo
+    # Null until a worker claims the job. The API no longer loads a
+    # detector, so at submit time nothing here knows which model will
+    # run — the worker reports it when it starts, which is also the
+    # only answer that stays true if workers are upgraded mid-queue.
+    model: ModelInfo | None = None
     pipeline_version: str
 
     # Per-state timings. The registry stamps ``state_started_at`` each
@@ -100,29 +112,94 @@ class JobStatus(BaseModel):
     state_durations_ms: dict[str, int] = Field(default_factory=dict)
 
 
+# ── Worker protocol (internal; not part of the browser-facing API) ───────
+
+
+class QueuedJob(BaseModel):
+    """A claim handed to a worker by ``GET /internal/jobs/next``.
+
+    Deliberately minimal — everything else the worker needs it reads
+    from storage or its own config. Keeping the claim small is what
+    lets a Valkey queue replace the in-memory one later without the
+    worker noticing.
+    """
+
+    job_id: str
+    source_url: str
+
+
+class JobStatusUpdate(BaseModel):
+    """A partial status update pushed by a worker.
+
+    Only fields the client explicitly sends are applied — pydantic's
+    ``model_fields_set`` distinguishes "leave alone" from "set to null",
+    which matters because clearing ``progress`` at the end of a phase and
+    not mentioning it are different intentions.
+
+    The field list is the worker's entire write surface: it cannot touch
+    ``created_at``, ``job_id``, timings, or anything else the API owns.
+    """
+
+    state: JobState | None = None
+    message: str | None = None
+    progress: JobProgress | None = None
+    error: JobError | None = None
+    chapter: ChapterMeta | None = None
+    model: ModelInfo | None = None
+
+    def applied_fields(self) -> dict[str, object]:
+        """The explicitly-set fields, as model instances (not dicts).
+
+        ``model_dump`` would recurse nested models into plain dicts, and
+        ``JobStatus.model_copy(update=…)`` does not re-validate — so the
+        status would end up holding dicts where models belong.
+        """
+        return {name: getattr(self, name) for name in self.model_fields_set}
+
+
 # ── Manifest (mirrors svr.reader.manifest) ───────────────────────────────
 
 
-TextClass = Literal[
+# The subset of svr.core.schema.CLASSES that can carry a discrete
+# utterance the reader uncovers one click at a time. ``sfx`` is
+# deliberately absent — onomatopoeia is painted into the art and has no
+# reading position. Mirrors ``svr.reader.manifest.REVEAL_CLASSES``.
+RevealClass = Literal[
     "speech_balloon",
     "narration_box",
     "thought_balloon",
-    "sfx",
-    "text_bubble",
-    "narration",
-    "other",
+    "text",
 ]
 
 
 class TextBox(BaseModel):
-    cls: TextClass
+    """One utterance the reader uncovers per click, in reading order."""
+
+    cls: RevealClass
     xyxy: tuple[float, float, float, float]
     bridge_to: int | None = None
 
 
 class Panel(BaseModel):
     xyxy: tuple[float, float, float, float]
-    texts: list[TextBox]
+    texts: list[TextBox]  # reading order; reveal units only
+
+
+class Box(BaseModel):
+    """Every raw detection on the page, whatever its class.
+
+    ``cls`` is a plain ``str`` rather than a Literal because detectors
+    emit fine-tune pseudo-classes (``balloon``/``face``/``tail``) beyond
+    ``svr.core.schema.CLASSES``, and the reader colour-codes whatever it
+    is handed. ``reveal`` is true iff this box also appears in some
+    ``Panel.texts``, so the reader draws the unordered overlays as
+    ``boxes.filter(b => !b.reveal)`` without re-deriving anything.
+    """
+
+    cls: str
+    xyxy: tuple[float, float, float, float]
+    score: float
+    reveal: bool
 
 
 class Page(BaseModel):
@@ -130,6 +207,7 @@ class Page(BaseModel):
     width: int
     height: int
     panels: list[Panel]
+    boxes: list[Box]
     skip: bool = False
 
 

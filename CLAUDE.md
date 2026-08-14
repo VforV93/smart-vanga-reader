@@ -1,23 +1,26 @@
 # smart-vanga-reader
 
 Smart online manga reader: parse pages into panels + text regions, render intelligently.
-Three parts: the `svr` Python library (`src/svr`), a FastAPI service (`apps/api`, package
-`svr_api`), and a React webapp (`apps/web`) that embeds a vanilla-JS reader
-(`apps/web/public/reader/`, no build step — also served standalone by `svr-reader serve`).
+Four parts: the `svr` Python library (`src/svr`), a FastAPI service (`apps/api`, package
+`svr_api`), an ML worker (`apps/worker`, package `svr_worker`), and a React webapp
+(`apps/web`) that embeds a vanilla-JS reader (`apps/web/public/reader/`, no build step —
+also served standalone by `svr-reader serve`).
 
 ## Commands
 
 ```bash
-make dev                                        # api (:8000) + web (:5173, proxies to api)
-.venv/bin/python -m pytest tests -q             # svr suite (~89 tests, torch-free, fast)
-.venv/bin/python -m pytest apps/api/tests -q    # API suite (~40 tests)
+make dev                                        # api (:8000) + worker + web (:5173)
+.venv/bin/python -m pytest tests -q             # svr suite (~97 tests, torch-free, fast)
+.venv/bin/python -m pytest apps/api/tests -q    # API suite (~100 tests, torch-free)
+.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~18 tests)
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
 git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint changed files
 ```
 
-- The two pytest suites can NEVER run in one invocation — both `tests/__init__.py` files
-  make two packages named `tests` and collection collides. Always run them separately.
+- The three pytest suites can NEVER run in one invocation — each app has a
+  `tests/__init__.py`, so they collide as same-named packages during collection. Always
+  run them separately (`make test` does this for you).
 - Ruff is configured in pyproject.toml but `main` carries pre-existing violations — lint
   only the files you touched.
 - Frontend package manager is **npm** (`package-lock.json` is committed).
@@ -26,13 +29,26 @@ git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint
 
 1. **`svr.core` is torch-free** (schema, order, geometry, paths). CI installs with no
    extras and imports it. Device/dtype helpers live in `svr.detect.device` for this reason.
-2. **Heavy imports (torch/transformers/peft) are lazy** — inside function bodies or CLI
-   subcommand branches (see `svr/detect/cli.py`, `svr_api/main.py::_build_predictor`).
+2. **The API process never imports torch.** Inference lives in `apps/worker`; `apps/api`
+   installs `smart-vanga-reader` with no extras. Elsewhere heavy imports
+   (torch/transformers/peft) stay lazy — inside function bodies or CLI subcommand branches
+   (see `svr/detect/cli.py`, `svr_worker/models.py`).
+2b. **API↔worker handoff:** workers have no HTTP ingress, so they long-poll
+   `GET /internal/jobs/next` and push progress to `POST /internal/jobs/{id}/status`, both
+   behind `SVR_INTERNAL_TOKEN`. The API applies those pushes through the same
+   `registry.update` as before, so SSE fan-out is unchanged. `/internal/*` is
+   `include_in_schema=False` and must stay out of `api.generated.ts`. The queue is
+   in-memory (`svr_api/jobs/queue.py`), which pins the API to **one instance** until a
+   `ValkeyQueue` replaces it.
 3. Detectors implement the `Predictor` Protocol (`src/svr/detect/base.py`); prediction
    serialization goes only through `svr/detect/io.py`; the training-time eval hook
    (`svr/eval/detection_eval.py`) never imports a detector.
-4. **Deployment target is CPU.** `magi_v2` is the API default, `magi_v2_ultra` the richer
-   CPU-fast option, `magi_v3` offline-only (autoregressive decode too slow for reads).
+4. **Deployment target is CPU.** `magi_v2` is the worker default, `magi_v2_ultra` the
+   richer CPU-fast option, `magi_v3` offline-only (autoregressive decode too slow for
+   reads). Fine-tuned checkpoints live in `models/` (git-ignored), so a deployed worker
+   sets `SVR_MODEL_SOURCE=spaces` and fetches `models/{detector}/{revision}/` on boot —
+   **prefix-free**, since a checkpoint is immutable and one copy serves dev and prod.
+   Publish one with `scripts/upload_model.py`.
 5. **`svr.core.order` and `svr.eval.*` move CI metrics.** `.github/workflows/eval.yml`
    enforces regression floors against committed prediction sets in `data/predictions/`.
    If you touch these modules (or those committed predictions), run `svr-eval` locally and
@@ -40,10 +56,18 @@ git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint
 6. **Wire-contract chain:** `svr_api/schemas.py` → `make codegen` →
    `apps/web/src/types/api.generated.ts` (never hand-edit) → hand-written re-exports in
    `apps/web/src/types/api.ts` (needs manual update when schemas are added). Config changes
-   touch `svr_api/config.py` + `apps/api/.env.example` + usually codegen.
+   touch `svr_api/config.py` + `apps/api/.env.example` (and `svr_worker/config.py` +
+   `apps/worker/.env.example` for worker knobs) + usually codegen. Storage settings are
+   shared via `svr_api.config.StorageSettings`, which the worker inherits.
    `apps/api/openapi.json` is gitignored — always regenerate.
 7. No `Path(__file__).parents[N]` chains — use `svr.core.paths` or an `SVR_` env var.
 8. The design doc is `docs/webapp-architecture.md`; API code cites its § numbers inline.
+   Deployment lives in `docs/deployment.md` + `.do/app.yaml`.
+9. **The API runs at `instance_count: 1`.** The job queue is in-process memory, so a
+   second instance owns a second queue. Don't scale it without replacing `InMemoryQueue`.
+10. **Container images must set `SVR_REPO_ROOT`.** `svr.core.paths` infers the repo root
+   from the package location, which lands on the Python prefix once installed into
+   site-packages — a relative `SVR_DATA_DIR=data` then resolves outside the app.
 
 ## Style rules
 
@@ -68,5 +92,8 @@ git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint
 ## Never
 
 - Run training jobs, large downloads, or touch in-flight training branches as verification.
-- Run the two pytest suites together, hand-edit `api.generated.ts`, or add a second
+- Run the pytest suites together, hand-edit `api.generated.ts`, or add a second
   lockfile/package manager to apps/web.
+- Install torch in the worker image without the CPU index — the default PyPI wheel
+  bundles CUDA and triples the image for a deployment that has no GPU.
+- Import torch (or anything that pulls it) from `svr_api` — that would undo the split.

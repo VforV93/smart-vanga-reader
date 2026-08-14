@@ -8,20 +8,27 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
-import logging
-
 import json
+import logging
+import mimetypes
 from pathlib import PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from svr.download.mangakatana import InvalidUrlError
-
+from svr_api.jobs import keys
 from svr_api.jobs.ids import job_id_for, normalize_url
+from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
-from svr_api.jobs.runner import run_pipeline
-from svr_api.schemas import CreateChapterRequest, JobStatus, Manifest, ModelInfo
+from svr_api.ratelimit import RateLimiter, client_ip
+from svr_api.schemas import (
+    CreateChapterRequest,
+    JobState,
+    JobStatus,
+    Manifest,
+    QueuedJob,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +43,43 @@ async def create_chapter(
 ) -> JobStatus:
     registry: JobRegistry = request.app.state.registry
     settings = request.app.state.settings
-    predictor = request.app.state.predictor
-    run_impl = getattr(request.app.state, "run_pipeline", run_pipeline)  # test hook
+    queue: JobQueue = request.app.state.queue
+    limiter: RateLimiter = request.app.state.submit_limiter
+
+    caller = client_ip(request, settings.trusted_proxy_hops)
+    # Logged on every submission, not just rejections: the forwarding
+    # chain is the input the limiter keys on, and getting it wrong fails
+    # *open* — silently, with every request looking fine.
+    logger.info(
+        "chapters.submit client=%s xff=%r real_ip=%r peer=%s",
+        caller,
+        request.headers.get("x-forwarded-for"),
+        request.headers.get("x-real-ip"),
+        request.client.host if request.client else None,
+    )
+    if not limiter.allow(caller):
+        logger.warning("chapters.rate_limited client=%s", caller)
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "rate_limited",
+                "message": "Too many chapters submitted. Try again later.",
+            },
+            headers={"Retry-After": str(limiter.retry_after())},
+        )
+
+    # Depth is checked before the job is created so a rejected submission
+    # leaves nothing behind — no status.json for a job that never queued.
+    if queue.depth() >= settings.max_queue_depth:
+        logger.warning("chapters.queue_full depth=%d", queue.depth())
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "queue_full",
+                "message": "The queue is full. Try again in a few minutes.",
+            },
+            headers={"Retry-After": "300"},
+        )
 
     try:
         normalized = normalize_url(str(payload.url), settings.allowed_hosts)
@@ -50,50 +92,74 @@ async def create_chapter(
     job_id = job_id_for(normalized)
 
     async with registry.create_lock:
-        existing = registry.get(job_id)
+        # fetch(), not get(): a job processed before the last restart is
+        # still a cache hit — its status.json outlived the process.
+        existing = await registry.fetch(job_id)
+        if existing is not None and not await _is_reusable(registry, existing):
+            # Either the artifacts are gone, or the job was interrupted
+            # without ever reaching a verdict. Both would otherwise be
+            # served forever as a cache hit nobody can escape.
+            logger.warning("chapters.stale_cache job_id=%s — rebuilding", job_id)
+            await _discard_job(registry, job_id)
+            existing = None
         if existing is not None:
             response.status_code = 200  # cache hit / join in-flight
             return existing
 
-        # ModelInfo.device is a concrete choice; the predictor resolves
-        # "auto" only after weights are loaded. When the model hasn't been
-        # warmed (dev with SVR_WARM_MODEL=false), fall back to "cpu" as a
-        # placeholder — the field is metadata, not a runtime knob.
-        raw_device = predictor._device
-        if raw_device is None:
-            resolved_device = (
-                settings.device if settings.device in {"cuda", "mps", "cpu"} else "cpu"
-            )
-        else:
-            # magi_v2 stores a str; magi_v3 stores a torch.device.
-            resolved_device = getattr(raw_device, "type", raw_device)
-        model_info = ModelInfo(
-            name=settings.detector,
-            revision=getattr(predictor, "revision", "unknown") or "unknown",
-            device=resolved_device,
-        )
         try:
             pipeline_version = importlib.metadata.version("smart-vanga-reader")
         except importlib.metadata.PackageNotFoundError:
             pipeline_version = "unknown"
 
+        # `model` is left unset: this process loads no detector, so the
+        # only honest answer comes from the worker that claims the job.
         status = await registry.create(
             job_id=job_id,
             source_url=normalized,
-            model=model_info,
             pipeline_version=pipeline_version,
         )
 
-    asyncio.create_task(
-        run_impl(
-            job_id=job_id,
-            source_url=normalized,
-            registry=registry,
-            predictor=predictor,
-        )
-    )
+    await queue.put(QueuedJob(job_id=job_id, source_url=normalized))
     response.status_code = 202
     return status
+
+
+async def _is_reusable(registry: JobRegistry, status: JobStatus) -> bool:
+    """Whether a cached job should be returned instead of rebuilding.
+
+    Two cases are not reusable:
+
+    * ``ready`` with no manifest — the artifacts were swept or deleted,
+      so returning it sends the reader to a chapter that cannot load.
+      One HEAD per cache hit, far cheaper than that outcome.
+    * ``failed(interrupted)`` — the job never reached a verdict; its
+      worker died mid-run. §4.9 refuses to auto-retry failures so that
+      a genuine one (``chapter_not_found``, ``download_failed``) isn't
+      blindly re-run, but that reasoning does not apply when nothing was
+      ever decided. Without this, a chapter stranded by a redeploy stays
+      permanently unreadable — the error card offers no retry either.
+    """
+    if status.state == JobState.failed:
+        return not (status.error and status.error.code == "interrupted")
+    if status.state != JobState.ready:
+        return True
+    return await asyncio.to_thread(
+        registry.storage.exists, keys.manifest_key(status.job_id)
+    )
+
+
+async def _discard_job(registry: JobRegistry, job_id: str) -> None:
+    """Forget a job completely, in memory and in storage.
+
+    Evicting from memory alone is not enough in either direction:
+    ``create`` refuses a job whose ``status.json`` still exists, so a
+    rebuild would fail; and ``fetch`` re-hydrates from storage, so the
+    next request would resurrect the very entry we just dropped.
+    Whatever partial artifacts exist are garbage either way — the job is
+    about to be rebuilt or is already unusable.
+    """
+    await asyncio.to_thread(registry.storage.delete_prefix, keys.job_prefix(job_id))
+    registry.evict(job_id)
 
 
 # ── Manifest + page image serving (§4.7 / §4.8) ──────────────────────────
@@ -109,7 +175,7 @@ _ALLOWED_IMAGE_SUFFIXES = frozenset({".webp", ".jpg", ".jpeg", ".png"})
 )
 async def get_manifest(job_id: str, request: Request):
     registry: JobRegistry = request.app.state.registry
-    status = registry.get(job_id)
+    status = await registry.fetch(job_id)
     if status is None:
         raise HTTPException(status_code=404, detail="job not found")
     if status.state.value != "ready":
@@ -122,13 +188,21 @@ async def get_manifest(job_id: str, request: Request):
             },
         )
 
-    manifest_path = registry.job_dir(job_id) / "manifest.json"
-    if not manifest_path.exists():
-        raise HTTPException(status_code=500, detail="manifest missing on disk")
+    try:
+        raw_bytes = await asyncio.to_thread(
+            registry.storage.get_bytes, keys.manifest_key(job_id)
+        )
+    except KeyError as e:
+        # The job says ready but its artifacts are gone — swept, or
+        # deleted by hand. Forget it rather than serving a 500 forever:
+        # 404 is the truth, and eviction lets a re-submit rebuild it.
+        logger.warning("manifest.missing job_id=%s — discarding", job_id)
+        await _discard_job(registry, job_id)
+        raise HTTPException(status_code=404, detail="job not found") from e
 
-    raw = json.loads(manifest_path.read_text())
+    raw = json.loads(raw_bytes)
     # Rewrite pages_base so the reader iframe can fetch images regardless
-    # of where the reader HTML itself is hosted (§4.8). The on-disk value
+    # of where the reader HTML itself is hosted (§4.8). The stored value
     # stays relative so the standalone `svr-reader serve` CLI keeps
     # working.
     raw["pages_base"] = f"/chapters/{job_id}/pages"
@@ -138,21 +212,41 @@ async def get_manifest(job_id: str, request: Request):
 @router.get("/chapters/{job_id}/pages/{filename}")
 async def get_page_image(job_id: str, filename: str, request: Request):
     registry: JobRegistry = request.app.state.registry
-    if registry.get(job_id) is None:
+    settings = request.app.state.settings
+    if await registry.fetch(job_id) is None:
         raise HTTPException(status_code=404, detail="job not found")
 
     # Reject anything that looks like path traversal — a filename must be
-    # a plain basename with an allowed image extension.
+    # a plain basename with an allowed image extension. Checked before the
+    # key is built, so a crafted name can never escape the job's prefix.
     safe = PurePosixPath(filename)
     if safe.name != filename or safe.suffix.lower() not in _ALLOWED_IMAGE_SUFFIXES:
         raise HTTPException(status_code=400, detail="invalid filename")
 
-    path = registry.job_dir(job_id) / "pages" / filename
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="page not found")
+    key = keys.page_key(job_id, filename)
+    storage = registry.storage
+
+    # Spaces: hand the browser a short-lived signed URL and get out of the
+    # way — the bucket stays private and no page bytes flow through the
+    # API. Local disk can't presign, so we serve the bytes ourselves.
+    url = await asyncio.to_thread(
+        storage.presigned_url, key, settings.presigned_ttl_seconds
+    )
+    if url is not None:
+        return RedirectResponse(url, status_code=307)
+
+    try:
+        data = await asyncio.to_thread(storage.get_bytes, key)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="page not found") from e
 
     # Pages are immutable once written — safe to cache aggressively.
-    return FileResponse(
-        path,
+    return Response(
+        content=data,
+        media_type=_media_type_for(filename),
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
+
+
+def _media_type_for(filename: str) -> str:
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"

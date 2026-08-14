@@ -2,33 +2,41 @@
 
 Boots the app with:
     * settings loaded from env / .env
-    * the configured detector (SVR_DETECTOR — magi_v2, magi_v2_ultra,
-      magi_v3, or magi_v3_vanilla) warmed up in the lifespan (per §4.6
-      of the design doc) so the first user request pays no cold-start cost
+    * artifact storage (local disk or DigitalOcean Spaces)
+    * the job registry, recovered from storage
+    * the queue workers claim from
     * CORS middleware (dev only; prod is same-origin)
     * a ``/healthz`` endpoint
 
-Routes are added in subsequent tasks. This file stays lean — its job
-is orchestration, not endpoint logic.
+**No model is loaded here.** Inference lives in ``apps/worker``, which
+means this process never imports torch — a small, fast-booting container
+that can be redeployed without touching the ML environment (§18 of the
+deployment note). Jobs are enqueued and a worker claims them over
+``/internal/*``.
+
+This file stays lean — its job is orchestration, not endpoint logic.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-
-from svr.detect.base import Predictor
+from fastapi.responses import JSONResponse
 
 from svr_api.config import Settings, get_settings
+from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
+from svr_api.ratelimit import RateLimiter
 from svr_api.routes import chapters as chapters_routes
+from svr_api.routes import internal as internal_routes
 from svr_api.routes import jobs as jobs_routes
+from svr_api.storage import build_storage
 
 logger = structlog.get_logger(__name__)
 
@@ -58,72 +66,65 @@ _configure_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    logger.info("api.startup", data_dir=str(settings.data_dir), device=settings.device)
+    if not settings.internal_token:
+        raise RuntimeError(
+            "SVR_INTERNAL_TOKEN is required — it guards the /internal/* endpoints "
+            "workers claim jobs from. Generate one with `openssl rand -hex 32` and "
+            "set the same value on the API and the worker."
+        )
 
-    settings.data_dir.mkdir(parents=True, exist_ok=True)
-    (settings.data_dir / "jobs").mkdir(exist_ok=True)
+    logger.info(
+        "api.startup",
+        storage=settings.storage,
+        storage_prefix=settings.storage_prefix,
+        data_dir=str(settings.data_dir),
+    )
 
-    registry = JobRegistry(settings.data_dir, tick_hz=settings.sse_tick_hz)
-    registry.load_from_disk()  # marks non-terminal jobs as failed(interrupted) — §4.11
+    storage = build_storage(settings)
+    app.state.storage = storage
+
+    registry = JobRegistry(storage, tick_hz=settings.sse_tick_hz)
+    registry.load_from_storage()  # non-terminal jobs → failed(interrupted), §4.11
     app.state.registry = registry
 
-    predictor = await _build_predictor(settings)
-    app.state.predictor = predictor
+    app.state.queue = InMemoryQueue()
+    app.state.submit_limiter = RateLimiter(
+        capacity=settings.submit_limit,
+        per_seconds=settings.submit_window_seconds,
+    )
     app.state.settings = settings
+
+    reaper = asyncio.create_task(_reap_loop(registry, settings))
 
     yield
 
+    reaper.cancel()
+    with suppress(asyncio.CancelledError):
+        await reaper
     logger.info("api.shutdown")
 
 
-async def _build_predictor(settings: Settings) -> Predictor:
-    """Instantiate the configured predictor and (optionally) preload weights.
+async def _reap_loop(registry: JobRegistry, settings: Settings) -> None:
+    """Periodically fail jobs whose worker stopped reporting.
 
-    Preloading is off-loaded to a worker thread because it reads a ~1 GB
-    model and would otherwise block the event loop.
+    The queue is in-process, so nothing else notices a worker that dies
+    holding a claim — the common case being a redeploy terminating the
+    outgoing container mid-chapter. Without this the job sits in
+    ``detecting`` forever and, because a non-terminal job is still a
+    cache hit, re-submitting the URL cannot recover it either.
     """
-    predictor: Predictor
-    if settings.detector in ("magi_v3", "magi_v3_vanilla"):
-        from svr.detect.magi_v3 import MagiV3Predictor  # heavy import; keep lazy
-
-        adapter = (
-            settings.magi_v3_adapter if settings.detector == "magi_v3" else None
-        )
-        predictor = MagiV3Predictor(
-            adapter_dir=adapter,
-            device=settings.device,
-            dtype=settings.magi_v3_dtype,
-            num_beams=settings.magi_v3_num_beams,
-        )
-    elif settings.detector == "magi_v2_ultra":
-        from svr.detect.magi_v2_ultra import MagiV2UltraPredictor  # heavy import; keep lazy
-
-        if settings.magi_v2_ultra_weights is None:
-            raise RuntimeError(
-                "SVR_DETECTOR=magi_v2_ultra requires SVR_MAGI_V2_ULTRA_WEIGHTS to point "
-                "at the fine-tuned HF save directory."
-            )
-        predictor = MagiV2UltraPredictor(
-            weights_dir=settings.magi_v2_ultra_weights,
-            device=settings.device,
-            score_threshold=settings.magi_v2_ultra_score_threshold,
-        )
-    else:
-        from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy
-
-        predictor = MagiV2Predictor(device=settings.device, upsample=settings.upsample)
-
-    if settings.warm_model:
-        logger.info(
-            "model.warmup.start", detector=settings.detector, device=settings.device
-        )
-        await asyncio.to_thread(predictor._ensure_loaded)
-        logger.info(
-            "model.warmup.done", detector=settings.detector, device=predictor._device
-        )
-    else:
-        logger.info("model.warmup.skipped", detector=settings.detector)
-    return predictor
+    while True:
+        try:
+            await asyncio.sleep(settings.reap_interval_seconds)
+            reaped = await registry.reap_stale(settings.job_stale_seconds)
+            if reaped:
+                logger.warning("api.reaped", jobs=reaped)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A sweep that raises must not kill the loop; the next tick
+            # should still run.
+            logger.exception("api.reap_failed")
 
 
 def create_app() -> FastAPI:
@@ -142,12 +143,34 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def _limit_body_size(request, call_next):
+        """Refuse oversized bodies before they are buffered.
+
+        Only Content-Length is checked: a chunked request without one is
+        rare here (the sole POST carries a small JSON object) and
+        streaming the body to measure it would defeat the purpose.
+        """
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > settings.max_request_bytes:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "detail": {
+                        "code": "request_too_large",
+                        "message": "Request body too large.",
+                    }
+                },
+            )
+        return await call_next(request)
+
     @app.get("/healthz", tags=["meta"])
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
     app.include_router(chapters_routes.router)
     app.include_router(jobs_routes.router)
+    app.include_router(internal_routes.router)
 
     return app
 

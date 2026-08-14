@@ -1,0 +1,15 @@
+data/
+**/data/
+.venv/
+node_modules/
+models/
+runs/
+outputs/
+.git/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+apps/web/dist/
+apps/web/node_modules/
+*.log

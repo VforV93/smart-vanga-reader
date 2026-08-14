@@ -116,6 +116,32 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * Box
+         * @description Every raw detection on the page, whatever its class.
+         *
+         *     ``cls`` is a plain ``str`` rather than a Literal because detectors
+         *     emit fine-tune pseudo-classes (``balloon``/``face``/``tail``) beyond
+         *     ``svr.core.schema.CLASSES``, and the reader colour-codes whatever it
+         *     is handed. ``reveal`` is true iff this box also appears in some
+         *     ``Panel.texts``, so the reader draws the unordered overlays as
+         *     ``boxes.filter(b => !b.reveal)`` without re-deriving anything.
+         */
+        Box: {
+            /** Cls */
+            cls: string;
+            /** Xyxy */
+            xyxy: [
+                number,
+                number,
+                number,
+                number
+            ];
+            /** Score */
+            score: number;
+            /** Reveal */
+            reveal: boolean;
+        };
         /** ChapterMeta */
         ChapterMeta: {
             /** Series */
@@ -187,7 +213,7 @@ export interface components {
             updated_at: string;
             /** Finished At */
             finished_at?: string | null;
-            model: components["schemas"]["ModelInfo"];
+            model?: components["schemas"]["ModelInfo"] | null;
             /** Pipeline Version */
             pipeline_version: string;
             /** State Started At */
@@ -208,9 +234,11 @@ export interface components {
         };
         /**
          * ModelInfo
-         * @description Which detector produced the manifest for this job. Captured at
-         *     submit time so a cached job is traceable back to a model version
-         *     even after upgrades.
+         * @description Which detector produced the manifest for this job.
+         *
+         *     Reported by the worker when it claims the job — the API loads no
+         *     model and could only guess. Recorded so a cached chapter stays
+         *     traceable to the model version that built it, even after upgrades.
          */
         ModelInfo: {
             /**
@@ -218,7 +246,7 @@ export interface components {
              * @default magi_v2
              * @enum {string}
              */
-            name: "magi_v2" | "magi_v3";
+            name: "magi_v2" | "magi_v2_ultra" | "magi_v3" | "magi_v3_vanilla";
             /**
              * Revision
              * @default unknown
@@ -240,6 +268,8 @@ export interface components {
             height: number;
             /** Panels */
             panels: components["schemas"]["Panel"][];
+            /** Boxes */
+            boxes: components["schemas"]["Box"][];
             /**
              * Skip
              * @default false
@@ -258,13 +288,16 @@ export interface components {
             /** Texts */
             texts: components["schemas"]["TextBox"][];
         };
-        /** TextBox */
+        /**
+         * TextBox
+         * @description One utterance the reader uncovers per click, in reading order.
+         */
         TextBox: {
             /**
              * Cls
              * @enum {string}
              */
-            cls: "speech_balloon" | "narration_box" | "thought_balloon" | "sfx" | "text_bubble" | "narration" | "other";
+            cls: "speech_balloon" | "narration_box" | "thought_balloon" | "text";
             /** Xyxy */
             xyxy: [
                 number,

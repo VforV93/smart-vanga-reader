@@ -2,27 +2,32 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+INTERNAL_TOKEN = "test-internal-token"
+
 
 @pytest.fixture
 def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """Boot the app pointed at an isolated ``data_dir`` and with the
-    model preload disabled so tests stay hermetic and fast.
+    """Boot the app against an isolated local ``data_dir``.
 
-    The predictor is a tiny stub — no torch involved — so the download
-    → detect stages can be short-circuited by tests that patch
-    ``app.state.run_pipeline``.
+    Nothing here loads a model: since the worker split the API process
+    never imports torch, so the suite is hermetic by construction rather
+    than by stubbing a predictor.
+
+    No worker is attached, so submitted jobs sit in ``queued`` on the
+    in-memory queue. Tests that need a terminal state drive the registry
+    directly, or post to ``/internal/jobs/{id}/status`` the way a real
+    worker would.
     """
-    monkeypatch.setenv("SVR_WARM_MODEL", "false")
     monkeypatch.setenv("SVR_DATA_DIR", str(tmp_path))
-    # Pin the detector so tests don't drift when the app default changes.
-    monkeypatch.setenv("SVR_DETECTOR", "magi_v2")
+    monkeypatch.setenv("SVR_STORAGE", "local")
+    monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
+    monkeypatch.setenv("SVR_INTERNAL_TOKEN", INTERNAL_TOKEN)
 
     from svr_api.config import get_settings
 
@@ -34,3 +39,9 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
 
     with TestClient(app) as client:
         yield client
+
+
+@pytest.fixture
+def worker_auth() -> dict[str, str]:
+    """Headers a worker would send to the internal endpoints."""
+    return {"Authorization": f"Bearer {INTERNAL_TOKEN}"}

@@ -22,7 +22,11 @@ export type Manifest = S["Manifest"];
 export type Page = S["Page"];
 export type Panel = S["Panel"];
 export type TextBox = S["TextBox"];
+export type Box = S["Box"];
 export type CreateChapterRequest = S["CreateChapterRequest"];
 
 /** ErrorCode is a Literal union in schemas.py — extract it for JobError. */
 export type ErrorCode = JobError["code"];
+
+/** RevealClass is likewise a Literal union — extract it for TextBox. */
+export type RevealClass = TextBox["cls"];

@@ -1,8 +1,8 @@
 # Smart Vanga Reader — dev orchestration.
 #
 # One-shot commands the humans use most:
-#   make install    # bring both apps to a runnable state
-#   make dev        # start api + web together (Ctrl+C stops both)
+#   make install    # bring every app to a runnable state
+#   make dev        # start api + worker + web together (Ctrl+C stops all)
 #   make test       # run every test suite in the repo
 #   make codegen    # regenerate frontend types from FastAPI's OpenAPI schema
 #
@@ -10,8 +10,9 @@
 # test-api, test-svr, build-web, etc.).
 
 .PHONY: help install install-python install-web \
-        dev dev-api dev-web \
-        test test-svr test-api build-web \
+        dev dev-api dev-worker dev-web \
+        test test-svr test-api test-worker build-web \
+        images images-push deploy-spec \
         codegen fmt clean
 
 PY := .venv/bin/python
@@ -24,19 +25,21 @@ help:  ## Print available targets.
 
 install: install-python install-web  ## Install everything needed to run and test.
 
-install-python:  ## Install the svr + api Python packages (editable) into .venv.
+install-python:  ## Install the svr + api + worker Python packages (editable) into .venv.
 	$(PIP) install -e '.[detect]'
 	$(PIP) install -e apps/api
+	$(PIP) install -e apps/worker
 
 install-web:  ## Install frontend deps (npm-compatible; bun install also works).
 	cd apps/web && npm install
 
 # ── Dev servers ──────────────────────────────────────────────────────────
 
-dev:  ## Run api + web together. Ctrl+C stops both.
+dev:  ## Run api + worker + web together. Ctrl+C stops all three.
 	@bash -c ' \
 	  trap "kill 0" SIGINT SIGTERM EXIT; \
 	  $(MAKE) --no-print-directory dev-api & \
+	  $(MAKE) --no-print-directory dev-worker & \
 	  $(MAKE) --no-print-directory dev-web & \
 	  wait \
 	'
@@ -44,18 +47,26 @@ dev:  ## Run api + web together. Ctrl+C stops both.
 dev-api:  ## uvicorn on :8000 with autoreload.
 	cd apps/api && ../../$(PY) -m uvicorn svr_api.main:app --reload --port 8000
 
+dev-worker:  ## ML worker: claims jobs from the api on :8000.
+	cd apps/worker && ../../$(PY) -m svr_worker.main
+
 dev-web:  ## Vite dev server on :5173.
 	cd apps/web && npm run dev
 
 # ── Tests ────────────────────────────────────────────────────────────────
 
-test: test-svr test-api  ## Run every test suite.
+# The three suites can NEVER share one pytest invocation: each app has its
+# own tests/ package, and same-named packages collide during collection.
+test: test-svr test-api test-worker  ## Run every test suite (separately).
 
 test-svr:  ## Root-level svr tests (labels, reader, mangakatana connector).
 	$(PY) -m pytest tests -q
 
-test-api:  ## FastAPI service tests (registry, endpoints, SSE).
+test-api:  ## FastAPI service tests (registry, storage, endpoints, SSE, queue).
 	$(PY) -m pytest apps/api/tests -q
+
+test-worker:  ## ML worker tests (api client, claim loop).
+	$(PY) -m pytest apps/worker/tests -q
 
 # ── Frontend ─────────────────────────────────────────────────────────────
 
@@ -67,6 +78,40 @@ build-web:  ## Type-check + production build of apps/web.
 codegen:  ## Dump OpenAPI schema and regenerate TS types.
 	$(PY) apps/api/scripts/dump_openapi.py
 	cd apps/web && npm run codegen
+
+# ── Deployment images ────────────────────────────────────────────────────
+# App Platform runs linux/amd64. Building on Apple silicon therefore needs
+# an explicit --platform; the emulation cost is small here because nothing
+# compiles from source (measured: api 35s, worker 83s).
+#
+# Tags are main-<short-sha> so a running app is traceable to a commit, and
+# a rollback is `doctl apps update` pointing at an earlier tag. `latest`
+# moves alongside but the app spec never points at it.
+
+REGISTRY ?= registry.digitalocean.com/smart-vanga-reader
+IMAGE_TAG ?= main-$(shell git rev-parse --short HEAD)
+
+images:  ## Build linux/amd64 images for all three deployables.
+	docker buildx build --platform linux/amd64 -f apps/api/Dockerfile \
+	  -t $(REGISTRY)/api:$(IMAGE_TAG) -t $(REGISTRY)/api:latest --load .
+	docker buildx build --platform linux/amd64 -f apps/worker/Dockerfile \
+	  -t $(REGISTRY)/worker:$(IMAGE_TAG) -t $(REGISTRY)/worker:latest --load .
+	docker buildx build --platform linux/amd64 -f apps/web/Dockerfile \
+	  -t $(REGISTRY)/web:$(IMAGE_TAG) -t $(REGISTRY)/web:latest --load .
+
+images-push: images  ## Build and push all three images to DOCR.
+	doctl registry login
+	docker push $(REGISTRY)/api:$(IMAGE_TAG)
+	docker push $(REGISTRY)/api:latest
+	docker push $(REGISTRY)/worker:$(IMAGE_TAG)
+	docker push $(REGISTRY)/worker:latest
+	docker push $(REGISTRY)/web:$(IMAGE_TAG)
+	docker push $(REGISTRY)/web:latest
+	@echo "\nPushed $(IMAGE_TAG). Point the app at it by editing .do/app.yaml"
+	@echo "and running: doctl apps update <app-id> --spec .do/app.yaml"
+
+deploy-spec:  ## Validate the App Platform spec.
+	doctl apps spec validate .do/app.yaml
 
 # ── Housekeeping ─────────────────────────────────────────────────────────
 

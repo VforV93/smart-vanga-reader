@@ -1,0 +1,60 @@
+# Run the deployed topology locally: API + ML worker as containers,
+# talking to the real Spaces bucket under the dev/ prefix.
+#
+#     docker compose up --build
+#
+# This is the rehearsal for App Platform. Same images, same worker
+# handoff, same object storage — the differences that remain are the
+# platform's router (which is where SSE buffering would show up) and
+# amd64 vs whatever you build on.
+#
+# No MinIO on purpose: exercising real Spaces in development is the whole
+# point of SVR_STORAGE_PREFIX, so the deployed S3 path is never the first
+# time that code runs.
+#
+# Credentials come from the same .env files the local processes use;
+# neither is committed.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    env_file:
+      - apps/api/.env
+    environment:
+      # Compose maps 8021 on the host, but the container always serves 8080.
+      PORT: "8080"
+    ports:
+      - "8021:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8080/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    env_file:
+      - apps/worker/.env
+    environment:
+      # The .env value points at localhost for `make dev`; inside compose
+      # the API is reachable by service name.
+      SVR_API_BASE_URL: http://api:8080
+      # No models/ mount — the container must fetch its checkpoint the
+      # same way a deployed worker does. This is the setting that proves
+      # the image is self-sufficient.
+      SVR_MODEL_SOURCE: spaces
+    depends_on:
+      api:
+        condition: service_healthy
+    # Weights are re-downloaded on every container start otherwise, which
+    # is what App Platform does anyway — but locally it is just waiting.
+    volumes:
+      - worker-models:/app/data/models
+
+volumes:
+  worker-models:
