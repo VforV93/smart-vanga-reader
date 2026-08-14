@@ -114,9 +114,16 @@ class TestReapStale:
 class TestRecoveryAfterReaping:
     """The user-facing half: a stranded chapter must become submittable."""
 
-    def test_resubmitting_a_reaped_chapter_starts_a_new_job(
+    def test_resubmitting_a_reaped_chapter_rebuilds_it(
         self, api_client: TestClient
     ):
+        """Reaping alone is not recovery — the chapter must be readable.
+
+        §4.9 returns failed jobs as-is so a genuine failure is not blindly
+        re-run. An interrupted job never reached a verdict, so that
+        reasoning does not apply; left cached it would be permanently
+        unreadable, since the error card offers no retry either.
+        """
         import asyncio
 
         r = api_client.post("/chapters", json={"url": _URL.format(1)})
@@ -128,11 +135,30 @@ class TestRecoveryAfterReaping:
         _age(registry, job_id, 400)
         assert asyncio.run(registry.reap_stale(180)) == [job_id]
 
-        # §4.9 returns failed jobs as-is, so the user sees the error…
         again = api_client.post("/chapters", json={"url": _URL.format(1)})
+        assert again.status_code == 202, "should rebuild, not return the corpse"
+        assert again.json()["state"] == "queued"
+
+    def test_a_genuine_failure_is_still_not_retried(self, api_client: TestClient):
+        """The §4.9 guarantee must survive the interrupted carve-out."""
+        import asyncio
+
+        from svr_api.schemas import JobError
+
+        r = api_client.post("/chapters", json={"url": _URL.format(3)})
+        job_id = r.json()["job_id"]
+        registry: JobRegistry = api_client.app.state.registry
+        asyncio.run(
+            registry.update(
+                job_id,
+                state=JobState.failed,
+                message="no such chapter",
+                error=JobError(code="chapter_not_found", message="no such chapter"),
+            )
+        )
+        again = api_client.post("/chapters", json={"url": _URL.format(3)})
         assert again.status_code == 200
-        assert again.json()["state"] == "failed"
-        assert again.json()["error"]["code"] == "interrupted"
+        assert again.json()["error"]["code"] == "chapter_not_found"
 
     def test_an_unreaped_stuck_job_would_block_forever(
         self, api_client: TestClient
@@ -154,3 +180,48 @@ class TestRecoveryAfterReaping:
         again = api_client.post("/chapters", json={"url": _URL.format(2)})
         assert again.status_code == 200
         assert again.json()["state"] == "detecting"
+
+
+class TestDiscardIsComplete:
+    """Forgetting a job in memory alone is not forgetting it."""
+
+    def test_discarded_job_does_not_resurrect_from_storage(
+        self, api_client: TestClient
+    ):
+        """fetch() re-hydrates from status.json, so eviction must be durable.
+
+        Dropping only the in-memory entry left the next request free to
+        read the same corpse back out of storage.
+        """
+        import asyncio
+
+        r = api_client.post("/chapters", json={"url": _URL.format(4)})
+        job_id = r.json()["job_id"]
+        registry: JobRegistry = api_client.app.state.registry
+        asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
+        _age(registry, job_id, 400)
+        asyncio.run(registry.reap_stale(180))
+
+        api_client.post("/chapters", json={"url": _URL.format(4)})  # triggers rebuild
+
+        # A fresh lookup must not find the interrupted status again.
+        assert asyncio.run(registry.fetch(job_id)).state == JobState.queued
+
+    def test_rebuild_can_recreate_the_same_job_id(self, api_client: TestClient):
+        """create() rejects a job whose status.json still exists.
+
+        Job ids are a hash of the URL, so a rebuild reuses the id — the
+        durable copy has to be gone or creation raises.
+        """
+        import asyncio
+
+        r = api_client.post("/chapters", json={"url": _URL.format(5)})
+        job_id = r.json()["job_id"]
+        registry: JobRegistry = api_client.app.state.registry
+        asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
+        _age(registry, job_id, 400)
+        asyncio.run(registry.reap_stale(180))
+
+        again = api_client.post("/chapters", json={"url": _URL.format(5)})
+        assert again.status_code == 202
+        assert again.json()["job_id"] == job_id

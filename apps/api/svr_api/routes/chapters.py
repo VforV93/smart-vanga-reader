@@ -95,12 +95,12 @@ async def create_chapter(
         # fetch(), not get(): a job processed before the last restart is
         # still a cache hit — its status.json outlived the process.
         existing = await registry.fetch(job_id)
-        if existing is not None and not await _artifacts_intact(registry, existing):
-            # A `ready` job whose manifest is gone would otherwise be
-            # returned as a cache hit, sending the reader to a chapter
-            # that cannot load. Forget it and rebuild instead.
+        if existing is not None and not await _is_reusable(registry, existing):
+            # Either the artifacts are gone, or the job was interrupted
+            # without ever reaching a verdict. Both would otherwise be
+            # served forever as a cache hit nobody can escape.
             logger.warning("chapters.stale_cache job_id=%s — rebuilding", job_id)
-            registry.evict(job_id)
+            await _discard_job(registry, job_id)
             existing = None
         if existing is not None:
             response.status_code = 200  # cache hit / join in-flight
@@ -124,19 +124,42 @@ async def create_chapter(
     return status
 
 
-async def _artifacts_intact(registry: JobRegistry, status: JobStatus) -> bool:
-    """Whether a cached job's artifacts still exist.
+async def _is_reusable(registry: JobRegistry, status: JobStatus) -> bool:
+    """Whether a cached job should be returned instead of rebuilding.
 
-    Only ``ready`` jobs are checked: they are the only state that
-    promises a manifest, and it is the one object whose absence makes
-    the cache entry useless. One HEAD per cache hit, which is far
-    cheaper than sending a reader to a chapter that cannot load.
+    Two cases are not reusable:
+
+    * ``ready`` with no manifest — the artifacts were swept or deleted,
+      so returning it sends the reader to a chapter that cannot load.
+      One HEAD per cache hit, far cheaper than that outcome.
+    * ``failed(interrupted)`` — the job never reached a verdict; its
+      worker died mid-run. §4.9 refuses to auto-retry failures so that
+      a genuine one (``chapter_not_found``, ``download_failed``) isn't
+      blindly re-run, but that reasoning does not apply when nothing was
+      ever decided. Without this, a chapter stranded by a redeploy stays
+      permanently unreadable — the error card offers no retry either.
     """
+    if status.state == JobState.failed:
+        return not (status.error and status.error.code == "interrupted")
     if status.state != JobState.ready:
         return True
     return await asyncio.to_thread(
         registry.storage.exists, keys.manifest_key(status.job_id)
     )
+
+
+async def _discard_job(registry: JobRegistry, job_id: str) -> None:
+    """Forget a job completely, in memory and in storage.
+
+    Evicting from memory alone is not enough in either direction:
+    ``create`` refuses a job whose ``status.json`` still exists, so a
+    rebuild would fail; and ``fetch`` re-hydrates from storage, so the
+    next request would resurrect the very entry we just dropped.
+    Whatever partial artifacts exist are garbage either way — the job is
+    about to be rebuilt or is already unusable.
+    """
+    await asyncio.to_thread(registry.storage.delete_prefix, keys.job_prefix(job_id))
+    registry.evict(job_id)
 
 
 # ── Manifest + page image serving (§4.7 / §4.8) ──────────────────────────
@@ -173,8 +196,8 @@ async def get_manifest(job_id: str, request: Request):
         # The job says ready but its artifacts are gone — swept, or
         # deleted by hand. Forget it rather than serving a 500 forever:
         # 404 is the truth, and eviction lets a re-submit rebuild it.
-        logger.warning("manifest.missing job_id=%s — evicting", job_id)
-        registry.evict(job_id)
+        logger.warning("manifest.missing job_id=%s — discarding", job_id)
+        await _discard_job(registry, job_id)
         raise HTTPException(status_code=404, detail="job not found") from e
 
     raw = json.loads(raw_bytes)
