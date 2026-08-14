@@ -89,7 +89,10 @@ class TestPostChapters:
 
         # Simulate the pipeline having failed.
         registry: JobRegistry = api_client.app.state.registry
-        asyncio.get_event_loop().run_until_complete(
+        # asyncio.run, not get_event_loop().run_until_complete(): the
+        # latter is deprecated and only worked while no earlier test had
+        # closed a loop, which made this quietly order-dependent.
+        asyncio.run(
             registry.update(
                 job_id,
                 state=JobState.failed,

@@ -21,7 +21,14 @@ from svr_api.jobs import keys
 from svr_api.jobs.ids import job_id_for, normalize_url
 from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
-from svr_api.schemas import CreateChapterRequest, JobStatus, Manifest, QueuedJob
+from svr_api.ratelimit import RateLimiter, client_ip
+from svr_api.schemas import (
+    CreateChapterRequest,
+    JobState,
+    JobStatus,
+    Manifest,
+    QueuedJob,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +44,32 @@ async def create_chapter(
     registry: JobRegistry = request.app.state.registry
     settings = request.app.state.settings
     queue: JobQueue = request.app.state.queue
+    limiter: RateLimiter = request.app.state.submit_limiter
+
+    caller = client_ip(request, settings.trusted_proxy_hops)
+    if not limiter.allow(caller):
+        logger.warning("chapters.rate_limited client=%s", caller)
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "rate_limited",
+                "message": "Too many chapters submitted. Try again later.",
+            },
+            headers={"Retry-After": str(limiter.retry_after())},
+        )
+
+    # Depth is checked before the job is created so a rejected submission
+    # leaves nothing behind — no status.json for a job that never queued.
+    if queue.depth() >= settings.max_queue_depth:
+        logger.warning("chapters.queue_full depth=%d", queue.depth())
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "queue_full",
+                "message": "The queue is full. Try again in a few minutes.",
+            },
+            headers={"Retry-After": "300"},
+        )
 
     try:
         normalized = normalize_url(str(payload.url), settings.allowed_hosts)
@@ -52,6 +85,13 @@ async def create_chapter(
         # fetch(), not get(): a job processed before the last restart is
         # still a cache hit — its status.json outlived the process.
         existing = await registry.fetch(job_id)
+        if existing is not None and not await _artifacts_intact(registry, existing):
+            # A `ready` job whose manifest is gone would otherwise be
+            # returned as a cache hit, sending the reader to a chapter
+            # that cannot load. Forget it and rebuild instead.
+            logger.warning("chapters.stale_cache job_id=%s — rebuilding", job_id)
+            registry.evict(job_id)
+            existing = None
         if existing is not None:
             response.status_code = 200  # cache hit / join in-flight
             return existing
@@ -72,6 +112,21 @@ async def create_chapter(
     await queue.put(QueuedJob(job_id=job_id, source_url=normalized))
     response.status_code = 202
     return status
+
+
+async def _artifacts_intact(registry: JobRegistry, status: JobStatus) -> bool:
+    """Whether a cached job's artifacts still exist.
+
+    Only ``ready`` jobs are checked: they are the only state that
+    promises a manifest, and it is the one object whose absence makes
+    the cache entry useless. One HEAD per cache hit, which is far
+    cheaper than sending a reader to a chapter that cannot load.
+    """
+    if status.state != JobState.ready:
+        return True
+    return await asyncio.to_thread(
+        registry.storage.exists, keys.manifest_key(status.job_id)
+    )
 
 
 # ── Manifest + page image serving (§4.7 / §4.8) ──────────────────────────
@@ -105,9 +160,12 @@ async def get_manifest(job_id: str, request: Request):
             registry.storage.get_bytes, keys.manifest_key(job_id)
         )
     except KeyError as e:
-        raise HTTPException(
-            status_code=500, detail="manifest missing from storage"
-        ) from e
+        # The job says ready but its artifacts are gone — swept, or
+        # deleted by hand. Forget it rather than serving a 500 forever:
+        # 404 is the truth, and eviction lets a re-submit rebuild it.
+        logger.warning("manifest.missing job_id=%s — evicting", job_id)
+        registry.evict(job_id)
+        raise HTTPException(status_code=404, detail="job not found") from e
 
     raw = json.loads(raw_bytes)
     # Rewrite pages_base so the reader iframe can fetch images regardless

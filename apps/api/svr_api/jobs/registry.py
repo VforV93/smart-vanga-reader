@@ -174,6 +174,21 @@ class JobRegistry:
 
             return new
 
+    def evict(self, job_id: str) -> None:
+        """Forget a job whose artifacts are gone from storage.
+
+        The in-memory cache outlives the objects it describes: anything
+        that removes a job's artifacts (a retention sweep, a manual
+        delete) leaves this process still reporting ``ready`` for a
+        chapter that no longer exists, and every manifest request 500s
+        until a restart. Evicting makes the job simply absent again, so
+        re-submitting the URL rebuilds it instead of hitting a cache
+        entry that can never be satisfied.
+        """
+        self._jobs.pop(job_id, None)
+        self._locks.pop(job_id, None)
+        self._last_broadcast.pop(job_id, None)
+
     async def write_error_log(self, job_id: str, text: str) -> None:
         """Persist the full exception trace next to ``status.json``."""
         await asyncio.to_thread(

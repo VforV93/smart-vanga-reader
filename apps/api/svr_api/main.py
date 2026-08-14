@@ -26,10 +26,12 @@ from contextlib import asynccontextmanager
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from svr_api.config import get_settings
 from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
+from svr_api.ratelimit import RateLimiter
 from svr_api.routes import chapters as chapters_routes
 from svr_api.routes import internal as internal_routes
 from svr_api.routes import jobs as jobs_routes
@@ -85,6 +87,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.registry = registry
 
     app.state.queue = InMemoryQueue()
+    app.state.submit_limiter = RateLimiter(
+        capacity=settings.submit_limit,
+        per_seconds=settings.submit_window_seconds,
+    )
     app.state.settings = settings
 
     yield
@@ -107,6 +113,28 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def _limit_body_size(request, call_next):
+        """Refuse oversized bodies before they are buffered.
+
+        Only Content-Length is checked: a chunked request without one is
+        rare here (the sole POST carries a small JSON object) and
+        streaming the body to measure it would defeat the purpose.
+        """
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit():
+            if int(declared) > settings.max_request_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": {
+                            "code": "request_too_large",
+                            "message": "Request body too large.",
+                        }
+                    },
+                )
+        return await call_next(request)
 
     @app.get("/healthz", tags=["meta"])
     async def healthz() -> dict[str, str]:

@@ -130,6 +130,48 @@ class Settings(StorageSettings):
         ),
     )
 
+    # ── Abuse protection ─────────────────────────────────────────
+    # The app is public and one submission costs minutes of CPU. These
+    # protect the queue (unbounded, in-process memory) and the worker,
+    # not storage — the bucket has room for ~27k chapters and the single
+    # worker is too slow to fill it.
+    submit_limit: int = Field(
+        default=10,
+        ge=1,
+        description="Submissions allowed per client within submit_window_seconds.",
+    )
+    submit_window_seconds: float = Field(
+        default=3600.0,
+        gt=0.0,
+        description="Refill window for the submission budget.",
+    )
+    max_queue_depth: int = Field(
+        default=50,
+        ge=1,
+        description=(
+            "Jobs allowed to wait at once. Past this, submissions are "
+            "rejected with 503 rather than growing the queue without bound."
+        ),
+    )
+    max_request_bytes: int = Field(
+        default=64 * 1024,
+        gt=0,
+        description=(
+            "Request body cap. Submissions carry only a URL, so this is "
+            "generous; it exists so an oversized body is refused before "
+            "it is buffered."
+        ),
+    )
+    trusted_proxy_hops: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "Proxies in front of this app. The client IP is read that many "
+            "entries from the right of X-Forwarded-For, since the leftmost "
+            "entries are client-supplied and forgeable."
+        ),
+    )
+
     # ── URL / source validation ──────────────────────────────────
     allowed_hosts: set[str] = Field(
         default_factory=lambda: {"mangakatana.com", "www.mangakatana.com"},
