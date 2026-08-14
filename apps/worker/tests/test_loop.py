@@ -195,3 +195,44 @@ class TestClaimLoop:
             m.run_job = original
 
         assert finished == ["slow"]
+
+
+class TestModelRevision:
+    """ModelInfo exists for traceability, so "unknown" is a failure mode."""
+
+    def test_checkpoint_dir_names_the_revision(self):
+        """No detector in the v2 family declares a revision."""
+        from pathlib import Path
+
+        from svr_worker import models
+
+        class NoRevision:
+            _device = "cpu"
+
+        s = _settings(
+            detector="magi_v2_ultra",
+            magi_v2_ultra_weights=Path(
+                "models/finetune/magi-v2-ultra-merged-v2/step-12000"
+            ),
+        )
+        revision, device = models.describe(NoRevision(), s)
+        assert revision == "step-12000"
+        assert device == "cpu"
+
+    def test_declared_revision_wins(self):
+        from svr_worker import models
+
+        class Declared:
+            _device = "cpu"
+            revision = "hf-abc1234"
+
+        assert models.describe(Declared(), _settings())[0] == "hf-abc1234"
+
+    def test_unknown_when_there_is_nothing_to_report(self):
+        from svr_worker import models
+
+        class Bare:
+            _device = None
+
+        s = _settings(detector="magi_v2", device="cpu")
+        assert models.describe(Bare(), s) == ("unknown", "cpu")

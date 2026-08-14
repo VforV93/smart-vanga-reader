@@ -101,5 +101,25 @@ def describe(predictor: Predictor, settings: WorkerSettings) -> tuple[str, str]:
         device = settings.device if settings.device in {"cuda", "mps", "cpu"} else "cpu"
     else:
         device = getattr(raw, "type", raw)
-    revision = getattr(predictor, "revision", "unknown") or "unknown"
-    return revision, str(device)
+    return _revision(predictor, settings), str(device)
+
+
+def _revision(predictor: Predictor, settings: WorkerSettings) -> str:
+    """Best available identifier for the weights in use.
+
+    ModelInfo exists so a cached chapter stays traceable to what built
+    it, and no detector in the v2 family carries a ``revision``
+    attribute — so the plain ``getattr`` fallback reported "unknown" for
+    every locally-checkpointed run, which is precisely the case that
+    needs tracing. Fall back to the checkpoint directory name, which is
+    what actually distinguishes one fine-tune from the next
+    (``step-12000`` vs ``final``).
+    """
+    declared = getattr(predictor, "revision", None)
+    if declared:
+        return str(declared)
+    if settings.detector == "magi_v2_ultra" and settings.magi_v2_ultra_weights:
+        return settings.magi_v2_ultra_weights.name
+    if settings.detector == "magi_v3" and settings.magi_v3_adapter:
+        return settings.magi_v3_adapter.name
+    return "unknown"
