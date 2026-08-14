@@ -47,6 +47,16 @@ async def create_chapter(
     limiter: RateLimiter = request.app.state.submit_limiter
 
     caller = client_ip(request)
+    # Logged on every submission, not just rejections: the forwarding
+    # chain is the input the limiter keys on, and getting it wrong fails
+    # *open* — silently, with every request looking fine.
+    logger.info(
+        "chapters.submit client=%s xff=%r real_ip=%r peer=%s",
+        caller,
+        request.headers.get("x-forwarded-for"),
+        request.headers.get("x-real-ip"),
+        request.client.host if request.client else None,
+    )
     if not limiter.allow(caller):
         logger.warning("chapters.rate_limited client=%s", caller)
         raise HTTPException(
