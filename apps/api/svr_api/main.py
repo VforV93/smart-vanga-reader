@@ -123,17 +123,16 @@ def create_app() -> FastAPI:
         streaming the body to measure it would defeat the purpose.
         """
         declared = request.headers.get("content-length")
-        if declared and declared.isdigit():
-            if int(declared) > settings.max_request_bytes:
-                return JSONResponse(
-                    status_code=413,
-                    content={
-                        "detail": {
-                            "code": "request_too_large",
-                            "message": "Request body too large.",
-                        }
-                    },
-                )
+        if declared and declared.isdigit() and int(declared) > settings.max_request_bytes:
+            return JSONResponse(
+                status_code=413,
+                content={
+                    "detail": {
+                        "code": "request_too_large",
+                        "message": "Request body too large.",
+                    }
+                },
+            )
         return await call_next(request)
 
     @app.get("/healthz", tags=["meta"])
