@@ -168,9 +168,18 @@ workers:
         value: step-12000
       - key: SVR_DEVICE
         value: cpu
-      # One shared vCPU: one job, few threads. These multiply, and
-      # oversubscription is slower than running serially (§10).
+      # These multiply: total threads = CONCURRENCY x MODEL_THREADS, and
+      # must not exceed the vCPU count or everything gets slower (§10).
+      # basic-m has 2 shared vCPU, so 2 x 1 = 2.
+      #
+      # Spending both cores on ONE chapter (1 x 2) was measured at 5.56
+      # s/page vs 5.77 for a single thread — only ~4%, because shared
+      # cores barely scale. So two concurrent chapters at one thread each
+      # is close to free per-chapter and roughly doubles throughput when
+      # more than one person is reading. Concurrency is safe here:
+      # predict_pages is read-only after load and warm_model=true
+      # finishes loading before any job is claimed.
       - key: SVR_WORKER_CONCURRENCY
-        value: "1"
-      - key: SVR_MODEL_THREADS
         value: "2"
+      - key: SVR_MODEL_THREADS
+        value: "1"
