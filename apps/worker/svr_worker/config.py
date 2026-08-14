@@ -86,7 +86,32 @@ class WorkerSettings(StorageSettings):
         default=Path("models/finetune/magi-v2-ultra-merged-v2/step-12000"),
         description=(
             "HF save dir for the fine-tuned magi_v2_ultra ConditionalDETR. "
-            "Ignored when detector != magi_v2_ultra."
+            "Ignored when detector != magi_v2_ultra, and when "
+            "model_source=spaces (the checkpoint is fetched instead)."
+        ),
+    )
+
+    # ── Weight distribution ──────────────────────────────────────
+    # `models/` is git-ignored, so a deployed container has no local
+    # copy of a fine-tuned checkpoint. `spaces` fetches it on boot;
+    # `local` reads the path above, which is what a dev machine that
+    # trained the model wants.
+    model_source: Literal["local", "spaces"] = Field(
+        default="local",
+        description="Where fine-tuned weights come from.",
+    )
+    model_revision: str = Field(
+        default="step-12000",
+        description=(
+            "Checkpoint identifier under models/{detector}/{revision}/ in "
+            "storage. Also what the worker reports as ModelInfo.revision."
+        ),
+    )
+    model_cache_dir: Path = Field(
+        default=Path("data/models"),
+        description=(
+            "Local cache for downloaded checkpoints. Ephemeral on App "
+            "Platform, so expect a re-download on every restart."
         ),
     )
     magi_v2_ultra_score_threshold: float = Field(
@@ -117,7 +142,9 @@ class WorkerSettings(StorageSettings):
         ),
     )
 
-    @field_validator("magi_v3_adapter", "magi_v2_ultra_weights", mode="after")
+    @field_validator(
+        "magi_v3_adapter", "magi_v2_ultra_weights", "model_cache_dir", mode="after"
+    )
     @classmethod
     def _anchor_model_paths(cls, value: Path | None) -> Path | None:
         """Resolve relative weight paths against the repo root.

@@ -43,8 +43,12 @@ git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint
 3. Detectors implement the `Predictor` Protocol (`src/svr/detect/base.py`); prediction
    serialization goes only through `svr/detect/io.py`; the training-time eval hook
    (`svr/eval/detection_eval.py`) never imports a detector.
-4. **Deployment target is CPU.** `magi_v2` is the API default, `magi_v2_ultra` the richer
-   CPU-fast option, `magi_v3` offline-only (autoregressive decode too slow for reads).
+4. **Deployment target is CPU.** `magi_v2` is the worker default, `magi_v2_ultra` the
+   richer CPU-fast option, `magi_v3` offline-only (autoregressive decode too slow for
+   reads). Fine-tuned checkpoints live in `models/` (git-ignored), so a deployed worker
+   sets `SVR_MODEL_SOURCE=spaces` and fetches `models/{detector}/{revision}/` on boot —
+   **prefix-free**, since a checkpoint is immutable and one copy serves dev and prod.
+   Publish one with `scripts/upload_model.py`.
 5. **`svr.core.order` and `svr.eval.*` move CI metrics.** `.github/workflows/eval.yml`
    enforces regression floors against committed prediction sets in `data/predictions/`.
    If you touch these modules (or those committed predictions), run `svr-eval` locally and

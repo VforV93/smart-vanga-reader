@@ -137,7 +137,14 @@ async def _amain() -> None:
     models.apply_thread_budget(settings)
 
     storage = build_storage(settings)
-    predictor = models.build_predictor(settings)
+    # Checkpoints are shared across environments, so they are fetched
+    # from a prefix-free view of the same bucket — not from under dev/
+    # or prod/. Resolved before the first claim so a missing checkpoint
+    # is a boot failure, not a job failure.
+    weights = await asyncio.to_thread(
+        models.resolve_weights, settings, build_storage(settings, prefix="")
+    )
+    predictor = models.build_predictor(settings, weights)
     await models.warm(predictor, settings)
 
     client = ApiClient(

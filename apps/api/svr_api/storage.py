@@ -252,8 +252,14 @@ class SpacesStorage:
 # ── Factory ──────────────────────────────────────────────────────────────
 
 
-def build_storage(settings: Settings) -> Storage:
+def build_storage(settings: Settings, *, prefix: str | None = None) -> Storage:
     """Construct the backend named by ``settings.storage``.
+
+    ``prefix`` overrides ``settings.storage_prefix``. Pass ``""`` for
+    content that is deliberately shared across environments rather than
+    isolated by it — model weights being the case that exists: one
+    ~1 GB checkpoint serves dev and prod, and duplicating it per
+    environment would double storage cost for no benefit.
 
     Credentials are required up-front for Spaces rather than discovered
     on the first failed PUT — a misconfigured deploy should refuse to
@@ -270,6 +276,6 @@ def build_storage(settings: Settings) -> Storage:
             endpoint_url=settings.spaces_endpoint,
             access_key=settings.spaces_key,
             secret_key=settings.spaces_secret,
-            prefix=settings.storage_prefix,
+            prefix=settings.storage_prefix if prefix is None else prefix,
         )
     return LocalStorage(settings.data_dir)

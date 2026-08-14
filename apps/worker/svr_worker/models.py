@@ -10,9 +10,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from pathlib import Path
+
+from svr_api.storage import Storage
 
 from svr.detect.base import Predictor
 from svr_worker.config import WorkerSettings
+from svr_worker.weights import ensure_local_weights
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +44,47 @@ def apply_thread_budget(settings: WorkerSettings) -> None:
     )
 
 
-def build_predictor(settings: WorkerSettings) -> Predictor:
-    """Instantiate the configured detector (weights not yet loaded)."""
+def resolve_weights(settings: WorkerSettings, storage: Storage) -> Path | None:
+    """Local directory the detector should load fine-tuned weights from.
+
+    ``None`` for detectors that pull from the HuggingFace hub and need no
+    checkpoint of ours. With ``model_source=spaces`` this downloads on
+    first call; ``storage`` must be a **prefix-free** backend, since
+    checkpoints are shared across environments rather than isolated by
+    them.
+    """
+    if settings.detector != "magi_v2_ultra":
+        # magi_v2 loads from the hub; magi_v3 is offline-only (CLAUDE.md
+        # invariant 4) and keeps reading its configured local adapter.
+        return settings.magi_v3_adapter if settings.detector == "magi_v3" else None
+
+    if settings.model_source == "local":
+        if settings.magi_v2_ultra_weights is None:
+            raise RuntimeError(
+                "SVR_DETECTOR=magi_v2_ultra with SVR_MODEL_SOURCE=local requires "
+                "SVR_MAGI_V2_ULTRA_WEIGHTS to point at the HF save directory."
+            )
+        return settings.magi_v2_ultra_weights
+
+    return ensure_local_weights(
+        storage=storage,
+        name=settings.detector,
+        revision=settings.model_revision,
+        cache_root=settings.model_cache_dir,
+    )
+
+
+def build_predictor(settings: WorkerSettings, weights: Path | None = None) -> Predictor:
+    """Instantiate the configured detector (weights not yet loaded).
+
+    ``weights`` comes from :func:`resolve_weights` — passed in rather
+    than re-derived so the download happens exactly once, at a point
+    where failures are still a boot error.
+    """
     if settings.detector in ("magi_v3", "magi_v3_vanilla"):
         from svr.detect.magi_v3 import MagiV3Predictor  # heavy import; keep lazy
 
-        adapter = settings.magi_v3_adapter if settings.detector == "magi_v3" else None
+        adapter = weights if settings.detector == "magi_v3" else None
         return MagiV3Predictor(
             adapter_dir=adapter,
             device=settings.device,
@@ -56,13 +95,13 @@ def build_predictor(settings: WorkerSettings) -> Predictor:
     if settings.detector == "magi_v2_ultra":
         from svr.detect.magi_v2_ultra import MagiV2UltraPredictor  # heavy; keep lazy
 
-        if settings.magi_v2_ultra_weights is None:
+        if weights is None:
             raise RuntimeError(
-                "SVR_DETECTOR=magi_v2_ultra requires SVR_MAGI_V2_ULTRA_WEIGHTS to "
-                "point at the fine-tuned HF save directory."
+                "SVR_DETECTOR=magi_v2_ultra needs a weights directory — see "
+                "resolve_weights()."
             )
         return MagiV2UltraPredictor(
-            weights_dir=settings.magi_v2_ultra_weights,
+            weights_dir=weights,
             device=settings.device,
             score_threshold=settings.magi_v2_ultra_score_threshold,
         )
@@ -118,8 +157,13 @@ def _revision(predictor: Predictor, settings: WorkerSettings) -> str:
     declared = getattr(predictor, "revision", None)
     if declared:
         return str(declared)
-    if settings.detector == "magi_v2_ultra" and settings.magi_v2_ultra_weights:
-        return settings.magi_v2_ultra_weights.name
+    if settings.detector == "magi_v2_ultra":
+        # Fetched checkpoints are identified by the revision they were
+        # published under; local ones by their directory name.
+        if settings.model_source == "spaces":
+            return settings.model_revision
+        if settings.magi_v2_ultra_weights:
+            return settings.magi_v2_ultra_weights.name
     if settings.detector == "magi_v3" and settings.magi_v3_adapter:
         return settings.magi_v3_adapter.name
     return "unknown"
