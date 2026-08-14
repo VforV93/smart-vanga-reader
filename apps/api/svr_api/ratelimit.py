@@ -15,6 +15,7 @@ changes, this and the queue move to the same shared store.
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from collections import OrderedDict
 
@@ -26,21 +27,35 @@ from fastapi import Request
 _MAX_TRACKED_CLIENTS = 10_000
 
 
-def client_ip(request: Request, trusted_hops: int) -> str:
+def client_ip(request: Request) -> str:
     """Best available identity for the caller.
 
-    ``X-Forwarded-For`` grows left-to-right as it crosses proxies, and a
-    client can put anything in the leftmost position — so the trustworthy
-    entry is counted from the *right*, one per proxy we sit behind.
-    Taking the leftmost value (the common shortcut) would let anyone
-    reset their own limit with a forged header.
+    ``X-Forwarded-For`` grows left-to-right as it crosses proxies, so the
+    chain looks like ``[maybe-forged…], client, infra, infra``. We scan
+    from the **right** for the first globally-routable address:
+
+    * Counting a fixed number of hops from the right does not work here.
+      App Platform fronts the app with several router nodes on CGNAT
+      addresses (100.64.0.0/10), and *which* one handles a request
+      varies — so a fixed offset lands on a different key each time and
+      every request gets its own bucket. That is exactly how this was
+      first shipped, and it silently disabled the limit.
+    * Taking the leftmost entry — the usual shortcut — is spoofable: a
+      client can send its own header and the edge appends after it.
+      Scanning from the right passes over any forged prefix.
     """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        hops = [h.strip() for h in forwarded.split(",") if h.strip()]
-        if hops:
-            index = max(0, len(hops) - max(1, trusted_hops))
-            return hops[index]
+    forwarded = request.headers.get("x-forwarded-for", "")
+    hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+    for hop in reversed(hops):
+        try:
+            if ipaddress.ip_address(hop).is_global:
+                return hop
+        except ValueError:
+            continue  # not an address; a proxy put something odd in the chain
+    # No routable address in the chain: a private/CGNAT-only deployment,
+    # or a direct connection. The leftmost hop is the best guess left.
+    if hops:
+        return hops[0]
     return request.client.host if request.client else "unknown"
 
 

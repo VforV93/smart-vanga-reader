@@ -200,9 +200,9 @@ class TestStaleCache:
 
 
 class TestClientIdentity:
-    """X-Forwarded-For grows left-to-right, so the left is forgeable."""
+    """X-Forwarded-For resolution — where the limiter first went wrong."""
 
-    def _ip(self, headers: dict, hops: int = 1) -> str:
+    def _ip(self, headers: dict) -> str:
         from starlette.datastructures import Headers
         from svr_api.ratelimit import client_ip
 
@@ -211,19 +211,42 @@ class TestClientIdentity:
                 self.headers = Headers(headers)
                 self.client = type("C", (), {"host": "10.0.0.1"})()
 
-        return client_ip(_Req(), hops)
+        return client_ip(_Req())
 
-    def test_uses_the_rightmost_entry_behind_one_proxy(self):
-        """A forged leftmost value must not become the identity."""
-        assert self._ip({"x-forwarded-for": "1.2.3.4, 203.0.113.9"}) == "203.0.113.9"
+    def test_ignores_trailing_cgnat_infrastructure(self):
+        """The bug that silently disabled rate limiting in production.
 
-    def test_single_entry_is_the_client(self):
-        assert self._ip({"x-forwarded-for": "203.0.113.9"}) == "203.0.113.9"
+        App Platform appends its router's CGNAT address, and *which*
+        router varies per request. Keying on the last entry gave every
+        request a fresh bucket, so the limit never fired.
+        """
+        a = self._ip({"x-forwarded-for": "79.34.13.174, 100.127.8.131"})
+        b = self._ip({"x-forwarded-for": "79.34.13.174, 100.127.7.139"})
+        c = self._ip({"x-forwarded-for": "79.34.13.174, 100.127.1.216"})
+        assert a == b == c == "79.34.13.174"
 
-    def test_two_trusted_hops_steps_further_left(self):
+    def test_handles_a_variable_number_of_hops(self):
         assert self._ip(
-            {"x-forwarded-for": "1.2.3.4, 203.0.113.9, 10.1.1.1"}, hops=2
-        ) == "203.0.113.9"
+            {"x-forwarded-for": "79.34.13.174, 10.1.2.3, 100.127.8.131, 192.168.0.9"}
+        ) == "79.34.13.174"
+
+    def test_a_forged_prefix_does_not_win(self):
+        """Scanning from the right skips anything the client invented."""
+        assert self._ip(
+            {"x-forwarded-for": "8.8.8.8, 79.34.13.174, 100.127.8.131"}
+        ) == "79.34.13.174"
+
+    def test_single_public_entry_is_the_client(self):
+        assert self._ip({"x-forwarded-for": "79.34.13.174"}) == "79.34.13.174"
+
+    def test_garbage_entries_are_skipped(self):
+        assert self._ip(
+            {"x-forwarded-for": "unknown, 79.34.13.174, 100.127.8.131"}
+        ) == "79.34.13.174"
+
+    def test_private_only_chain_falls_back_to_the_leftmost(self):
+        """A fully internal deployment still needs *some* stable key."""
+        assert self._ip({"x-forwarded-for": "10.1.1.5, 100.127.8.131"}) == "10.1.1.5"
 
     def test_falls_back_to_the_peer_without_the_header(self):
         assert self._ip({}) == "10.0.0.1"

@@ -46,7 +46,7 @@ async def create_chapter(
     queue: JobQueue = request.app.state.queue
     limiter: RateLimiter = request.app.state.submit_limiter
 
-    caller = client_ip(request, settings.trusted_proxy_hops)
+    caller = client_ip(request)
     if not limiter.allow(caller):
         logger.warning("chapters.rate_limited client=%s", caller)
         raise HTTPException(

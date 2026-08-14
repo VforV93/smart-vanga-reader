@@ -162,15 +162,6 @@ class Settings(StorageSettings):
             "it is buffered."
         ),
     )
-    trusted_proxy_hops: int = Field(
-        default=1,
-        ge=1,
-        description=(
-            "Proxies in front of this app. The client IP is read that many "
-            "entries from the right of X-Forwarded-For, since the leftmost "
-            "entries are client-supplied and forgeable."
-        ),
-    )
 
     # ── URL / source validation ──────────────────────────────────
     allowed_hosts: set[str] = Field(
