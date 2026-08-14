@@ -91,18 +91,22 @@ codegen:  ## Dump OpenAPI schema and regenerate TS types.
 REGISTRY ?= registry.digitalocean.com/smart-vanga-reader
 IMAGE_TAG ?= main-$(shell git rev-parse --short HEAD)
 
-images:  ## Build linux/amd64 images for both deployables.
+images:  ## Build linux/amd64 images for all three deployables.
 	docker buildx build --platform linux/amd64 -f apps/api/Dockerfile \
 	  -t $(REGISTRY)/api:$(IMAGE_TAG) -t $(REGISTRY)/api:latest --load .
 	docker buildx build --platform linux/amd64 -f apps/worker/Dockerfile \
 	  -t $(REGISTRY)/worker:$(IMAGE_TAG) -t $(REGISTRY)/worker:latest --load .
+	docker buildx build --platform linux/amd64 -f apps/web/Dockerfile \
+	  -t $(REGISTRY)/web:$(IMAGE_TAG) -t $(REGISTRY)/web:latest --load .
 
-images-push: images  ## Build and push both images to DOCR.
+images-push: images  ## Build and push all three images to DOCR.
 	doctl registry login
 	docker push $(REGISTRY)/api:$(IMAGE_TAG)
 	docker push $(REGISTRY)/api:latest
 	docker push $(REGISTRY)/worker:$(IMAGE_TAG)
 	docker push $(REGISTRY)/worker:latest
+	docker push $(REGISTRY)/web:$(IMAGE_TAG)
+	docker push $(REGISTRY)/web:latest
 	@echo "\nPushed $(IMAGE_TAG). Point the app at it by editing .do/app.yaml"
 	@echo "and running: doctl apps update <app-id> --spec .do/app.yaml"
 

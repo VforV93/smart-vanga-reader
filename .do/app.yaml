@@ -6,9 +6,15 @@
 #
 # Three components, deployed independently (§18 of the deployment note):
 #
-#   web        static site   — React app + the vanilla-JS reader (built from git)
+#   web        service       — React app + reader  (DOCR image, nginx)
 #   api        service       — HTTP, no torch      (DOCR image, 161 MB compressed)
 #   ml-worker  worker        — CPU inference       (DOCR image, 467 MB compressed)
+#
+# The frontend is a container rather than an App Platform static site
+# because static sites can only build from git (`image:` is rejected
+# outright), which would mean authorizing DigitalOcean's GitHub App on
+# the repo. Shipping it from DOCR keeps every deployable in one place at
+# the cost of a service instance instead of free static hosting.
 #
 # The api and worker deploy from DigitalOcean Container Registry rather
 # than source builds, so what runs is an immutable artifact traceable to
@@ -26,29 +32,26 @@
 name: smart-vanga-reader
 region: ams   # same region as the Spaces bucket, so artifact I/O stays local
 
-# ── Frontend ─────────────────────────────────────────────────────────────
-static_sites:
+# ── Frontend + API ───────────────────────────────────────────────────────
+services:
   - name: web
-    github:
-      # NOTE: points at the feature branch for the first deploy. Change to
-      # `main` once this work is merged, or the site will silently keep
-      # deploying from a branch nobody looks at.
-      repo: VforV93/smart-vanga-reader
-      branch: deployment
-      deploy_on_push: true
-    source_dir: apps/web
-    build_command: npm ci && npm run build
-    output_dir: dist
-    # Catch-all. Listed last in intent: the API's paths below are more
-    # specific and App Platform routes longest-prefix-first.
+    image:
+      registry_type: DOCR
+      repository: web
+      tag: main-11899f7
+    http_port: 8080
+    instance_count: 1
+    # Serving pre-built static files; nginx idles in single-digit MiB.
+    instance_size_slug: basic-xxs
+    health_check:
+      http_path: /
+      initial_delay_seconds: 5
+    # Catch-all. The api's routes below are longer prefixes and win, so
+    # /chapters and /jobs still reach the API rather than nginx.
     routes:
       - path: /
-    # The React app is a single-page app; unknown paths must fall through
-    # to index.html or a refresh on /read/:jobId 404s.
-    catchall_document: index.html
+        preserve_path_prefix: true
 
-# ── API ──────────────────────────────────────────────────────────────────
-services:
   - name: api
     image:
       registry_type: DOCR

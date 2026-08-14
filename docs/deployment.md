@@ -8,7 +8,7 @@ Three independently deployable components sharing one Spaces bucket:
      ┌─────▼──────────────────────────────────┐
      │ App Platform                           │
      │                                        │
-     │  web (static)      /                   │
+     │  web (nginx)       /                   │
      │  api (service)     /chapters /jobs      │
      │                    /healthz            │
      │       ▲                                │
@@ -65,12 +65,29 @@ The same value goes on **both** the api and ml-worker components. Without
 it the API refuses to boot: an unauthenticated `/internal/*` would let
 anyone drain the queue or forge job progress.
 
-### 4. Create the app
+### 4. Build and push the images
+
+```bash
+make images-push          # all three, linux/amd64, tagged main-<sha>
+```
+
+App Platform runs amd64; a build on Apple silicon without `--platform`
+produces arm64 images that fail to start. Emulation is cheap here
+because nothing compiles from source (api 35 s, worker 83 s).
+
+### 5. Create the app
 
 ```bash
 doctl apps spec validate .do/app.yaml     # exits 0 if the spec is sound
 doctl apps create --spec .do/app.yaml
 ```
+
+**No GitHub connection is required.** All three components pull from
+DOCR. That is why the frontend is an nginx service rather than an App
+Platform static site: static sites can only build from git (`image:` is
+rejected with `unknown field "image"`), which would have meant
+authorizing DigitalOcean's GitHub App on the repo. The trade is a $5
+service instead of free static hosting.
 
 Then set the three secrets (`SVR_SPACES_KEY`, `SVR_SPACES_SECRET`,
 `SVR_INTERNAL_TOKEN`) in the console — the committed spec carries
@@ -83,10 +100,11 @@ Measured on a real 22-page chapter, not estimated:
 
 | Component | Peak memory | Slug | $/mo |
 |---|---|---|---|
+| web | nginx, single-digit MiB | `basic-xxs` (512 MiB) | 5 |
 | api | 80 MiB | `basic-xxs` (512 MiB) | 5 |
 | ml-worker | 801 MiB | `basic-s` (2 GiB) | 20 |
-| web | — | static | 0–3 |
 | Spaces | — | — | ~5 |
+| Registry | 628 MB compressed | Basic | 5 |
 
 `basic-xs` (1 GiB, $10) would run the worker at ~80% utilisation with no
 headroom for a longer chapter. 2 GiB is the honest choice.
@@ -94,6 +112,12 @@ headroom for a longer chapter. 2 GiB is the honest choice.
 Throughput on one shared vCPU: **~1.3 s/page** for detection (vs 0.4 s
 on Apple-silicon MPS). A 52-page chapter is roughly 40 s download +
 70 s detect.
+
+Routing: `web` owns `/` as a catch-all and `api` owns the longer
+prefixes (`/chapters`, `/jobs`, `/healthz`), which win on longest-prefix
+match. `/internal/*` therefore lands on nginx's SPA fallback and the
+API's worker endpoints stay unreachable from the internet — the worker
+reaches them over the app's internal network.
 
 **The API must stay at `instance_count: 1`.** The job queue lives in
 that process's memory, so a second instance owns a second queue and
