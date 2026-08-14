@@ -67,12 +67,20 @@ services:
       initial_delay_seconds: 10
       period_seconds: 10
       failure_threshold: 3
+    # preserve_path_prefix is REQUIRED. App Platform strips the matched
+    # prefix by default, so a request to /healthz would arrive at the app
+    # as / and 404 — while /chapters/{id}/manifest would arrive as
+    # /{id}/manifest. Verified against the live app.
     routes:
       - path: /chapters
+        preserve_path_prefix: true
       - path: /jobs
+        preserve_path_prefix: true
       - path: /healthz
-      # /internal is deliberately absent: the worker reaches it over the
-      # app's internal network, and it must not be publicly routable.
+        preserve_path_prefix: true
+      # /internal is deliberately absent, and no catch-all `/` route is
+      # declared here: a `/` route would forward /internal/* publicly.
+      # The worker reaches it over the app's internal network instead.
     envs:
       - key: SVR_STORAGE
         value: spaces

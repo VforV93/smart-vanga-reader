@@ -108,12 +108,6 @@ Platform's router.
 
 ## Known gaps
 
-- **SSE through the platform router is unverified.** `use-job-events.ts`
-  is a bare `EventSource` with no fallback. If App Platform buffers
-  `text/event-stream`, progress will appear frozen and the reader will
-  look hung while the job actually completes. First thing to check after
-  the first deploy; the fix is a polling fallback on `GET /jobs/{id}`,
-  which already returns the same payload.
 - **No rate limiting and no retention** (Phase 4). A public URL that
   triggers CPU-heavy work with neither means anyone who finds it can
   queue unbounded jobs, and `prod/` grows forever. A Spaces lifecycle
@@ -126,6 +120,31 @@ Platform's router.
   DigitalOcean's egress is a different ASN and is only truly proven by
   this deployment.
 
+## Measured in production
+
+First deploy, 52-page chapter, `basic-s` worker:
+
+| Phase | Time |
+|---|---|
+| Weight download from Spaces (same region) | 5 s |
+| Model warm-up | 15 s |
+| Chapter download (52 pages) | 33 s |
+| Detection (52 pages) | 373 s — **~7.2 s/page** |
+
+Detection is **5× slower than a local container** (~1.3 s/page), because
+`basic-s` is one *shared* vCPU. A 52-page chapter is ~7 minutes end to
+end. If that is too slow, the lever is a dedicated-CPU instance
+(`apps-d-1vcpu-2gb`, $39/mo) — not `SVR_MODEL_THREADS`, which cannot
+create CPU that isn't there.
+
+Two things this deploy settled:
+
+- **SSE is not buffered** by App Platform's router. Frames arrived
+  incrementally across the full 406 s job, so `use-job-events.ts` needs
+  no polling fallback.
+- **Scraping works from DigitalOcean egress.** The Azure-runner probe
+  was only a proxy for this; the real thing downloads 52 pages in 33 s.
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -137,3 +156,4 @@ Platform's router.
 | `WeightsNotFoundError` at boot | checkpoint not published, or `SVR_MODEL_REVISION` mismatch |
 | Jobs stay `queued` forever | no worker running, or it cannot reach the API |
 | Manifest 500s on a `ready` job | artifacts deleted under a running API (see retention gap) |
+| Every route 404s | missing `preserve_path_prefix: true` — App Platform strips the matched prefix, so /healthz arrives as / |
