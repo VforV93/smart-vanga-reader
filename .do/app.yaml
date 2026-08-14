@@ -116,10 +116,18 @@ workers:
       repository: worker
       tag: main-7aaf6d4
     instance_count: 1
-    # Measured peak 801 MiB with the model loaded and a chapter in flight.
-    # basic-xs (1 GiB) would run at ~80% utilisation with no headroom for a
-    # longer chapter; 2 GiB is the honest choice.
-    instance_size_slug: basic-s
+    # Measured peak 801 MiB with the model loaded and a chapter in flight,
+    # so 2 GiB would suffice for memory. This is sized for CPU instead —
+    # benchmarked s/page for detection, same ~19-page chapter each time:
+    #   basic-s          1 shared vCPU  threads=2   7.20   $20
+    #   basic-s          1 shared vCPU  threads=1   5.77   $20
+    #   basic-m          2 shared vCPU  threads=2   5.56   $40
+    #   apps-d-4vcpu-8gb 4 DEDICATED    threads=4   1.65  $156
+    # Note 1->2 *shared* vCPU bought almost nothing (3.6%): shared cores
+    # are throttled. The 3.5x from the 4-vCPU box conflates core count
+    # with dedicated CPU; apps-d-1vcpu-2gb ($39) is the untested point
+    # that would separate them.
+    instance_size_slug: basic-m
     envs:
       # Bindable variable — resolves to the api component's internal URL.
       # VERIFY on first deploy: if the worker logs claim.unreachable, this
