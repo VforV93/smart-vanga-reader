@@ -172,14 +172,37 @@ async def _do_detect(
         JobStatusUpdate(
             state=JobState.detecting,
             message=f"Detecting panels and speech balloons across {len(pages)} pages…",
-            progress=None,
+            progress=JobProgress(current=0, total=len(pages)),
         ),
     )
+
+    loop = asyncio.get_running_loop()
+
+    def _on_page(done: int, total: int) -> None:
+        # Same marshalling as the download stage: the detector calls this
+        # from the worker thread, so hop back onto the loop and block
+        # until it lands rather than queueing unbounded requests.
+        #
+        # This is not only cosmetic. Detection is by far the longest
+        # phase, and without a heartbeat a job that is working looks
+        # exactly like one whose worker died — which is what makes
+        # orphaned jobs undetectable.
+        fut = asyncio.run_coroutine_threadsafe(
+            client.report(
+                job_id,
+                JobStatusUpdate(
+                    message=f"Detecting page {done} of {total}…",
+                    progress=JobProgress(current=done, total=total),
+                ),
+            ),
+            loop=loop,
+        )
+        fut.result()
 
     def _run() -> None:
         from svr.detect.io import write_predictions
 
-        anns = predictor.predict_pages(pages)
+        anns = predictor.predict_pages(pages, on_progress=_on_page)
         write_predictions(anns, preds_dir)
         _upload_dir(storage, preds_dir, keys.preds_prefix(job_id))
 

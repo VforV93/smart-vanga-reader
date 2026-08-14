@@ -34,6 +34,13 @@ class JobState(str, Enum):
 
 TERMINAL_STATES: frozenset[JobState] = frozenset({JobState.ready, JobState.failed})
 
+# States only a worker that has claimed the job can set. Silence in one
+# of these means the worker is gone, which is what the registry's stale
+# reaper keys on. `queued` is deliberately absent: it has no owner yet.
+CLAIMED_STATES: frozenset[JobState] = frozenset(
+    {JobState.downloading, JobState.detecting}
+)
+
 
 class JobProgress(BaseModel):
     current: int

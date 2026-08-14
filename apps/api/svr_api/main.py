@@ -19,16 +19,17 @@ This file stays lean — its job is orchestration, not endpoint logic.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from svr_api.config import get_settings
+from svr_api.config import Settings, get_settings
 from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
 from svr_api.ratelimit import RateLimiter
@@ -93,9 +94,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.settings = settings
 
+    reaper = asyncio.create_task(_reap_loop(registry, settings))
+
     yield
 
+    reaper.cancel()
+    with suppress(asyncio.CancelledError):
+        await reaper
     logger.info("api.shutdown")
+
+
+async def _reap_loop(registry: JobRegistry, settings: Settings) -> None:
+    """Periodically fail jobs whose worker stopped reporting.
+
+    The queue is in-process, so nothing else notices a worker that dies
+    holding a claim — the common case being a redeploy terminating the
+    outgoing container mid-chapter. Without this the job sits in
+    ``detecting`` forever and, because a non-terminal job is still a
+    cache hit, re-submitting the URL cannot recover it either.
+    """
+    while True:
+        try:
+            await asyncio.sleep(settings.reap_interval_seconds)
+            reaped = await registry.reap_stale(settings.job_stale_seconds)
+            if reaped:
+                logger.warning("api.reaped", jobs=reaped)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A sweep that raises must not kill the loop; the next tick
+            # should still run.
+            logger.exception("api.reap_failed")
 
 
 def create_app() -> FastAPI:

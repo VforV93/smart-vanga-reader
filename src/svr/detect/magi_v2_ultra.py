@@ -48,17 +48,15 @@ Post-processing knobs:
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 from PIL import Image
 
 from svr.core.schema import Annotation, Box
 from svr.detect.device import resolve_device
 from svr.detect.postprocess import nms_per_class
-
 
 # Model output class name -> SVR canonical class name. See module
 # docstring for the rationale. Keep in sync with
@@ -262,7 +260,12 @@ class MagiV2UltraPredictor:
         else:
             self._effective_nms = self.nms_iou
 
-    def predict_pages(self, pages: Iterable[Path]) -> list[Annotation]:
+    def predict_pages(
+        self,
+        pages: Iterable[Path],
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[Annotation]:
         """Run the fine-tuned detector on each page. Single-image batches.
 
         Kept single-page for now: DETR memory scales quadratically with
@@ -270,6 +273,9 @@ class MagiV2UltraPredictor:
         our pages vary widely in size — batching without sorting by
         aspect ratio would balloon memory. Single-page keeps the CPU
         working set predictable.
+
+        Because pages are independent here, ``on_progress`` fires after
+        each one.
         """
         import torch
 
@@ -284,8 +290,10 @@ class MagiV2UltraPredictor:
         else:
             hf_cutoff = float(self._effective_score)
 
+        page_list = list(pages)
+        total = len(page_list)
         anns: list[Annotation] = []
-        for path in pages:
+        for done, path in enumerate(page_list, start=1):
             image = Image.open(path).convert("RGB")
             w, h = image.size
             with torch.no_grad():
@@ -303,4 +311,6 @@ class MagiV2UltraPredictor:
             boxes = _apply_score_thresholds(boxes, self._effective_score)
             boxes = _apply_per_class_nms(boxes, self._effective_nms)
             anns.append(Annotation(image=path.name, width=w, height=h, boxes=boxes))
+            if on_progress is not None:
+                on_progress(done, total)
         return anns

@@ -22,22 +22,21 @@ Notes:
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 import numpy as np
 from PIL import Image
 
-from svr.core.schema import Annotation, Box, CLASSES  # noqa: F401 (schema contract)
+from svr.core.schema import CLASSES, Annotation, Box  # noqa: F401 (schema contract)
 from svr.detect.device import resolve_device
 from svr.detect.postprocess import (
     nms_per_class,
     refine_text_boxes,
     suppress_contained_boxes,
 )
-
 
 # --- Mapping constants ----------------------------------------------------
 
@@ -162,12 +161,22 @@ class MagiV2Predictor:
         if self._model is None:
             self._model, self._device = _load_model(self.device)
 
-    def predict_pages(self, pages: Iterable[Path]) -> list[Annotation]:
+    def predict_pages(
+        self,
+        pages: Iterable[Path],
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[Annotation]:
         """Run Magi v2 on the given page image files, return one Annotation each.
 
         Order of ``pages`` is preserved (Magi is run as a single chapter
         batch so its chapter-wide association bookkeeping stays valid, even
         though we throw those associations away).
+
+        That batching is why ``on_progress`` fires only once, at
+        completion: there is no per-page boundary to report from without
+        breaking the chapter-wide association pass. Callers relying on
+        progress for liveness should prefer a per-page detector.
         """
         import torch
 
@@ -175,6 +184,7 @@ class MagiV2Predictor:
         page_list = list(pages)
         if not page_list:
             return []
+        total = len(page_list)
 
         images_rgb: list[np.ndarray] = []
         images_gray: list[np.ndarray] = []
@@ -210,6 +220,9 @@ class MagiV2Predictor:
             if det_size != orig_size:
                 ann = _rescale_annotation(ann, orig_size)
             anns.append(ann)
+        if on_progress is not None:
+            # Chapter-batched, so this is the first and only boundary.
+            on_progress(total, total)
         return anns
 
     def _postprocess(self, boxes: list[Box], gray: np.ndarray) -> list[Box]:

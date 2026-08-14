@@ -15,7 +15,7 @@ thresholds) stay on the concrete classes.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -37,5 +37,24 @@ class Predictor(Protocol):
     def _ensure_loaded(self) -> None:
         """Load model weights + processor. Idempotent."""
 
-    def predict_pages(self, pages: Iterable[Path]) -> list[Annotation]:
-        """Run the detector on each page and return one Annotation per input."""
+    def predict_pages(
+        self,
+        pages: Iterable[Path],
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[Annotation]:
+        """Run the detector on each page and return one Annotation per input.
+
+        ``on_progress(done, total)`` is invoked as pages complete
+        (1-indexed), mirroring ``svr.download.download_chapter``. It
+        exists because detection is the longest phase by far, and
+        without it a caller cannot distinguish "working" from "hung" —
+        which is the whole difficulty of supervising a remote worker.
+
+        **Granularity is detector-dependent.** Detectors that process
+        pages independently report after each one. ``magi_v2`` runs the
+        chapter as a single batch to keep its chapter-wide association
+        bookkeeping valid, so it can only report completion. Callers
+        must treat this as best-effort liveness, not a guarantee of
+        even pacing.
+        """

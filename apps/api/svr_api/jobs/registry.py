@@ -32,6 +32,7 @@ from typing import Any
 
 from svr_api.jobs import keys
 from svr_api.schemas import (
+    CLAIMED_STATES,
     TERMINAL_STATES,
     JobError,
     JobState,
@@ -173,6 +174,48 @@ class JobRegistry:
                 await self._broadcast(job_id, new)
 
             return new
+
+    async def reap_stale(self, max_silence_seconds: float) -> list[str]:
+        """Fail jobs whose worker stopped reporting. Returns the ids reaped.
+
+        Only ``downloading`` / ``detecting`` are considered: those states
+        are set exclusively by a worker that has claimed the job, so
+        silence there means the worker is gone. ``queued`` is excluded
+        on purpose — a queued job legitimately has no owner yet and may
+        wait a long time behind a deep queue.
+
+        This closes the gap the in-memory queue leaves open: a worker
+        killed mid-job (a redeploy is the common case, since the
+        outgoing container can be terminated holding a claim) would
+        otherwise leave the job in a non-terminal state forever, with no
+        visibility timeout to notice. The worker's per-page progress is
+        what makes the silence meaningful — without it, a long
+        detection phase is indistinguishable from a dead worker.
+        """
+        now = datetime.now(timezone.utc)
+        stale = [
+            status.job_id
+            for status in list(self._jobs.values())
+            if status.state in CLAIMED_STATES
+            and (now - status.updated_at).total_seconds() > max_silence_seconds
+        ]
+        for job_id in stale:
+            logger.warning(
+                "registry.reap job_id=%s silent_for=%.0fs",
+                job_id,
+                (now - self._jobs[job_id].updated_at).total_seconds(),
+            )
+            await self.update(
+                job_id,
+                state=JobState.failed,
+                message="The worker processing this chapter stopped responding.",
+                error=JobError(
+                    code="interrupted",
+                    message="Processing was interrupted; submit the chapter again.",
+                ),
+                progress=None,
+            )
+        return stale
 
     def evict(self, job_id: str) -> None:
         """Forget a job whose artifacts are gone from storage.

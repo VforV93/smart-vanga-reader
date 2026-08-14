@@ -130,6 +130,26 @@ class Settings(StorageSettings):
         ),
     )
 
+    # ── Stale job reaping ────────────────────────────────────────
+    # The queue is in-process, so a worker killed mid-job (a redeploy
+    # terminating a container that holds a claim) leaves the job in a
+    # non-terminal state with nothing to finish it. These bound how long
+    # that can go unnoticed. The threshold must exceed the worker's
+    # longest silence, which per-page detection progress keeps small.
+    job_stale_seconds: float = Field(
+        default=180.0,
+        gt=0.0,
+        description=(
+            "Silence after which a claimed job is presumed abandoned and "
+            "failed as `interrupted`."
+        ),
+    )
+    reap_interval_seconds: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="How often to scan for abandoned jobs.",
+    )
+
     # ── Abuse protection ─────────────────────────────────────────
     # The app is public and one submission costs minutes of CPU. These
     # protect the queue (unbounded, in-process memory) and the worker,
