@@ -38,7 +38,7 @@ services:
     image:
       registry_type: DOCR
       repository: web
-      tag: main-5d5b24e
+      tag: main-1cd66ff
     http_port: 8080
     instance_count: 1
     # Serving pre-built static files; nginx idles in single-digit MiB.
@@ -56,7 +56,7 @@ services:
     image:
       registry_type: DOCR
       repository: api
-      tag: main-5d5b24e
+      tag: main-1cd66ff
     http_port: 8080
     # MUST stay 1. The job queue lives in this process's memory
     # (svr_api/jobs/queue.py), so a second instance owns a second queue
@@ -114,7 +114,7 @@ workers:
     image:
       registry_type: DOCR
       repository: worker
-      tag: main-5d5b24e
+      tag: main-1cd66ff
     instance_count: 1
     # Measured peak 801 MiB with the model loaded and a chapter in flight.
     # basic-xs (1 GiB) would run at ~80% utilisation with no headroom for a

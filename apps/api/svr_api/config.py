@@ -153,6 +153,17 @@ class Settings(StorageSettings):
             "rejected with 503 rather than growing the queue without bound."
         ),
     )
+    trusted_proxy_hops: int = Field(
+        default=2,
+        ge=1,
+        description=(
+            "Appending proxies in front of this app; the client IP is read "
+            "that many entries from the right of X-Forwarded-For. Measured "
+            "as 2 on App Platform: Cloudflare appends the client IP, then "
+            "the platform ingress appends Cloudflare's. Wrong values fail "
+            "open — check the chapters.submit log line."
+        ),
+    )
     max_request_bytes: int = Field(
         default=64 * 1024,
         gt=0,

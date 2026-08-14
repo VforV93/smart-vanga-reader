@@ -46,7 +46,7 @@ async def create_chapter(
     queue: JobQueue = request.app.state.queue
     limiter: RateLimiter = request.app.state.submit_limiter
 
-    caller = client_ip(request)
+    caller = client_ip(request, settings.trusted_proxy_hops)
     # Logged on every submission, not just rejections: the forwarding
     # chain is the input the limiter keys on, and getting it wrong fails
     # *open* — silently, with every request looking fine.

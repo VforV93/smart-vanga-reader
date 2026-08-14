@@ -15,7 +15,6 @@ changes, this and the queue move to the same shared store.
 
 from __future__ import annotations
 
-import ipaddress
 import time
 from collections import OrderedDict
 
@@ -27,35 +26,36 @@ from fastapi import Request
 _MAX_TRACKED_CLIENTS = 10_000
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: Request, trusted_hops: int) -> str:
     """Best available identity for the caller.
 
-    ``X-Forwarded-For`` grows left-to-right as it crosses proxies, so the
-    chain looks like ``[maybe-forged…], client, infra, infra``. We scan
-    from the **right** for the first globally-routable address:
+    ``X-Forwarded-For`` grows left-to-right, so with ``n`` appending
+    proxies in front the chain is::
 
-    * Counting a fixed number of hops from the right does not work here.
-      App Platform fronts the app with several router nodes on CGNAT
-      addresses (100.64.0.0/10), and *which* one handles a request
-      varies — so a fixed offset lands on a different key each time and
-      every request gets its own bucket. That is exactly how this was
-      first shipped, and it silently disabled the limit.
-    * Taking the leftmost entry — the usual shortcut — is spoofable: a
-      client can send its own header and the edge appends after it.
-      Scanning from the right passes over any forged prefix.
+        [anything the client sent], <real client>, <proxy1>, … <proxy n-1>
+
+    which puts the real client at index ``-n``. Counting from the right
+    is what makes a forged prefix harmless: a client can prepend
+    whatever it likes and the entry we read is still the one its first
+    trusted proxy observed.
+
+    ``trusted_hops`` is deployment topology, and getting it wrong fails
+    *open* — silently. Measured against the live app, where the chain
+    arrives as ``client, cloudflare-edge``:
+
+    * Cloudflare appends the real client IP;
+    * App Platform's ingress then appends Cloudflare's edge IP.
+
+    Hence the default of 2. Two cheaper-looking rules were tried and both
+    failed: the leftmost entry is client-forgeable, and "rightmost
+    globally-routable address" picks the Cloudflare edge, whose IP is
+    public *and* varies per request — giving every request its own
+    bucket and disabling the limit entirely.
     """
     forwarded = request.headers.get("x-forwarded-for", "")
     hops = [h.strip() for h in forwarded.split(",") if h.strip()]
-    for hop in reversed(hops):
-        try:
-            if ipaddress.ip_address(hop).is_global:
-                return hop
-        except ValueError:
-            continue  # not an address; a proxy put something odd in the chain
-    # No routable address in the chain: a private/CGNAT-only deployment,
-    # or a direct connection. The leftmost hop is the best guess left.
     if hops:
-        return hops[0]
+        return hops[max(0, len(hops) - max(1, trusted_hops))]
     return request.client.host if request.client else "unknown"
 
 

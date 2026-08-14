@@ -200,56 +200,63 @@ class TestStaleCache:
 
 
 class TestClientIdentity:
-    """X-Forwarded-For resolution — where the limiter first went wrong."""
+    """X-Forwarded-For resolution — where the limiter twice went wrong.
 
-    def _ip(self, headers: dict) -> str:
+    Chains below are the ones actually observed against the deployed app:
+    Cloudflare appends the client IP, then App Platform's ingress appends
+    Cloudflare's edge IP, so the client sits two from the right.
+    """
+
+    def _ip(self, headers: dict, hops: int = 2) -> str:
         from starlette.datastructures import Headers
         from svr_api.ratelimit import client_ip
 
         class _Req:
             def __init__(self):
                 self.headers = Headers(headers)
-                self.client = type("C", (), {"host": "10.0.0.1"})()
+                self.client = type("C", (), {"host": "100.127.8.131"})()
 
-        return client_ip(_Req())
+        return client_ip(_Req(), hops)
 
-    def test_ignores_trailing_cgnat_infrastructure(self):
-        """The bug that silently disabled rate limiting in production.
+    def test_observed_production_chain(self):
+        assert self._ip({"x-forwarded-for": "79.34.13.174,172.69.68.176"}) == (
+            "79.34.13.174"
+        )
 
-        App Platform appends its router's CGNAT address, and *which*
-        router varies per request. Keying on the last entry gave every
-        request a fresh bucket, so the limit never fired.
+    def test_varying_edge_ip_resolves_to_one_client(self):
+        """The bug that silently disabled the limit.
+
+        Cloudflare's edge address is public AND differs per request, so
+        any rule keying on the rightmost entry — or on the rightmost
+        *routable* entry — gave every request its own bucket.
         """
-        a = self._ip({"x-forwarded-for": "79.34.13.174, 100.127.8.131"})
-        b = self._ip({"x-forwarded-for": "79.34.13.174, 100.127.7.139"})
-        c = self._ip({"x-forwarded-for": "79.34.13.174, 100.127.1.216"})
-        assert a == b == c == "79.34.13.174"
-
-    def test_handles_a_variable_number_of_hops(self):
-        assert self._ip(
-            {"x-forwarded-for": "79.34.13.174, 10.1.2.3, 100.127.8.131, 192.168.0.9"}
-        ) == "79.34.13.174"
+        seen = {
+            self._ip({"x-forwarded-for": f"79.34.13.174,{edge}"})
+            for edge in ("172.69.68.176", "162.158.129.25", "172.71.114.104")
+        }
+        assert seen == {"79.34.13.174"}
 
     def test_a_forged_prefix_does_not_win(self):
-        """Scanning from the right skips anything the client invented."""
         assert self._ip(
-            {"x-forwarded-for": "8.8.8.8, 79.34.13.174, 100.127.8.131"}
+            {"x-forwarded-for": "1.2.3.4,79.34.13.174,172.70.216.4"}
         ) == "79.34.13.174"
 
-    def test_single_public_entry_is_the_client(self):
+    def test_a_forged_multi_entry_prefix_does_not_win(self):
+        assert self._ip(
+            {"x-forwarded-for": "8.8.8.8, 9.9.9.9,79.34.13.174,172.70.216.4"}
+        ) == "79.34.13.174"
+
+    def test_short_chain_clamps_to_the_leftmost(self):
+        """Fewer hops than configured must not index off the front."""
         assert self._ip({"x-forwarded-for": "79.34.13.174"}) == "79.34.13.174"
 
-    def test_garbage_entries_are_skipped(self):
-        assert self._ip(
-            {"x-forwarded-for": "unknown, 79.34.13.174, 100.127.8.131"}
-        ) == "79.34.13.174"
-
-    def test_private_only_chain_falls_back_to_the_leftmost(self):
-        """A fully internal deployment still needs *some* stable key."""
-        assert self._ip({"x-forwarded-for": "10.1.1.5, 100.127.8.131"}) == "10.1.1.5"
+    def test_single_hop_topology(self):
+        assert self._ip({"x-forwarded-for": "1.2.3.4,79.34.13.174"}, hops=1) == (
+            "79.34.13.174"
+        )
 
     def test_falls_back_to_the_peer_without_the_header(self):
-        assert self._ip({}) == "10.0.0.1"
+        assert self._ip({}) == "100.127.8.131"
 
 
 class TestTokenBucket:
