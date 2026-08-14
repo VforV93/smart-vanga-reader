@@ -213,7 +213,7 @@ export interface components {
             updated_at: string;
             /** Finished At */
             finished_at?: string | null;
-            model: components["schemas"]["ModelInfo"];
+            model?: components["schemas"]["ModelInfo"] | null;
             /** Pipeline Version */
             pipeline_version: string;
             /** State Started At */
@@ -234,9 +234,11 @@ export interface components {
         };
         /**
          * ModelInfo
-         * @description Which detector produced the manifest for this job. Captured at
-         *     submit time so a cached job is traceable back to a model version
-         *     even after upgrades.
+         * @description Which detector produced the manifest for this job.
+         *
+         *     Reported by the worker when it claims the job — the API loads no
+         *     model and could only guess. Recorded so a cached chapter stays
+         *     traceable to the model version that built it, even after upgrades.
          */
         ModelInfo: {
             /**

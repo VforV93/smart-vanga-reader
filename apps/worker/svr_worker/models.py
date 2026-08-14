@@ -1,0 +1,105 @@
+"""Detector construction and CPU thread budgeting.
+
+Moved from the API's lifespan in the worker split — this is now the only
+process that imports torch. Heavy imports stay inside the branches so
+selecting one detector never pays the import cost of the others.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+
+from svr.detect.base import Predictor
+from svr_worker.config import WorkerSettings
+
+logger = logging.getLogger(__name__)
+
+
+def apply_thread_budget(settings: WorkerSettings) -> None:
+    """Pin torch/OpenMP thread counts before any model is loaded.
+
+    Must run before the first torch import that spins up a thread pool —
+    ``torch.set_num_threads`` after the fact is unreliable, and OpenMP
+    reads its env var once. Without this, N concurrent jobs each default
+    to one thread per core and the resulting oversubscription is slower
+    than running them serially (§10 of the deployment note).
+    """
+    threads = str(settings.model_threads)
+    os.environ.setdefault("OMP_NUM_THREADS", threads)
+    os.environ.setdefault("MKL_NUM_THREADS", threads)
+
+    import torch  # heavy import; deliberately inside the function
+
+    torch.set_num_threads(settings.model_threads)
+    logger.info(
+        "worker.threads concurrency=%d model_threads=%d",
+        settings.worker_concurrency,
+        settings.model_threads,
+    )
+
+
+def build_predictor(settings: WorkerSettings) -> Predictor:
+    """Instantiate the configured detector (weights not yet loaded)."""
+    if settings.detector in ("magi_v3", "magi_v3_vanilla"):
+        from svr.detect.magi_v3 import MagiV3Predictor  # heavy import; keep lazy
+
+        adapter = settings.magi_v3_adapter if settings.detector == "magi_v3" else None
+        return MagiV3Predictor(
+            adapter_dir=adapter,
+            device=settings.device,
+            dtype=settings.magi_v3_dtype,
+            num_beams=settings.magi_v3_num_beams,
+        )
+
+    if settings.detector == "magi_v2_ultra":
+        from svr.detect.magi_v2_ultra import MagiV2UltraPredictor  # heavy; keep lazy
+
+        if settings.magi_v2_ultra_weights is None:
+            raise RuntimeError(
+                "SVR_DETECTOR=magi_v2_ultra requires SVR_MAGI_V2_ULTRA_WEIGHTS to "
+                "point at the fine-tuned HF save directory."
+            )
+        return MagiV2UltraPredictor(
+            weights_dir=settings.magi_v2_ultra_weights,
+            device=settings.device,
+            score_threshold=settings.magi_v2_ultra_score_threshold,
+        )
+
+    from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy
+
+    return MagiV2Predictor(device=settings.device, upsample=settings.upsample)
+
+
+async def warm(predictor: Predictor, settings: WorkerSettings) -> None:
+    """Load weights up front so no user waits out the cold start.
+
+    Off-loaded to a thread because it reads ~1 GB and would otherwise
+    block the claim loop.
+    """
+    if not settings.warm_model:
+        logger.info("worker.warmup.skipped detector=%s", settings.detector)
+        return
+    logger.info("worker.warmup.start detector=%s", settings.detector)
+    await asyncio.to_thread(predictor._ensure_loaded)
+    logger.info(
+        "worker.warmup.done detector=%s device=%s",
+        settings.detector,
+        predictor._device,
+    )
+
+
+def describe(predictor: Predictor, settings: WorkerSettings) -> tuple[str, str]:
+    """``(revision, device)`` for the ModelInfo the worker reports.
+
+    ``_device`` is ``None`` until weights load, and magi_v2 stores a str
+    where magi_v3 stores a ``torch.device`` — normalise both.
+    """
+    raw = predictor._device
+    if raw is None:
+        device = settings.device if settings.device in {"cuda", "mps", "cpu"} else "cpu"
+    else:
+        device = getattr(raw, "type", raw)
+    revision = getattr(predictor, "revision", "unknown") or "unknown"
+    return revision, str(device)

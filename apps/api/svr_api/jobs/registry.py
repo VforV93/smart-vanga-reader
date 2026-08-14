@@ -36,7 +36,6 @@ from svr_api.schemas import (
     JobError,
     JobState,
     JobStatus,
-    ModelInfo,
 )
 from svr_api.storage import Storage
 
@@ -94,7 +93,6 @@ class JobRegistry:
         *,
         job_id: str,
         source_url: str,
-        model: ModelInfo,
         pipeline_version: str,
     ) -> JobStatus:
         """Create a fresh job entry (in-memory + durable ``status.json``).
@@ -118,7 +116,6 @@ class JobRegistry:
                 created_at=now,
                 updated_at=now,
                 state_started_at=now,
-                model=model,
                 pipeline_version=pipeline_version,
             )
             self._jobs[job_id] = status

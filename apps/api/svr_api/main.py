@@ -2,19 +2,23 @@
 
 Boots the app with:
     * settings loaded from env / .env
-    * the configured detector (SVR_DETECTOR — magi_v2, magi_v2_ultra,
-      magi_v3, or magi_v3_vanilla) warmed up in the lifespan (per §4.6
-      of the design doc) so the first user request pays no cold-start cost
+    * artifact storage (local disk or DigitalOcean Spaces)
+    * the job registry, recovered from storage
+    * the queue workers claim from
     * CORS middleware (dev only; prod is same-origin)
     * a ``/healthz`` endpoint
 
-Routes are added in subsequent tasks. This file stays lean — its job
-is orchestration, not endpoint logic.
+**No model is loaded here.** Inference lives in ``apps/worker``, which
+means this process never imports torch — a small, fast-booting container
+that can be redeployed without touching the ML environment (§18 of the
+deployment note). Jobs are enqueued and a worker claims them over
+``/internal/*``.
+
+This file stays lean — its job is orchestration, not endpoint logic.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -23,10 +27,11 @@ import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from svr.detect.base import Predictor
-from svr_api.config import Settings, get_settings
+from svr_api.config import get_settings
+from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
 from svr_api.routes import chapters as chapters_routes
+from svr_api.routes import internal as internal_routes
 from svr_api.routes import jobs as jobs_routes
 from svr_api.storage import build_storage
 
@@ -58,17 +63,19 @@ _configure_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    if not settings.internal_token:
+        raise RuntimeError(
+            "SVR_INTERNAL_TOKEN is required — it guards the /internal/* endpoints "
+            "workers claim jobs from. Generate one with `openssl rand -hex 32` and "
+            "set the same value on the API and the worker."
+        )
+
     logger.info(
         "api.startup",
         storage=settings.storage,
         storage_prefix=settings.storage_prefix,
         data_dir=str(settings.data_dir),
-        device=settings.device,
     )
-
-    # Scratch is local regardless of backend — the pipeline hands real
-    # paths to svr.download and the detectors.
-    settings.scratch_dir.mkdir(parents=True, exist_ok=True)
 
     storage = build_storage(settings)
     app.state.storage = storage
@@ -77,63 +84,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     registry.load_from_storage()  # non-terminal jobs → failed(interrupted), §4.11
     app.state.registry = registry
 
-    predictor = await _build_predictor(settings)
-    app.state.predictor = predictor
+    app.state.queue = InMemoryQueue()
     app.state.settings = settings
 
     yield
 
     logger.info("api.shutdown")
-
-
-async def _build_predictor(settings: Settings) -> Predictor:
-    """Instantiate the configured predictor and (optionally) preload weights.
-
-    Preloading is off-loaded to a worker thread because it reads a ~1 GB
-    model and would otherwise block the event loop.
-    """
-    predictor: Predictor
-    if settings.detector in ("magi_v3", "magi_v3_vanilla"):
-        from svr.detect.magi_v3 import MagiV3Predictor  # heavy import; keep lazy
-
-        adapter = (
-            settings.magi_v3_adapter if settings.detector == "magi_v3" else None
-        )
-        predictor = MagiV3Predictor(
-            adapter_dir=adapter,
-            device=settings.device,
-            dtype=settings.magi_v3_dtype,
-            num_beams=settings.magi_v3_num_beams,
-        )
-    elif settings.detector == "magi_v2_ultra":
-        from svr.detect.magi_v2_ultra import MagiV2UltraPredictor  # heavy import; keep lazy
-
-        if settings.magi_v2_ultra_weights is None:
-            raise RuntimeError(
-                "SVR_DETECTOR=magi_v2_ultra requires SVR_MAGI_V2_ULTRA_WEIGHTS to point "
-                "at the fine-tuned HF save directory."
-            )
-        predictor = MagiV2UltraPredictor(
-            weights_dir=settings.magi_v2_ultra_weights,
-            device=settings.device,
-            score_threshold=settings.magi_v2_ultra_score_threshold,
-        )
-    else:
-        from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy
-
-        predictor = MagiV2Predictor(device=settings.device, upsample=settings.upsample)
-
-    if settings.warm_model:
-        logger.info(
-            "model.warmup.start", detector=settings.detector, device=settings.device
-        )
-        await asyncio.to_thread(predictor._ensure_loaded)
-        logger.info(
-            "model.warmup.done", detector=settings.detector, device=predictor._device
-        )
-    else:
-        logger.info("model.warmup.skipped", detector=settings.detector)
-    return predictor
 
 
 def create_app() -> FastAPI:
@@ -158,6 +114,7 @@ def create_app() -> FastAPI:
 
     app.include_router(chapters_routes.router)
     app.include_router(jobs_routes.router)
+    app.include_router(internal_routes.router)
 
     return app
 

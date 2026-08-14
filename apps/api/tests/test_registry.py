@@ -13,13 +13,8 @@ from svr_api.schemas import (
     JobProgress,
     JobState,
     JobStatus,
-    ModelInfo,
 )
 from svr_api.storage import LocalStorage
-
-
-def _model_info() -> ModelInfo:
-    return ModelInfo(name="magi_v2", revision="abc1234", device="mps")
 
 
 @pytest.fixture
@@ -35,7 +30,6 @@ class TestCreate:
         status = await registry.create(
             job_id="abc123",
             source_url="https://mangakatana.com/manga/x.1/c1",
-            model=_model_info(),
             pipeline_version="0.0.1",
         )
         assert status.state == JobState.queued
@@ -55,7 +49,6 @@ class TestCreate:
         kwargs = dict(
             job_id="dup",
             source_url="https://mangakatana.com/manga/x.1/c1",
-            model=_model_info(),
             pipeline_version="0.0.1",
         )
         await registry.create(**kwargs)
@@ -68,7 +61,6 @@ class TestUpdate:
         return await registry.create(
             job_id="job1",
             source_url="https://mangakatana.com/manga/x.1/c1",
-            model=_model_info(),
             pipeline_version="0.0.1",
         )
 
@@ -131,7 +123,6 @@ class TestStateTimings:
         return await registry.create(
             job_id="timings",
             source_url="https://mangakatana.com/manga/x.1/c1",
-            model=_model_info(),
             pipeline_version="0.0.1",
         )
 
@@ -187,7 +178,6 @@ class TestInterruptionFreezesDuration:
         await reg1.create(
             job_id="int1",
             source_url="https://mangakatana.com/manga/x.1/c1",
-            model=_model_info(),
             pipeline_version="0.0.1",
         )
         await reg1.update("int1", state=JobState.downloading, message="…")
@@ -207,7 +197,6 @@ class TestSubscribe:
         return await registry.create(
             job_id="jobsse",
             source_url="https://mangakatana.com/manga/x.1/c1",
-            model=_model_info(),
             pipeline_version="0.0.1",
         )
 
@@ -287,7 +276,6 @@ class TestLoadFromStorage:
         await reg1.create(
             job_id="ready1",
             source_url="https://mangakatana.com/manga/x.1/c1",
-            model=_model_info(),
             pipeline_version="0.0.1",
         )
         await reg1.update("ready1", state=JobState.ready, message="Ready!")
@@ -303,7 +291,6 @@ class TestLoadFromStorage:
         await reg1.create(
             job_id="mid",
             source_url="https://mangakatana.com/manga/x.1/c1",
-            model=_model_info(),
             pipeline_version="0.0.1",
         )
         await reg1.update("mid", state=JobState.downloading, message="…")

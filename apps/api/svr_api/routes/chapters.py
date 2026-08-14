@@ -19,9 +19,9 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from svr.download.mangakatana import InvalidUrlError
 from svr_api.jobs import keys
 from svr_api.jobs.ids import job_id_for, normalize_url
+from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
-from svr_api.jobs.runner import run_pipeline
-from svr_api.schemas import CreateChapterRequest, JobStatus, Manifest, ModelInfo
+from svr_api.schemas import CreateChapterRequest, JobStatus, Manifest, QueuedJob
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +36,7 @@ async def create_chapter(
 ) -> JobStatus:
     registry: JobRegistry = request.app.state.registry
     settings = request.app.state.settings
-    predictor = request.app.state.predictor
-    run_impl = getattr(request.app.state, "run_pipeline", run_pipeline)  # test hook
+    queue: JobQueue = request.app.state.queue
 
     try:
         normalized = normalize_url(str(payload.url), settings.allowed_hosts)
@@ -57,44 +56,20 @@ async def create_chapter(
             response.status_code = 200  # cache hit / join in-flight
             return existing
 
-        # ModelInfo.device is a concrete choice; the predictor resolves
-        # "auto" only after weights are loaded. When the model hasn't been
-        # warmed (dev with SVR_WARM_MODEL=false), fall back to "cpu" as a
-        # placeholder — the field is metadata, not a runtime knob.
-        raw_device = predictor._device
-        if raw_device is None:
-            resolved_device = (
-                settings.device if settings.device in {"cuda", "mps", "cpu"} else "cpu"
-            )
-        else:
-            # magi_v2 stores a str; magi_v3 stores a torch.device.
-            resolved_device = getattr(raw_device, "type", raw_device)
-        model_info = ModelInfo(
-            name=settings.detector,
-            revision=getattr(predictor, "revision", "unknown") or "unknown",
-            device=resolved_device,
-        )
         try:
             pipeline_version = importlib.metadata.version("smart-vanga-reader")
         except importlib.metadata.PackageNotFoundError:
             pipeline_version = "unknown"
 
+        # `model` is left unset: this process loads no detector, so the
+        # only honest answer comes from the worker that claims the job.
         status = await registry.create(
             job_id=job_id,
             source_url=normalized,
-            model=model_info,
             pipeline_version=pipeline_version,
         )
 
-    asyncio.create_task(
-        run_impl(
-            job_id=job_id,
-            source_url=normalized,
-            registry=registry,
-            predictor=predictor,
-            scratch_root=settings.scratch_dir,
-        )
-    )
+    await queue.put(QueuedJob(job_id=job_id, source_url=normalized))
     response.status_code = 202
     return status
 

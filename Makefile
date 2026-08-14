@@ -1,8 +1,8 @@
 # Smart Vanga Reader — dev orchestration.
 #
 # One-shot commands the humans use most:
-#   make install    # bring both apps to a runnable state
-#   make dev        # start api + web together (Ctrl+C stops both)
+#   make install    # bring every app to a runnable state
+#   make dev        # start api + worker + web together (Ctrl+C stops all)
 #   make test       # run every test suite in the repo
 #   make codegen    # regenerate frontend types from FastAPI's OpenAPI schema
 #
@@ -10,8 +10,8 @@
 # test-api, test-svr, build-web, etc.).
 
 .PHONY: help install install-python install-web \
-        dev dev-api dev-web \
-        test test-svr test-api build-web \
+        dev dev-api dev-worker dev-web \
+        test test-svr test-api test-worker build-web \
         codegen fmt clean
 
 PY := .venv/bin/python
@@ -24,19 +24,21 @@ help:  ## Print available targets.
 
 install: install-python install-web  ## Install everything needed to run and test.
 
-install-python:  ## Install the svr + api Python packages (editable) into .venv.
+install-python:  ## Install the svr + api + worker Python packages (editable) into .venv.
 	$(PIP) install -e '.[detect]'
 	$(PIP) install -e apps/api
+	$(PIP) install -e apps/worker
 
 install-web:  ## Install frontend deps (npm-compatible; bun install also works).
 	cd apps/web && npm install
 
 # ── Dev servers ──────────────────────────────────────────────────────────
 
-dev:  ## Run api + web together. Ctrl+C stops both.
+dev:  ## Run api + worker + web together. Ctrl+C stops all three.
 	@bash -c ' \
 	  trap "kill 0" SIGINT SIGTERM EXIT; \
 	  $(MAKE) --no-print-directory dev-api & \
+	  $(MAKE) --no-print-directory dev-worker & \
 	  $(MAKE) --no-print-directory dev-web & \
 	  wait \
 	'
@@ -44,18 +46,26 @@ dev:  ## Run api + web together. Ctrl+C stops both.
 dev-api:  ## uvicorn on :8000 with autoreload.
 	cd apps/api && ../../$(PY) -m uvicorn svr_api.main:app --reload --port 8000
 
+dev-worker:  ## ML worker: claims jobs from the api on :8000.
+	cd apps/worker && ../../$(PY) -m svr_worker.main
+
 dev-web:  ## Vite dev server on :5173.
 	cd apps/web && npm run dev
 
 # ── Tests ────────────────────────────────────────────────────────────────
 
-test: test-svr test-api  ## Run every test suite.
+# The three suites can NEVER share one pytest invocation: each app has its
+# own tests/ package, and same-named packages collide during collection.
+test: test-svr test-api test-worker  ## Run every test suite (separately).
 
 test-svr:  ## Root-level svr tests (labels, reader, mangakatana connector).
 	$(PY) -m pytest tests -q
 
-test-api:  ## FastAPI service tests (registry, endpoints, SSE).
+test-api:  ## FastAPI service tests (registry, storage, endpoints, SSE, queue).
 	$(PY) -m pytest apps/api/tests -q
+
+test-worker:  ## ML worker tests (api client, claim loop).
+	$(PY) -m pytest apps/worker/tests -q
 
 # ── Frontend ─────────────────────────────────────────────────────────────
 
