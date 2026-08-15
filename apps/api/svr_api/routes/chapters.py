@@ -171,14 +171,26 @@ _ALLOWED_IMAGE_SUFFIXES = frozenset({".webp", ".jpg", ".jpeg", ".png"})
 @router.get(
     "/chapters/{job_id}/manifest",
     response_model=Manifest,
-    responses={409: {"description": "Job exists but is not ready yet."}},
+    responses={409: {"description": "Job exists but has published no manifest."}},
 )
 async def get_manifest(job_id: str, request: Request):
+    """Serve the chapter manifest, complete or not.
+
+    The gate is "has a manifest been published", not "is the job ready".
+    The worker republishes after every detection batch, and a manifest
+    with ``complete: false`` is exactly what the reader needs to open the
+    chapter early and fill it in as batches land (§4.7).
+
+    A ``failed`` job is refused even if it published partial batches: its
+    manifest can never complete, and 409-with-status is how the client
+    learns to stop polling and show the error instead.
+    """
     registry: JobRegistry = request.app.state.registry
     status = await registry.fetch(job_id)
     if status is None:
         raise HTTPException(status_code=404, detail="job not found")
-    if status.state.value != "ready":
+
+    def _conflict() -> JSONResponse:
         # Return the current status so the client can react (e.g. re-open SSE).
         return JSONResponse(
             status_code=409,
@@ -188,11 +200,18 @@ async def get_manifest(job_id: str, request: Request):
             },
         )
 
+    if status.state == JobState.failed:
+        return _conflict()
+
     try:
         raw_bytes = await asyncio.to_thread(
             registry.storage.get_bytes, keys.manifest_key(job_id)
         )
     except KeyError as e:
+        if status.state != JobState.ready:
+            # Still downloading, or detecting its first batch — nothing
+            # has been published yet. Normal, and not an error.
+            return _conflict()
         # The job says ready but its artifacts are gone — swept, or
         # deleted by hand. Forget it rather than serving a 500 forever:
         # 404 is the truth, and eviction lets a re-submit rebuild it.
@@ -206,7 +225,11 @@ async def get_manifest(job_id: str, request: Request):
     # stays relative so the standalone `svr-reader serve` CLI keeps
     # working.
     raw["pages_base"] = f"/chapters/{job_id}/pages"
-    return JSONResponse(content=raw)
+    # An incomplete manifest is re-fetched on a timer by the reader, and
+    # the URL never changes — so it must not be served from a heuristic
+    # browser cache, or the chapter would appear to stop filling in.
+    headers = {"Cache-Control": "no-store"} if not raw.get("complete", True) else None
+    return JSONResponse(content=raw, headers=headers)
 
 
 @router.get("/chapters/{job_id}/pages/{filename}")

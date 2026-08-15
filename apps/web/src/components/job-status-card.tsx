@@ -9,8 +9,21 @@ import type { JobError, JobState, JobStatus } from "@/types/api";
 
 interface JobStatusCardProps {
   jobId: string;
-  onReady: (jobId: string) => void;
+  /** Fired once the chapter can be opened — see `isOpenable`. */
+  onOpenable: (jobId: string) => void;
   onFailed: (err: JobError, jobId: string) => void;
+}
+
+/**
+ * Whether the reader can be opened on this job yet.
+ *
+ * Detection runs in batches and republishes the manifest after each one,
+ * so the chapter becomes readable at the *first* batch rather than the
+ * last. Waiting for `ready` here would throw away the entire point of
+ * batching: the reader fills in the remaining pages by itself.
+ */
+function isOpenable(status: JobStatus): boolean {
+  return status.state === "ready" || (status.batches?.current ?? 0) > 0;
 }
 
 const STAGES: { state: JobState; label: string }[] = [
@@ -28,18 +41,19 @@ const ORDER: Record<JobState, number> = {
   failed: 3, // failed replaces whatever stage was in flight
 };
 
-export function JobStatusCard({ jobId, onReady, onFailed }: JobStatusCardProps) {
+export function JobStatusCard({ jobId, onOpenable, onFailed }: JobStatusCardProps) {
   const status = useJobEvents(jobId);
 
   useEffect(() => {
     if (!status) return;
-    if (status.state === "ready") onReady(status.job_id);
     if (status.state === "failed" && status.error) {
       onFailed(status.error, status.job_id);
+      return;
     }
+    if (isOpenable(status)) onOpenable(status.job_id);
     // The parent tears this component down on either transition, so
     // re-firing is not a concern in practice.
-  }, [status, onReady, onFailed]);
+  }, [status, onOpenable, onFailed]);
 
   return (
     <Card>
@@ -66,12 +80,22 @@ function ProgressBlock({ status }: { status: JobStatus | null }) {
   const p = status?.progress;
   if (!p || p.total === 0) return null;
   const pct = Math.min(100, Math.round((p.current / p.total) * 100));
+  const b = status?.batches;
   return (
     <div className="space-y-1">
       <Progress value={pct} />
-      <p className="text-right text-xs tabular-nums text-muted-foreground">
-        {p.current} / {p.total}
-      </p>
+      <div className="flex justify-between text-xs tabular-nums text-muted-foreground">
+        {/* The chapter opens on the first batch, so say so rather than
+            letting the page counter imply a wait for all of them. */}
+        <span>
+          {b && b.total > 0
+            ? `batch ${Math.min(b.current + 1, b.total)} / ${b.total}`
+            : ""}
+        </span>
+        <span>
+          {p.current} / {p.total}
+        </span>
+      </div>
     </div>
   );
 }

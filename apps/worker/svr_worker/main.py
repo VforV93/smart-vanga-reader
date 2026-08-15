@@ -79,6 +79,7 @@ async def run_forever(
                 storage=storage,
                 predictor=predictor,
                 scratch_root=settings.scratch_dir,
+                batch_size=settings.detect_batch_size,
             )
         except Exception:
             # run_job handles its own failures, so reaching here means

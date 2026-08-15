@@ -1,11 +1,21 @@
-"""Pipeline execution: download → detect → build manifest.
+"""Pipeline execution: download → detect in batches → publish manifest.
 
-Moved out of the API in the worker split. The stages are unchanged; what
-changed is where progress goes — updates are pushed to the API over
-:class:`~svr_worker.client.ApiClient` instead of mutating a registry in
-the same process. The API applies them through the same
-``registry.update`` as before, so persistence, throttling, and SSE
-fan-out behave identically.
+Moved out of the API in the worker split. Updates are pushed to the API
+over :class:`~svr_worker.client.ApiClient` instead of mutating a registry
+in the same process; the API applies them through the same
+``registry.update``, so persistence, throttling, and SSE fan-out behave
+identically.
+
+**Why detection is batched.** The download is quick and whole-chapter —
+a reader can't start without the images anyway. Detection is the long
+pole, and it used to be one opaque block: nothing was readable until the
+last page was panelled. Now pages are detected ``detect_batch_size`` at a
+time and the manifest is republished after each batch, so the chapter
+becomes openable once the *first* batch lands and fills in underneath the
+reader as the rest arrive. A manifest naming every page (pending ones
+included) goes up as soon as the download finishes, which is what lets
+the reader show the real chapter length and a placeholder per page from
+the very first fetch. See :func:`svr.reader.manifest.build_manifest`.
 
 **Scratch vs storage.** ``svr.download`` and the detectors work in real
 files, so each job gets a local scratch directory. Scratch is disposable
@@ -36,6 +46,7 @@ from svr_api.storage import Storage
 
 from svr.detect.base import Predictor
 from svr.download import mangakatana as mk
+from svr.reader.manifest import PAGE_SUFFIXES
 from svr_worker.client import ApiClient
 
 logger = logging.getLogger(__name__)
@@ -49,6 +60,7 @@ async def run_job(
     storage: Storage,
     predictor: Predictor,
     scratch_root: Path,
+    batch_size: int,
 ) -> None:
     """Run the full pipeline for one job.
 
@@ -64,8 +76,11 @@ async def run_job(
 
     try:
         await _do_download(job_id, source_url, scratch, client, storage)
-        await _do_detect(job_id, scratch, client, storage, predictor)
-        await _do_manifest(job_id, scratch, storage)
+        # Publish before a single page is detected: an all-pending
+        # manifest is what tells the reader how long the chapter is and
+        # where each placeholder goes.
+        await asyncio.to_thread(_publish_manifest, job_id, scratch, storage, batch_size)
+        await _do_detect(job_id, scratch, client, storage, predictor, batch_size)
 
         await client.report(
             job_id,
@@ -162,10 +177,21 @@ async def _do_detect(
     client: ApiClient,
     storage: Storage,
     predictor: Predictor,
+    batch_size: int,
 ) -> None:
+    """Detect page batches, republishing the manifest after each one.
+
+    Each batch is a self-contained unit of readable progress: predict →
+    upload its predictions → rebuild and upload the manifest → report.
+    The manifest upload is what makes the batch visible to a reader, so
+    it happens before the status report rather than after — a client told
+    "batch 2 is done" must never race ahead of the artifact that says so.
+    """
     pages_dir = scratch / "pages"
     preds_dir = scratch / "preds"
+    preds_dir.mkdir(parents=True, exist_ok=True)
     pages = _collect_pages(pages_dir)
+    batches = [pages[i : i + batch_size] for i in range(0, len(pages), batch_size)]
 
     await client.report(
         job_id,
@@ -173,12 +199,14 @@ async def _do_detect(
             state=JobState.detecting,
             message=f"Detecting panels and speech balloons across {len(pages)} pages…",
             progress=JobProgress(current=0, total=len(pages)),
+            batches=JobProgress(current=0, total=len(batches)),
         ),
     )
 
     loop = asyncio.get_running_loop()
+    done_pages = 0
 
-    def _on_page(done: int, total: int) -> None:
+    def _on_page(done_in_batch: int, _total_in_batch: int) -> None:
         # Same marshalling as the download stage: the detector calls this
         # from the worker thread, so hop back onto the loop and block
         # until it lands rather than queueing unbounded requests.
@@ -186,58 +214,85 @@ async def _do_detect(
         # This is not only cosmetic. Detection is by far the longest
         # phase, and without a heartbeat a job that is working looks
         # exactly like one whose worker died — which is what makes
-        # orphaned jobs undetectable.
+        # orphaned jobs undetectable. Counts are rebased onto the whole
+        # chapter, since the detector only knows about its own batch.
+        current = done_pages + done_in_batch
         fut = asyncio.run_coroutine_threadsafe(
             client.report(
                 job_id,
                 JobStatusUpdate(
-                    message=f"Detecting page {done} of {total}…",
-                    progress=JobProgress(current=done, total=total),
+                    message=f"Detecting page {current} of {len(pages)}…",
+                    progress=JobProgress(current=current, total=len(pages)),
                 ),
             ),
             loop=loop,
         )
         fut.result()
 
-    def _run() -> None:
+    def _run_batch(batch: list[Path]) -> None:
         from svr.detect.io import write_predictions
 
-        anns = predictor.predict_pages(pages, on_progress=_on_page)
-        write_predictions(anns, preds_dir)
-        _upload_dir(storage, preds_dir, keys.preds_prefix(job_id))
+        anns = predictor.predict_pages(batch, on_progress=_on_page)
+        written = write_predictions(anns, preds_dir)
+        for path in written:
+            storage.put_file(f"{keys.preds_prefix(job_id)}{path.name}", path)
 
-    await asyncio.to_thread(_run)
+    for n, batch in enumerate(batches, start=1):
+        await asyncio.to_thread(_run_batch, batch)
+        done_pages += len(batch)
+        await asyncio.to_thread(_publish_manifest, job_id, scratch, storage, batch_size)
+        await client.report(
+            job_id,
+            JobStatusUpdate(
+                message=(
+                    f"Panelled {done_pages} of {len(pages)} pages "
+                    f"— batch {n} of {len(batches)}."
+                ),
+                progress=JobProgress(current=done_pages, total=len(pages)),
+                batches=JobProgress(current=n, total=len(batches)),
+            ),
+        )
     # Any detector crash propagates to the general Exception handler in
     # run_job (→ error code "internal"). The dedicated "detect_failed"
     # code stays reserved for future finer-grained classification.
 
 
-async def _do_manifest(job_id: str, scratch: Path, storage: Storage) -> None:
-    def _run() -> None:
-        from svr.reader.manifest import build_manifest, write_manifest
+def _publish_manifest(
+    job_id: str, scratch: Path, storage: Storage, batch_size: int
+) -> None:
+    """Rebuild the manifest from whatever has been detected and upload it.
 
-        manifest = build_manifest(
-            pred_dir=scratch / "preds",
-            pages_dir=scratch / "pages",
-            pages_base="pages",
-        )
-        path = write_manifest(manifest, scratch / "manifest.json")
-        storage.put_file(keys.manifest_key(job_id), path, "application/json")
+    Blocking; call via ``asyncio.to_thread``. Rebuilt from scratch each
+    time rather than patched, so the filler-page heuristic and reading
+    order are always derived from the full set of predictions on hand.
+    """
+    from svr.reader.manifest import build_manifest, write_manifest
 
-    await asyncio.to_thread(_run)
+    manifest = build_manifest(
+        pred_dir=scratch / "preds",
+        pages_dir=scratch / "pages",
+        pages_base="pages",
+        batch_size=batch_size,
+    )
+    path = write_manifest(manifest, scratch / "manifest.json")
+    storage.put_file(keys.manifest_key(job_id), path, "application/json")
 
 
 # ── internals ────────────────────────────────────────────────────────────
 
 
-_PAGE_SUFFIXES = frozenset({".webp", ".jpg", ".jpeg", ".png"})
-
-
 def _collect_pages(pages_dir: Path) -> list[Path]:
+    """Chapter pages in reading order.
+
+    Must agree with the page list ``build_manifest`` derives from the
+    same directory, or a page would be detected but never appear in the
+    manifest (or worse, stay pending forever) — hence the shared
+    ``PAGE_SUFFIXES``.
+    """
     return sorted(
         p
         for p in pages_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in _PAGE_SUFFIXES
+        if p.is_file() and p.suffix.lower() in PAGE_SUFFIXES
     )
 
 

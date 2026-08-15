@@ -72,6 +72,105 @@ class TestManifest:
         assert m["pages"][0]["image"] == "001.webp"
 
 
+class TestPartialManifest:
+    """A detecting job serves whatever batches have landed.
+
+    This is what lets the reader open a chapter mid-detection instead of
+    waiting for the last page — the gate is "a manifest exists", not
+    "the job is ready".
+    """
+
+    def test_served_while_still_detecting(self, api_client: TestClient):
+        job_id = _create_job(api_client)
+        _seed_partial(api_client, job_id)
+
+        r = api_client.get(f"/chapters/{job_id}/manifest")
+        assert r.status_code == 200
+        m = r.json()
+        assert m["complete"] is False
+        assert [p.get("pending", False) for p in m["pages"]] == [False, True]
+        assert m["pages_base"] == f"/chapters/{job_id}/pages"
+
+    def test_incomplete_manifests_are_not_cacheable(self, api_client: TestClient):
+        """The reader re-fetches the same URL on a timer.
+
+        A heuristically-cached response would freeze the chapter at the
+        batch it first saw.
+        """
+        job_id = _create_job(api_client)
+        _seed_partial(api_client, job_id)
+        r = api_client.get(f"/chapters/{job_id}/manifest")
+        assert r.headers["cache-control"] == "no-store"
+
+    def test_409_while_detecting_with_nothing_published_yet(
+        self, api_client: TestClient
+    ):
+        job_id = _create_job(api_client)
+        registry: JobRegistry = api_client.app.state.registry
+        asyncio.run(
+            registry.update(job_id, state=JobState.detecting, message="Detecting…")
+        )
+        r = api_client.get(f"/chapters/{job_id}/manifest")
+        assert r.status_code == 409
+        assert r.json()["status"]["state"] == "detecting"
+
+    def test_failed_job_is_refused_even_with_partial_batches(
+        self, api_client: TestClient
+    ):
+        """A failed job's manifest can never complete.
+
+        Serving it would leave the reader polling forever instead of
+        showing the error.
+        """
+        job_id = _create_job(api_client)
+        _seed_partial(api_client, job_id)
+        registry: JobRegistry = api_client.app.state.registry
+        asyncio.run(
+            registry.update(job_id, state=JobState.failed, message="Detection died.")
+        )
+
+        r = api_client.get(f"/chapters/{job_id}/manifest")
+        assert r.status_code == 409
+        assert r.json()["status"]["state"] == "failed"
+
+
+def _seed_partial(api_client: TestClient, job_id: str) -> None:
+    """Two-page chapter with only the first page detected, job still running."""
+    registry: JobRegistry = api_client.app.state.registry
+    registry.storage.put_bytes(
+        keys.manifest_key(job_id),
+        json.dumps(
+            {
+                "chapter": "1",
+                "pages_base": "pages",
+                "complete": False,
+                "batch_size": 1,
+                "pages": [
+                    {
+                        "image": "001.webp",
+                        "width": 800,
+                        "height": 1200,
+                        "panels": [],
+                        "boxes": [],
+                    },
+                    {
+                        "image": "002.webp",
+                        "width": 800,
+                        "height": 1200,
+                        "panels": [],
+                        "boxes": [],
+                        "pending": True,
+                    },
+                ],
+            }
+        ).encode(),
+        "application/json",
+    )
+    asyncio.run(
+        registry.update(job_id, state=JobState.detecting, message="Detecting…")
+    )
+
+
 class TestPageImage:
     def test_404_unknown_job(self, api_client: TestClient):
         r = api_client.get("/chapters/nope/pages/001.webp")

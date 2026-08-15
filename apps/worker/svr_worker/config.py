@@ -82,6 +82,16 @@ class WorkerSettings(StorageSettings):
         le=4.0,
         description="MagiV2Predictor upsample factor (ignored for v3/ultra).",
     )
+    detect_batch_size: int = Field(
+        default=5,
+        ge=1,
+        description=(
+            "Pages detected per batch. The manifest is republished after "
+            "each batch, so this is how long a reader waits before the "
+            "chapter opens — and how coarse the progress bar looks. Small "
+            "batches open sooner but pay the per-call overhead more often."
+        ),
+    )
     magi_v2_ultra_weights: Path | None = Field(
         default=Path("models/finetune/magi-v2-ultra-merged-v2/step-12000"),
         description=(

@@ -5,6 +5,8 @@ The manifest is what the static HTML reader consumes. Shape::
     {
       "chapter": "chapter-1",
       "pages_base": "pages",          # relative path from manifest to images dir
+      "complete": true,               # false while pages are still being detected
+      "batch_size": 5,                # pages per detection batch
       "pages": [
         {
           "image": "001.webp",
@@ -41,6 +43,15 @@ Two kinds of geometry come out of here, and the split is the whole point:
 that also appear in a panel's ``texts``, so the reader can render the
 unordered remainder as ``[b for b in boxes if not b["reveal"]]`` without
 re-deriving anything.
+
+**Partial manifests.** The page list is driven by ``pages_dir``, not by
+``pred_dir``. A page the detector has not reached yet is still emitted —
+real dimensions, no panels or boxes — and flagged ``"pending": true``.
+That is what lets the reader open a chapter after the *first* batch of
+pages is detected instead of after the last: it knows the chapter's true
+length immediately, renders what is ready, and holds a placeholder in
+the right position for what is not. ``complete`` is false while any
+pending page remains, which is the reader's signal to keep re-fetching.
 """
 
 from __future__ import annotations
@@ -48,9 +59,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from PIL import Image
+
 from svr.core.geometry import containment
 from svr.core.order import assign_texts_with_bridges, order_panels
 from svr.core.schema import Annotation, Box, load_dir
+
+# Image extensions treated as chapter pages. Shared with the worker's
+# pipeline so the page list it hands the detector and the page list this
+# module builds the manifest from can never disagree.
+PAGE_SUFFIXES = frozenset({".webp", ".jpg", ".jpeg", ".png"})
 
 # Classes that can carry a discrete utterance the reader reveals one at a
 # time. ``sfx`` is deliberately absent: onomatopoeia is painted into the
@@ -75,48 +93,71 @@ def build_manifest(
     *,
     pages_base: str = "pages",
     chapter: str | None = None,
+    batch_size: int | None = None,
 ) -> dict:
     """Read a predictions dir and produce a reader manifest dict.
+
+    Every image in ``pages_dir`` becomes a page entry, in filename order.
+    Images that ``pred_dir`` has no predictions for yet are emitted as
+    pending placeholders (see the module docstring), so calling this
+    repeatedly as batches land yields a manifest that grows in place
+    without ever changing its length or page order.
 
     Filler pages (title / index / credits) are auto-flagged from panel
     counts at the chapter boundaries — see :func:`detect_filler_pages`.
 
     Args:
         pred_dir: directory of prediction JSON files.
-        pages_dir: directory of source page images (used to filter to pages
-            that actually exist and preserve their basenames).
+        pages_dir: directory of source page images. Drives the page list
+            and preserves their basenames.
         pages_base: relative path the reader will use to fetch images.
         chapter: optional label to embed in the manifest.
+        batch_size: pages per detection batch, reported so the reader can
+            render batch progress. ``None`` means the whole chapter was
+            detected in one go — the ``svr-reader build`` CLI path, where
+            detection has already finished by the time we get here.
     """
-    preds = load_dir(pred_dir, kind="predictions")
+    preds = load_dir(pred_dir, kind="predictions") if pred_dir.is_dir() else {}
 
-    image_names_on_disk = {p.name for p in pages_dir.iterdir() if p.is_file()}
-    ordered: list[tuple[str, Annotation]] = []
-    for image_name in sorted(preds):
-        if image_name not in image_names_on_disk:
-            continue
-        ordered.append((image_name, preds[image_name]))
+    image_names = sorted(
+        p.name
+        for p in pages_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in PAGE_SUFFIXES
+    )
+    detected = [(name, preds[name]) for name in image_names if name in preds]
+    complete = len(detected) == len(image_names)
 
+    # Only the detected prefix has panel counts to reason about, and the
+    # back-matter rule needs the real last page — which we don't have
+    # until every batch has landed.
     panel_counts = [
-        sum(1 for b in ann.boxes if b.cls == "panel") for _, ann in ordered
+        sum(1 for b in ann.boxes if b.cls == "panel") for _, ann in detected
     ]
-    skip_pages = detect_filler_pages(panel_counts)
+    skip_pages = detect_filler_pages(panel_counts, closed=complete)
 
     pages: list[dict] = []
-    for idx, (image_name, ann) in enumerate(ordered, start=1):
+    detected_idx = 0
+    for image_name in image_names:
+        ann = preds.get(image_name)
+        if ann is None:
+            pages.append(_pending_entry(pages_dir / image_name))
+            continue
+        detected_idx += 1
         entry = _page_entry(image_name, ann)
-        if idx in skip_pages:
+        if detected_idx in skip_pages:
             entry["skip"] = True
         pages.append(entry)
 
     return {
         "chapter": chapter or pages_dir.name,
         "pages_base": pages_base,
+        "complete": complete,
+        "batch_size": max(1, batch_size or len(image_names)),
         "pages": pages,
     }
 
 
-def detect_filler_pages(panel_counts: list[int]) -> set[int]:
+def detect_filler_pages(panel_counts: list[int], *, closed: bool = True) -> set[int]:
     """Heuristically flag likely front/back matter as 1-indexed page nums.
 
     Manga chapters typically bracket the story with low-panel pages:
@@ -129,6 +170,12 @@ def detect_filler_pages(panel_counts: list[int]) -> set[int]:
           stop at first page with ``panels >= 3``.
         * Back matter: the final page only, if it has ``panels <= 2``.
 
+    ``closed`` says whether ``panel_counts`` covers the whole chapter.
+    A partially-detected chapter passes ``closed=False``, which suppresses
+    the back-matter rule: its last known page is merely the last one
+    detected so far, and flagging it as credits would drop a real page
+    out of the reading flow until the next batch corrected it.
+
     Deliberately conservative — one page of over/under-detection is fine
     and the caller can always override via an explicit ``skip_pages``.
     """
@@ -138,7 +185,7 @@ def detect_filler_pages(panel_counts: list[int]) -> set[int]:
             filler.add(i + 1)
         else:
             break
-    if panel_counts and panel_counts[-1] <= 2:
+    if closed and panel_counts and panel_counts[-1] <= 2:
         filler.add(len(panel_counts))
     return filler
 
@@ -164,6 +211,26 @@ def reveal_boxes(boxes: list[Box]) -> list[Box]:
         and any(containment(t.xyxy, shell.xyxy) >= _NESTED_TEXT_CONTAINMENT for t in texts)
     }
     return [b for b in candidates if id(b) not in filled]
+
+
+def _pending_entry(image_path: Path) -> dict:
+    """A page the detector hasn't reached yet.
+
+    Carries real dimensions — read from the image header, not decoded —
+    because the reader needs them to lay out the placeholder at the right
+    aspect ratio, and because the entry must become a normal page entry
+    on the next rebuild without the layout shifting.
+    """
+    with Image.open(image_path) as im:
+        width, height = im.size
+    return {
+        "image": image_path.name,
+        "width": width,
+        "height": height,
+        "panels": [],
+        "boxes": [],
+        "pending": True,
+    }
 
 
 def _page_entry(image_name: str, ann: Annotation) -> dict:
