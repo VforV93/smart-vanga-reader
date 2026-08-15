@@ -50,7 +50,9 @@ export function HomePage() {
     [navigate]
   );
 
-  const onReady = useCallback(
+  // Fires on the first completed detection batch, not on `ready` — the
+  // reader opens on what is panelled so far and fills in the rest.
+  const onOpenable = useCallback(
     (jobId: string) => navigate(`/read/${jobId}`),
     [navigate]
   );
@@ -75,7 +77,7 @@ export function HomePage() {
           {phase.kind === "running" && (
             <JobStatusCard
               jobId={phase.jobId}
-              onReady={onReady}
+              onOpenable={onOpenable}
               onFailed={onFailed}
             />
           )}

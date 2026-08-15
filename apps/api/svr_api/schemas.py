@@ -87,6 +87,12 @@ class JobStatus(BaseModel):
     state: JobState
     message: str  # always present, user-facing
     progress: JobProgress | None = None
+    # Detection batch counter: ``current`` batches of pages are panelled
+    # out of ``total``. Non-null only during/after detection. The reader
+    # becomes openable as soon as ``current >= 1`` — that is the whole
+    # point of batching, so the frontend keys its early navigation on it
+    # rather than waiting for ``state == ready``.
+    batches: JobProgress | None = None
     error: JobError | None = None
     chapter: ChapterMeta | None = None
     source_url: str
@@ -143,6 +149,7 @@ class JobStatusUpdate(BaseModel):
     state: JobState | None = None
     message: str | None = None
     progress: JobProgress | None = None
+    batches: JobProgress | None = None
     error: JobError | None = None
     chapter: ChapterMeta | None = None
     model: ModelInfo | None = None
@@ -209,9 +216,17 @@ class Page(BaseModel):
     panels: list[Panel]
     boxes: list[Box]
     skip: bool = False
+    # True while this page is downloaded but not yet detected. Its
+    # ``panels``/``boxes`` are empty and the reader draws a placeholder
+    # rather than treating it as a panel-less filler page.
+    pending: bool = False
 
 
 class Manifest(BaseModel):
     chapter: str
     pages_base: str  # absolute URL when served over the API (§4.7 in the doc)
+    # False while any page is still ``pending``. The reader polls the
+    # manifest until this flips, then stops.
+    complete: bool = True
+    batch_size: int = 1  # pages per detection batch; drives the reader's batch bar
     pages: list[Page]

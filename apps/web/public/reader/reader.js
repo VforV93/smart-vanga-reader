@@ -16,6 +16,10 @@
 
 const state = {
   manifest: null,
+  manifestUrl: null,
+  pollTimer: null,   // set while an incomplete manifest is being watched
+  stalled: false,    // detection stopped before the chapter finished
+  layerKey: "",      // class set the settings rows were last built from
   pageIdx: 0,
   panelIdx: 0,
   textIdx: -1,       // -1 means "entered panel, no bubbles revealed yet"
@@ -39,6 +43,11 @@ const els = {
   viewport: document.getElementById("viewport"),
   progress: document.getElementById("progress"),
   error: document.getElementById("error"),
+  pending: document.getElementById("pending"),
+  pendingText: document.getElementById("pending-text"),
+  batches: document.getElementById("batches"),
+  batchesTrack: document.getElementById("batches-track"),
+  batchesLabel: document.getElementById("batches-label"),
   hudPrev: document.getElementById("hud-prev"),
   hudNext: document.getElementById("hud-next"),
   pageNavPrev: document.getElementById("page-nav-prev"),
@@ -154,7 +163,9 @@ function writeLayerCookie() {
 
 function initLayers() {
   // Survey the manifest: which classes exist, how often, and which of
-  // them actually drive the reveal sequence.
+  // them actually drive the reveal sequence. Re-run on every manifest
+  // refresh: a class the first batch happened not to contain still has
+  // to appear in the settings list once a later batch produces one.
   const counts = new Map();
   const revealCounts = new Map();
   for (const page of state.manifest.pages) {
@@ -183,7 +194,26 @@ function initLayers() {
   // the tight text boxes inside them — so it's derived, not hardcoded.
   state.defaultOn = new Set(state.classes.filter(c => c.reveal).map(c => c.cls));
   state.overrides = readLayerCookie();
+  // Rebuilding the rows steals focus and resets checkbox DOM, which is
+  // hostile if the panel is open while batches land every few seconds.
+  // The class *set* is what the rows encode; counts alone just update.
+  const key = state.classes.map(c => c.cls).join(",");
+  if (key === state.layerKey) {
+    syncSettingsCounts();
+    return;
+  }
+  state.layerKey = key;
   buildSettingsRows();
+}
+
+function syncSettingsCounts() {
+  for (const { cls, count } of state.classes) {
+    const row = els.settingsClasses.querySelector(`.settings-row.cls-${cls}`);
+    if (!row) continue;
+    row.classList.toggle("is-empty", !count);
+    const n = row.querySelector(".settings-count");
+    if (n) n.textContent = count;
+  }
 }
 
 function classEnabled(cls) {
@@ -264,20 +294,37 @@ function toggleSettings(force) {
 
 // ── Boot ─────────────────────────────────────────────────────────────────
 
+// How often an incomplete manifest is re-fetched. Detection batches take
+// tens of seconds on CPU, so this is fast enough to feel immediate and
+// slow enough that it costs nothing.
+const POLL_INTERVAL_MS = 2500;
+
+async function fetchManifest(url) {
+  // no-store: the URL never changes as the chapter fills in, so a cached
+  // response would freeze the reader at whatever batch it first saw.
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    const err = new Error(`${res.status} ${res.statusText}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
 async function boot() {
   const qs = new URLSearchParams(location.search);
   const url = qs.get("manifest") || "./manifest.json";
   if (qs.get("debug") === "1") state.debugBoxes = true;
   progressStorageKey = `svr:reader-progress:${url}`;
+  state.manifestUrl = url;
   try {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-    state.manifest = await res.json();
+    state.manifest = await fetchManifest(url);
     if (!state.manifest.pages?.length) throw new Error("manifest has no pages");
     initLayers();
     loadProgress();
     render();
     saveProgress();
+    schedulePoll();
     window.addEventListener("resize", updateTransform);
     document.addEventListener("keydown", onKey);
     els.viewport.addEventListener("click", onViewportClick);
@@ -295,9 +342,69 @@ async function boot() {
   }
 }
 
+// ── Progressive refresh ──────────────────────────────────────────────────
+
+function isComplete() { return state.manifest.complete !== false; }
+
+function schedulePoll() {
+  // A manifest that never says `complete: false` is a finished chapter
+  // (or a static one from `svr-reader serve`) — nothing to watch.
+  if (isComplete() || state.stalled || state.pollTimer !== null) return;
+  state.pollTimer = setTimeout(pollManifest, POLL_INTERVAL_MS);
+}
+
+async function pollManifest() {
+  state.pollTimer = null;
+  try {
+    applyManifest(await fetchManifest(state.manifestUrl));
+  } catch (err) {
+    // 409 means the job failed: the API refuses a failed job's manifest
+    // precisely so we stop here instead of polling a chapter that can
+    // never finish. 404 means it was discarded. Anything else — a blip,
+    // a redeploy — is worth retrying.
+    if (err.status === 409 || err.status === 404) {
+      state.stalled = true;
+      updateHUD();
+      return;
+    }
+  }
+  schedulePoll();
+}
+
+/** Swap in a newer manifest without disturbing where the reader is. */
+function applyManifest(next) {
+  if (!next.pages?.length) return;
+  state.manifest = next;
+  initLayers();
+  clampCursor();
+  render();
+}
+
+/** Keep the cursor inside a page whose panels only just appeared. */
+function clampCursor() {
+  const pages = state.manifest.pages;
+  if (state.pageIdx >= pages.length) state.pageIdx = pages.length - 1;
+  const page = currentPage();
+  if (state.panelIdx >= page.panels.length) {
+    state.panelIdx = Math.max(0, page.panels.length - 1);
+  }
+  if (state.bridgeTo >= page.panels.length) state.bridgeTo = -1;
+  const n = panelTexts().length;
+  if (state.textIdx >= n) state.textIdx = n - 1;
+}
+
 function currentPage() { return state.manifest.pages[state.pageIdx]; }
 function currentPanel() { return currentPage().panels[state.panelIdx]; }
-function isSkipPage(page) { return page.skip === true || page.panels.length === 0; }
+function isSkipPage(page) {
+  return !isPendingPage(page) && (page.skip === true || page.panels.length === 0);
+}
+
+/** Downloaded, but its detection batch hasn't landed yet. */
+function isPendingPage(page) { return page.pending === true; }
+
+/** A page with no click-through sequence: filler, or not yet panelled.
+ *  Both are navigated by turning the page rather than revealing bubbles. */
+function isSequenceless(page) { return isPendingPage(page) || isSkipPage(page); }
 
 /** Reveal units of a panel, minus the classes the user switched off. */
 function panelTexts(panelIdx = state.panelIdx) {
@@ -330,6 +437,9 @@ function render() {
   }
   els.canvas.style.width = page.width + "px";
   els.canvas.style.height = page.height + "px";
+  const pending = isPendingPage(page);
+  els.canvas.classList.toggle("is-pending", pending);
+  els.pending.hidden = !pending;
   renderCovers();
   renderOverlays();
   updateTransform();
@@ -374,7 +484,7 @@ function renderCovers() {
   els.canvas.querySelectorAll(".cover").forEach(n => n.remove());
   // Debug mode drops the covers entirely — they'd occlude the raw
   // detections we're here to inspect.
-  if (state.fullPage || state.debugBoxes || isSkipPage(currentPage())) return;
+  if (state.fullPage || state.debugBoxes || isSequenceless(currentPage())) return;
   const page = currentPage();
   // Own reveal units: non-bridge revealed via textIdx; bridge bubbles
   // only revealed when the bridge itself has been (or is being) shown.
@@ -451,7 +561,8 @@ function updateTransform() {
   // Debug mode forces a full-page view — colour-coded boxes are only
   // meaningful when you can see the whole page at once, and the clip-
   // path used by the panel view would hide most of them.
-  const showFullPage = state.fullPage || state.debugBoxes || isSkipPage(page);
+  const showFullPage =
+    state.fullPage || state.debugBoxes || isSequenceless(page);
   const [vx1, vy1, vx2, vy2] = showFullPage
     ? [0, 0, page.width, page.height]
     : state.bridgeTo >= 0
@@ -486,7 +597,10 @@ function updateHUD() {
   const P = state.manifest.pages.length;
   const page = currentPage();
   const debugSuffix = state.debugBoxes ? `  ·  debug (${(page.boxes || []).length})` : "";
-  if (isSkipPage(page)) {
+  if (isPendingPage(page)) {
+    els.progress.textContent =
+      `page ${p}/${P}  ·  ${state.stalled ? "not panelled" : "panelling…"}`;
+  } else if (isSkipPage(page)) {
     els.progress.textContent = `page ${p}/${P}  ·  filler${debugSuffix}`;
   } else {
     const panel = state.panelIdx + 1;
@@ -502,14 +616,69 @@ function updateHUD() {
   }
   els.hudPrev.disabled = state.pageIdx === 0;
   els.hudNext.disabled = state.pageIdx === P - 1;
-  const showSideNav = state.fullPage || isSkipPage(page);
+  const showSideNav = state.fullPage || isSequenceless(page);
   els.pageNavPrev.dataset.visible = showSideNav ? "true" : "false";
   els.pageNavNext.dataset.visible = showSideNav ? "true" : "false";
   els.pageNavPrev.disabled = state.pageIdx === 0;
   els.pageNavNext.disabled = state.pageIdx === P - 1;
+  updatePendingCard();
+  updateBatchBar();
   // updateHUD() is called on every state mutation (via render() or
   // directly), so hooking persistence here covers every path.
   saveProgress();
+}
+
+function updatePendingCard() {
+  if (els.pending.hidden) return;
+  const { done, total } = batchCounts();
+  els.pendingText.textContent = state.stalled
+    ? "This page was never panelled — processing stopped early."
+    : `Panelling this page… batch ${Math.min(done + 1, total)} of ${total}`;
+}
+
+/** Batches finished / total, derived from how many pages are detected.
+ *  Batches complete atomically and in order, so rounding up is exact —
+ *  including for a final short batch. */
+function batchCounts() {
+  const pages = state.manifest.pages;
+  const size = Math.max(1, state.manifest.batch_size || pages.length);
+  const detected = pages.filter(pg => !isPendingPage(pg)).length;
+  return {
+    done: Math.ceil(detected / size),
+    total: Math.ceil(pages.length / size),
+    detected,
+    pages: pages.length,
+  };
+}
+
+function updateBatchBar() {
+  if (isComplete()) {
+    els.batches.hidden = true;
+    return;
+  }
+  const { done, total, detected, pages } = batchCounts();
+  els.batches.hidden = false;
+  els.batches.classList.toggle("is-stalled", state.stalled);
+
+  // Rebuild the cells only when the count changes — this runs on every
+  // click, and replacing the DOM would restart the pulse animation.
+  if (els.batchesTrack.childElementCount !== total) {
+    els.batchesTrack.replaceChildren(
+      ...Array.from({ length: total }, () => {
+        const cell = document.createElement("span");
+        cell.className = "batch-cell";
+        return cell;
+      })
+    );
+  }
+  els.batchesTrack.childNodes.forEach((cell, i) => {
+    cell.classList.toggle("is-done", i < done);
+    cell.classList.toggle("is-active", i === done && !state.stalled);
+  });
+
+  els.batchesLabel.textContent = state.stalled
+    ? `stopped — ${detected}/${pages} pages panelled`
+    : `batch ${Math.min(done + 1, total)}/${total}  ·  ${detected}/${pages} pages`;
 }
 
 function nextRevealableTextIdx(from) {
@@ -531,7 +700,7 @@ function prevRevealableTextIdx(from) {
 /** True when the view has no panel sequence to step through, so the only
  *  meaningful navigation is turning the page. */
 function pageTurnMode() {
-  return state.fullPage || isSkipPage(currentPage());
+  return state.fullPage || isSequenceless(currentPage());
 }
 
 /** Viewport clicks turn the page in full-page mode — right edge forward,
@@ -551,7 +720,7 @@ function onViewportClick(e) {
 
 function advance() {
   if (state.fullPage) { nextPage(); return; }
-  if (isSkipPage(currentPage())) {
+  if (isSequenceless(currentPage())) {
     if (state.pageIdx < state.manifest.pages.length - 1) {
       state.pageIdx += 1;
       state.panelIdx = 0;
@@ -604,12 +773,12 @@ function advance() {
 
 function back() {
   if (state.fullPage) { prevPage(); return; }
-  if (isSkipPage(currentPage())) {
+  if (isSequenceless(currentPage())) {
     if (state.pageIdx > 0) {
       state.pageIdx -= 1;
       const prev = currentPage();
       state.panelIdx = Math.max(0, prev.panels.length - 1);
-      state.textIdx = isSkipPage(prev)
+      state.textIdx = isSequenceless(prev)
         ? -1
         : prevRevealableTextIdx(panelTexts().length - 1);
       state.bridgeTo = -1;
@@ -644,7 +813,7 @@ function back() {
   if (state.pageIdx > 0) {
     state.pageIdx -= 1;
     const prev = currentPage();
-    if (isSkipPage(prev)) {
+    if (isSequenceless(prev)) {
       state.panelIdx = 0;
       state.textIdx = -1;
     } else {

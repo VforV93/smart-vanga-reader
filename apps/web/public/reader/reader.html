@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Smart Vanga Reader</title>
-  <link rel="stylesheet" href="reader.css?v=15">
+  <link rel="stylesheet" href="reader.css?v=16">
 </head>
 <body>
   <div id="viewport">
@@ -12,8 +12,23 @@
       <img id="page-image" alt="">
       <!-- .cover / .overlay boxes inserted dynamically -->
     </div>
+    <!-- Shown over a page that is downloaded but not yet panelled. The
+         page art stays visible underneath, blurred, so you can see you
+         have arrived somewhere real that is still being worked on. -->
+    <div id="pending" hidden>
+      <div id="pending-card">
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="pending-text">Panelling this page…</span>
+      </div>
+    </div>
     <button id="page-nav-prev" class="page-nav" type="button" aria-label="Previous page">‹</button>
     <button id="page-nav-next" class="page-nav" type="button" aria-label="Next page">›</button>
+  </div>
+  <!-- One cell per detection batch, filling in as batches land. Hidden
+       once the chapter is complete. -->
+  <div id="batches" hidden aria-live="polite">
+    <div id="batches-track"></div>
+    <span id="batches-label"></span>
   </div>
   <div id="settings" hidden>
     <div id="settings-head">
@@ -41,6 +56,6 @@
     </span>
   </div>
   <div id="error" hidden></div>
-  <script src="reader.js?v=15" type="module"></script>
+  <script src="reader.js?v=16" type="module"></script>
 </body>
 </html>

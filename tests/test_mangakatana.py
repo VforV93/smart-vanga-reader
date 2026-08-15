@@ -1,19 +1,27 @@
 """Tests for the MangaKatana connector's pure (offline) helpers.
 
-Network-hitting code paths (``download_chapter``) are exercised end-to-end
-by the API integration tests; the parser needs to be verified against the
-real page HTML which we've frozen as a fixture.
+The parser is verified against the real page HTML, which we've frozen as
+a fixture. ``download_chapter`` is driven here too, with the transport
+faked out: the orchestration around the fetch — concurrency, ordering,
+progress accounting, pacing — is ours and worth pinning, even though the
+HTTP itself belongs to the API integration tests.
 """
 
 from __future__ import annotations
 
+import json
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
+from svr.download import mangakatana as mk
 from svr.download.mangakatana import (
-    ChapterNotFoundError,
+    DownloadFailedError,
     InvalidUrlError,
+    _RequestGate,
+    download_chapter,
     extract_meta,
     extract_page_urls,
     parse_chapter_url,
@@ -134,3 +142,236 @@ class TestExtractMeta:
         meta = extract_meta(html, slug="fallback.1", chapter="2", page_count=5)
         assert meta.series == "fallback.1"
         assert meta.title is None
+
+
+# ── download_chapter, with the transport faked out ───────────────────────
+
+_URL = "https://mangakatana.com/manga/boku-no-hero-academia.551/c1"
+
+
+class _FakeResponse:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def raise_for_status(self) -> None:
+        pass
+
+
+class _FakeSession:
+    """Stands in for a ``curl_cffi`` session — chapter HTML only.
+
+    Page fetches never reach a session here; ``_download_one`` is faked
+    separately so tests can control timing and failure per page.
+    """
+
+    def __init__(self, html: str, referer: str) -> None:
+        self._html = html
+        self.referer = referer
+        self.closed = False
+
+    def get(self, url: str, timeout: float | None = None) -> _FakeResponse:
+        return _FakeResponse(self._html)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def fake_sessions(monkeypatch, chapter_html: str) -> list[_FakeSession]:
+    """Replace session construction; hand back every session created."""
+    made: list[_FakeSession] = []
+
+    def _build(referer: str) -> _FakeSession:
+        sess = _FakeSession(chapter_html, referer)
+        made.append(sess)
+        return sess
+
+    monkeypatch.setattr(mk, "_session", _build)
+    return made
+
+
+def _fake_pages(monkeypatch, *, hook=None) -> None:
+    """Make each page fetch write a one-byte file instead of doing IO."""
+
+    def _download_one(sess, url: str, out_dir: Path, stem: str) -> Path:
+        if hook is not None:
+            hook(url, stem)
+        dest = out_dir / f"{stem}.jpg"
+        dest.write_bytes(b"x")
+        return dest
+
+    monkeypatch.setattr(mk, "_download_one", _download_one)
+
+
+class TestDownloadChapter:
+    def test_writes_every_page_and_orders_the_manifest(
+        self, monkeypatch, tmp_path: Path, fake_sessions
+    ):
+        _fake_pages(monkeypatch)
+        meta = download_chapter(_URL, tmp_path, delay=0, concurrency=6)
+
+        assert meta.page_count == 52
+        assert len(sorted(tmp_path.glob("*.jpg"))) == 52
+
+        manifest = json.loads((tmp_path / "manifest.json").read_text())
+        assert manifest["count"] == 52
+        # Concurrency must not leak into the recorded page order.
+        assert [p["index"] for p in manifest["pages"]] == list(range(1, 53))
+
+    def test_completion_order_does_not_reorder_the_manifest(
+        self, monkeypatch, tmp_path: Path, fake_sessions
+    ):
+        # Later pages finish first, so any code that appended in
+        # completion order would produce a reversed manifest.
+        def _hook(url: str, stem: str) -> None:
+            time.sleep((60 - int(stem)) / 2000)
+
+        _fake_pages(monkeypatch, hook=_hook)
+        download_chapter(_URL, tmp_path, delay=0, concurrency=8)
+
+        manifest = json.loads((tmp_path / "manifest.json").read_text())
+        assert [p["index"] for p in manifest["pages"]] == list(range(1, 53))
+
+    def test_progress_counts_completions_monotonically(
+        self, monkeypatch, tmp_path: Path, fake_sessions
+    ):
+        seen: list[int] = []
+        lock = threading.Lock()
+
+        def _on_progress(done: int, total: int) -> None:
+            assert total == 52
+            with lock:
+                seen.append(done)
+
+        _fake_pages(monkeypatch)
+        download_chapter(
+            _URL, tmp_path, delay=0, concurrency=6, on_progress=_on_progress
+        )
+
+        # One report per page, and the counter is a completion count —
+        # so the multiset is exactly 1..52 regardless of finish order.
+        assert sorted(seen) == list(range(1, 53))
+
+    def test_fetches_actually_overlap(self, monkeypatch, tmp_path: Path, fake_sessions):
+        live = 0
+        peak = 0
+        lock = threading.Lock()
+
+        def _hook(url: str, stem: str) -> None:
+            nonlocal live, peak
+            with lock:
+                live += 1
+                peak = max(peak, live)
+            time.sleep(0.02)
+            with lock:
+                live -= 1
+
+        _fake_pages(monkeypatch, hook=_hook)
+        download_chapter(_URL, tmp_path, delay=0, concurrency=4)
+
+        # The point of the change: more than one fetch in flight. Asserting
+        # ">1" rather than "==4" keeps this from being a scheduler race.
+        assert peak > 1
+
+    def test_concurrency_one_is_serial(self, monkeypatch, tmp_path: Path, fake_sessions):
+        live = 0
+        peak = 0
+        lock = threading.Lock()
+
+        def _hook(url: str, stem: str) -> None:
+            nonlocal live, peak
+            with lock:
+                live += 1
+                peak = max(peak, live)
+            with lock:
+                live -= 1
+
+        _fake_pages(monkeypatch, hook=_hook)
+        download_chapter(_URL, tmp_path, delay=0, concurrency=1)
+
+        assert peak == 1
+        assert len(sorted(tmp_path.glob("*.jpg"))) == 52
+
+    def test_page_failure_names_the_page(
+        self, monkeypatch, tmp_path: Path, fake_sessions
+    ):
+        def _hook(url: str, stem: str) -> None:
+            if int(stem) == 7:
+                raise OSError("connection reset")
+
+        _fake_pages(monkeypatch, hook=_hook)
+        with pytest.raises(DownloadFailedError, match=r"page 7/52"):
+            download_chapter(_URL, tmp_path, delay=0, concurrency=6)
+
+    def test_existing_pages_are_skipped(
+        self, monkeypatch, tmp_path: Path, fake_sessions
+    ):
+        (tmp_path / "003.jpg").write_bytes(b"already here")
+        fetched: list[str] = []
+
+        def _hook(url: str, stem: str) -> None:
+            fetched.append(stem)
+
+        _fake_pages(monkeypatch, hook=_hook)
+        download_chapter(_URL, tmp_path, delay=0, concurrency=6)
+
+        assert "003" not in fetched
+        assert len(fetched) == 51
+        assert (tmp_path / "003.jpg").read_bytes() == b"already here"
+
+        manifest = json.loads((tmp_path / "manifest.json").read_text())
+        skipped = [p for p in manifest["pages"] if p.get("skipped")]
+        assert [p["index"] for p in skipped] == [3]
+
+    def test_sessions_are_closed(self, monkeypatch, tmp_path: Path, fake_sessions):
+        _fake_pages(monkeypatch)
+        download_chapter(_URL, tmp_path, delay=0, concurrency=4)
+
+        # A worker runs for weeks; a chapter must not leak libcurl handles.
+        assert fake_sessions
+        assert all(s.closed for s in fake_sessions)
+
+    def test_sessions_carry_this_chapters_referer(
+        self, monkeypatch, tmp_path: Path, fake_sessions
+    ):
+        _fake_pages(monkeypatch)
+        download_chapter(_URL, tmp_path, delay=0, concurrency=4)
+
+        assert all(s.referer == _URL for s in fake_sessions)
+
+
+class TestRequestGate:
+    def test_spaces_request_starts(self):
+        gate = _RequestGate(0.02)
+        start = time.monotonic()
+        for _ in range(4):
+            gate.wait_turn()
+        # First goes immediately, the next three wait one gap each.
+        assert time.monotonic() - start >= 0.06
+
+    def test_zero_delay_does_not_wait(self):
+        gate = _RequestGate(0)
+        start = time.monotonic()
+        for _ in range(50):
+            gate.wait_turn()
+        assert time.monotonic() - start < 0.05
+
+    def test_gap_holds_across_threads(self):
+        gate = _RequestGate(0.02)
+        starts: list[float] = []
+        lock = threading.Lock()
+
+        def _go() -> None:
+            gate.wait_turn()
+            with lock:
+                starts.append(time.monotonic())
+
+        threads = [threading.Thread(target=_go) for _ in range(4)]
+        begin = time.monotonic()
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        # Concurrency widens the pipe; it must not defeat the pacing.
+        assert max(starts) - begin >= 0.06

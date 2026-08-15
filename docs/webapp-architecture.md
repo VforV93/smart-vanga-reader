@@ -327,6 +327,37 @@ POST → │  queued  │
 
 State transitions are the **only** thing that emits SSE events (see §4.7). Progress updates within a state (e.g. page 3/24 downloaded) also emit events, throttled.
 
+#### 4.3a Progressive detection (batches)
+
+`detecting` is by far the longest state, and treating it as one opaque
+block meant nothing was readable until the last page was panelled. It is
+now subdivided: the worker detects `SVR_DETECT_BATCH_SIZE` pages at a
+time (default 5) and **republishes `manifest.json` after every batch**.
+
+Consequences, all of which the rest of the doc depends on:
+
+* **The chapter opens on the first batch, not on `ready`.** `JobStatus`
+  carries `batches: {current, total}`; the frontend navigates to the
+  reader as soon as `batches.current >= 1`. `ready` still means "every
+  page panelled" and remains the terminal state — nothing about the
+  state machine above changed.
+* **A manifest names every page from the start.** The all-pending
+  manifest goes up as soon as the download finishes, so the reader knows
+  the chapter's real length immediately. Pages not yet detected carry
+  `pending: true` with their true dimensions and no panels; the reader
+  draws the page art blurred behind a spinner rather than treating a
+  panel-less page as filler.
+* **`GET /chapters/{id}/manifest` gates on publication, not on state**
+  (§4.7). It serves an incomplete manifest with `Cache-Control:
+  no-store`, since the reader re-fetches the same URL on a timer until
+  `complete` flips to true. A `failed` job is still refused with 409 —
+  its manifest can never complete, and that 409 is how the reader learns
+  to stop polling.
+* **The filler-page heuristic only closes at the end.** Back matter is
+  detected from the chapter's last page, which is unknown mid-run, so
+  `detect_filler_pages(..., closed=False)` suppresses that rule until
+  every batch has landed.
+
 ### 4.4 Job registry
 
 Combines in-memory (for SSE fan-out and hot reads) with on-disk (for cache hits and restart recovery).

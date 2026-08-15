@@ -149,3 +149,134 @@ def test_manifest_reveal_candidate_outside_every_panel_stays_an_overlay(tmp_path
 
     assert page["panels"][0]["texts"] == []
     assert [b["reveal"] for b in page["boxes"] if b["cls"] == "text"] == [False]
+
+
+# ── partial manifests (progressive detection) ────────────────────────────
+
+
+def _staged_chapter(tmp_path, n_pages, detected):
+    """A chapter of ``n_pages`` real images with the first ``detected`` panelled.
+
+    Mirrors what the worker's scratch dir looks like partway through
+    detection: every page downloaded, only a prefix predicted.
+    """
+    from PIL import Image
+
+    pred_dir = tmp_path / "preds"
+    pages_dir = tmp_path / "pages"
+    pages_dir.mkdir()
+    pred_dir.mkdir()
+    for i in range(1, n_pages + 1):
+        Image.new("RGB", (500, 800), "white").save(pages_dir / f"{i:03d}.png")
+    write_predictions(
+        [
+            Annotation(
+                image=f"{i:03d}.png",
+                width=500,
+                height=800,
+                boxes=[
+                    _b("panel", 0, 0, 500, 260),
+                    _b("panel", 0, 260, 500, 520),
+                    _b("panel", 0, 520, 500, 800),
+                ],
+            )
+            for i in range(1, detected + 1)
+        ],
+        pred_dir,
+    )
+    return pred_dir, pages_dir
+
+
+def test_undetected_pages_are_emitted_as_pending(tmp_path):
+    pred_dir, pages_dir = _staged_chapter(tmp_path, n_pages=7, detected=5)
+    manifest = build_manifest(pred_dir, pages_dir, batch_size=5)
+
+    # The chapter's true length is known from the first batch — that is
+    # what lets the reader show "page 3/7" before page 7 exists.
+    assert len(manifest["pages"]) == 7
+    assert [p.get("pending", False) for p in manifest["pages"]] == [
+        False, False, False, False, False, True, True
+    ]
+    assert manifest["complete"] is False
+    assert manifest["batch_size"] == 5
+
+
+def test_pending_pages_carry_real_dimensions(tmp_path):
+    pred_dir, pages_dir = _staged_chapter(tmp_path, n_pages=3, detected=1)
+    pending = build_manifest(pred_dir, pages_dir, batch_size=1)["pages"][2]
+
+    # Read from the image header, so the placeholder is laid out at the
+    # same aspect ratio the real page will occupy.
+    assert (pending["width"], pending["height"]) == (500, 800)
+    assert pending["panels"] == [] and pending["boxes"] == []
+
+
+def test_page_order_and_length_survive_the_fill_in(tmp_path):
+    pred_dir, pages_dir = _staged_chapter(tmp_path, n_pages=6, detected=2)
+    partial = build_manifest(pred_dir, pages_dir, batch_size=2)
+
+    # Detect the rest; the reader keeps its page indices across the swap,
+    # so names and positions must not move.
+    write_predictions(
+        [
+            Annotation(image=f"{i:03d}.png", width=500, height=800, boxes=[])
+            for i in range(3, 7)
+        ],
+        pred_dir,
+    )
+    full = build_manifest(pred_dir, pages_dir, batch_size=2)
+
+    assert [p["image"] for p in partial["pages"]] == [p["image"] for p in full["pages"]]
+    assert full["complete"] is True
+    assert not any(p.get("pending") for p in full["pages"])
+
+
+def test_back_matter_is_not_flagged_while_pages_are_missing(tmp_path):
+    """The last *detected* page is not the last page of the chapter.
+
+    Flagging it as credits would drop a real story page out of the
+    reading flow until the next batch corrected itself.
+    """
+    from PIL import Image
+
+    pred_dir = tmp_path / "preds"
+    pages_dir = tmp_path / "pages"
+    pages_dir.mkdir()
+    for i in range(1, 5):
+        Image.new("RGB", (500, 800), "white").save(pages_dir / f"{i:03d}.png")
+    write_predictions(
+        [
+            Annotation(
+                image="001.png",
+                width=500,
+                height=800,
+                boxes=[_b("panel", 0, 0, 500, 400), _b("panel", 0, 400, 500, 800),
+                       _b("panel", 0, 200, 250, 400)],
+            ),
+            # Only one panel: would trip the back-matter rule if we
+            # pretended this were the end of the chapter.
+            Annotation(
+                image="002.png",
+                width=500,
+                height=800,
+                boxes=[_b("panel", 0, 0, 500, 800)],
+            ),
+        ],
+        pred_dir,
+    )
+
+    pages = build_manifest(pred_dir, pages_dir, batch_size=2)["pages"]
+    assert pages[1].get("skip", False) is False
+
+
+def test_complete_chapter_still_flags_back_matter(tmp_path):
+    counts = [5, 6, 4, 1]
+    assert detect_filler_pages(counts, closed=True) == {4}
+    assert detect_filler_pages(counts, closed=False) == set()
+
+
+def test_batch_size_defaults_to_the_whole_chapter(tmp_path):
+    pred_dir, pages_dir = _staged_chapter(tmp_path, n_pages=4, detected=4)
+    manifest = build_manifest(pred_dir, pages_dir)
+    assert manifest["batch_size"] == 4
+    assert manifest["complete"] is True

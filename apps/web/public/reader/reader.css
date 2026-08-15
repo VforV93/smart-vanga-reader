@@ -297,3 +297,105 @@ html, body {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: pre-wrap;
 }
+
+/* ── Progressive detection ──────────────────────────────────────────────
+   Detection runs in batches and the manifest is republished after each
+   one, so a chapter opens long before its last page is panelled. Two
+   pieces of feedback cover the gap: a page you reach before its batch
+   has landed, and a persistent count of how many batches are left. */
+
+/* The art still shows through — blurred hard enough to read as "not
+   ready" rather than as a rendering glitch. The blur is applied in image
+   space and then scaled down with the canvas, so it needs to be generous
+   to survive a fit-to-viewport scale. */
+#page-canvas.is-pending #page-image {
+  filter: blur(14px) grayscale(.4) brightness(.62);
+}
+
+#pending {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(14, 14, 16, .35);
+  /* Clicks fall through to the viewport, so the page-turn edges keep
+     working on a pending page. */
+  pointer-events: none;
+}
+#pending[hidden] { display: none; }
+
+#pending-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 26px;
+  border-radius: 12px;
+  background: rgba(5, 5, 6, .78);
+  border: 1px solid #26262b;
+  color: #e5e5e7;
+  font-size: 13px;
+}
+
+.spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid rgba(229, 229, 231, .18);
+  border-top-color: #3b82f6;
+  animation: spin 800ms linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Sits just above the HUD, click-through, so it never costs the reader a
+   page turn or covers a panel it overlaps. */
+#batches {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 44px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 20px;
+  background: linear-gradient(to top, rgba(5, 5, 6, .94), rgba(5, 5, 6, 0));
+  font-size: 11px;
+  color: #9a9aa2;
+  pointer-events: none;
+}
+#batches[hidden] { display: none; }
+
+#batches-track {
+  display: flex;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+}
+
+.batch-cell {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: #26262b;
+  transition: background 240ms ease;
+}
+.batch-cell.is-done { background: #22c55e; }
+.batch-cell.is-active {
+  background: #3b82f6;
+  animation: batch-pulse 1.3s ease-in-out infinite;
+}
+@keyframes batch-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+
+#batches-label {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+/* Detection stopped before the chapter finished — the remaining cells
+   are never going to fill, so stop implying they will. */
+#batches.is-stalled .batch-cell.is-active { animation: none; background: #7f1d1d; }
+#batches.is-stalled #batches-label { color: #f4a3a3; }
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 2.4s; }
+  .batch-cell.is-active { animation: none; }
+}

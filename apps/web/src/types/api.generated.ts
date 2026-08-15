@@ -45,7 +45,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Manifest */
+        /**
+         * Get Manifest
+         * @description Serve the chapter manifest, complete or not.
+         *
+         *     The gate is "has a manifest been published", not "is the job ready".
+         *     The worker republishes after every detection batch, and a manifest
+         *     with ``complete: false`` is exactly what the reader needs to open the
+         *     chapter early and fill it in as batches land (§4.7).
+         *
+         *     A ``failed`` job is refused even if it published partial batches: its
+         *     manifest can never complete, and 409-with-status is how the client
+         *     learns to stop polling and show the error instead.
+         */
         get: operations["get_manifest_chapters__job_id__manifest_get"];
         put?: never;
         post?: never;
@@ -197,6 +209,7 @@ export interface components {
             /** Message */
             message: string;
             progress?: components["schemas"]["JobProgress"] | null;
+            batches?: components["schemas"]["JobProgress"] | null;
             error?: components["schemas"]["JobError"] | null;
             chapter?: components["schemas"]["ChapterMeta"] | null;
             /** Source Url */
@@ -229,6 +242,16 @@ export interface components {
             chapter: string;
             /** Pages Base */
             pages_base: string;
+            /**
+             * Complete
+             * @default true
+             */
+            complete: boolean;
+            /**
+             * Batch Size
+             * @default 1
+             */
+            batch_size: number;
             /** Pages */
             pages: components["schemas"]["Page"][];
         };
@@ -275,6 +298,11 @@ export interface components {
              * @default false
              */
             skip: boolean;
+            /**
+             * Pending
+             * @default false
+             */
+            pending: boolean;
         };
         /** Panel */
         Panel: {
@@ -405,7 +433,7 @@ export interface operations {
                     "application/json": components["schemas"]["Manifest"];
                 };
             };
-            /** @description Job exists but is not ready yet. */
+            /** @description Job exists but has published no manifest. */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -63,6 +63,18 @@ class WorkerSettings(StorageSettings):
         ),
     )
 
+    # ── Source fetch ─────────────────────────────────────────────
+    download_concurrency: int = Field(
+        default=6,
+        ge=1,
+        description=(
+            "Page fetches in flight per job. Network-bound, so this does "
+            "not compete with the model threads above. Six is what a "
+            "browser opens per host; drop to 1 for the old serial "
+            "behaviour if the source ever objects."
+        ),
+    )
+
     # ── Detector ─────────────────────────────────────────────────
     # Moved here from the API in the worker split: this is the only
     # process that loads a model. Default is `magi_v2` because the
@@ -81,6 +93,16 @@ class WorkerSettings(StorageSettings):
         ge=0.25,
         le=4.0,
         description="MagiV2Predictor upsample factor (ignored for v3/ultra).",
+    )
+    detect_batch_size: int = Field(
+        default=5,
+        ge=1,
+        description=(
+            "Pages detected per batch. The manifest is republished after "
+            "each batch, so this is how long a reader waits before the "
+            "chapter opens — and how coarse the progress bar looks. Small "
+            "batches open sooner but pay the per-call overhead more often."
+        ),
     )
     magi_v2_ultra_weights: Path | None = Field(
         default=Path("models/finetune/magi-v2-ultra-merged-v2/step-12000"),
