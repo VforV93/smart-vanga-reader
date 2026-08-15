@@ -61,3 +61,6 @@ node_modules/
 
 # Generated OpenAPI schema — regenerate with `make codegen`
 apps/api/openapi.json
+
+
+/.claude/worktrees
