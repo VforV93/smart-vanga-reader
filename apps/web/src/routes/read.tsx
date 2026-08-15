@@ -1,5 +1,5 @@
 import { ArrowLeft } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 
 import { recordChapterView, useRecentChapters } from "@/hooks/use-recent-chapters";
@@ -19,6 +19,7 @@ export function ReaderPage() {
   const { jobId } = useParams<{ jobId: string }>();
   const navigate = useNavigate();
   const { add } = useRecentChapters();
+  const frame = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
     if (!jobId) return;
@@ -33,10 +34,15 @@ export function ReaderPage() {
   return (
     <div className="fixed inset-0">
       <iframe
+        ref={frame}
         src={src}
         title="Smart Vanga Reader"
         className="h-full w-full border-0"
         allow="fullscreen"
+        // The reader binds keydown on its own document, so the arrow keys stay
+        // dead until the iframe holds focus. Hand it over on load instead of
+        // making the user click into the page first.
+        onLoad={() => frame.current?.contentWindow?.focus()}
       />
       <button
         type="button"
