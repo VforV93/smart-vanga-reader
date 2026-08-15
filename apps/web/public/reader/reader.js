@@ -35,6 +35,9 @@ const state = {
                            // display order, with counts + reveal flag.
   defaultOn: new Set(),    // classes shown unless the user says otherwise.
   overrides: {},           // cls -> bool, only where the user has chosen.
+  debugOverrides: {},      // same, but scoped to the current debug session:
+                           // debug starts every layer on, the user can still
+                           // switch some off, and re-entering starts over.
 };
 
 const els = {
@@ -217,11 +220,27 @@ function syncSettingsCounts() {
 }
 
 function classEnabled(cls) {
+  // Debug mode shows every raw detection, so it starts from all-on and
+  // reads its own override map. The stored config is never consulted or
+  // written while debug is up, which is what makes leaving it restore the
+  // user's normal setup without anything having to be stashed and replayed.
+  if (state.debugBoxes) {
+    const override = state.debugOverrides[cls];
+    return override === undefined ? true : override;
+  }
   const override = state.overrides[cls];
   return override === undefined ? state.defaultOn.has(cls) : override;
 }
 
 function setClassEnabled(cls, on) {
+  if (state.debugBoxes) {
+    // Deselecting inside a debug session is deliberately throwaway: it is
+    // not persisted, and toggleDebug wipes it on the way back in.
+    if (on) delete state.debugOverrides[cls];
+    else state.debugOverrides[cls] = false;
+    onLayersChanged();
+    return;
+  }
   if (state.defaultOn.has(cls) === on) delete state.overrides[cls];
   else state.overrides[cls] = on;
   writeLayerCookie();
@@ -229,6 +248,13 @@ function setClassEnabled(cls, on) {
 }
 
 function resetLayers() {
+  // In debug, "reset" means back to the all-on the session opened with —
+  // the persistent config isn't in play, so it shouldn't be cleared.
+  if (state.debugBoxes) {
+    state.debugOverrides = {};
+    onLayersChanged();
+    return;
+  }
   state.overrides = {};
   writeLayerCookie();
   onLayersChanged();
@@ -475,9 +501,15 @@ function renderOverlays() {
 
 function toggleDebug() {
   state.debugBoxes = !state.debugBoxes;
-  // Re-render everything — clip-path, cover visibility, and the overlay
-  // labels all depend on this flag.
-  render();
+  // Each debug session opens with every layer on, whatever was switched
+  // off during the last one.
+  if (state.debugBoxes) state.debugOverrides = {};
+  // Goes through onLayersChanged rather than straight to render: flipping
+  // the flag changes which classes count as enabled, so the panel's reveal
+  // sequence grows on the way in and shrinks on the way out — textIdx has
+  // to be re-clamped and the settings checkboxes re-synced, on top of the
+  // re-render that clip-path, cover visibility and overlay labels need.
+  onLayersChanged();
 }
 
 function renderCovers() {
