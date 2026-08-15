@@ -16,6 +16,10 @@ make dev                                        # api (:8000) + worker + web (:5
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
 git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint changed files
+
+make deploy-api | deploy-web | deploy-worker    # build+push+roll out one component
+make deploy                                     # all three, one rollout
+make deploy-status                              # what's actually running
 ```
 
 - The three pytest suites can NEVER run in one invocation — each app has a
@@ -62,7 +66,10 @@ git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint
    `apps/api/openapi.json` is gitignored — always regenerate.
 7. No `Path(__file__).parents[N]` chains — use `svr.core.paths` or an `SVR_` env var.
 8. The design doc is `docs/webapp-architecture.md`; API code cites its § numbers inline.
-   Deployment lives in `docs/deployment.md` + `.do/app.yaml`.
+   Deployment lives in `docs/deployment.md` + `.do/app.yaml`. **`.do/app.yaml` is
+   create-time only** — applying it to the running app overwrites the three secrets with
+   its `REPLACE_ME` placeholders. Deploys go through `scripts/deploy.sh`, which patches
+   image tags into the *live* spec; pushing to DOCR alone deploys nothing.
 9. **The API runs at `instance_count: 1`.** The job queue is in-process memory, so a
    second instance owns a second queue. Don't scale it without replacing `InMemoryQueue`.
 10. **Container images must set `SVR_REPO_ROOT`.** `svr.core.paths` infers the repo root
