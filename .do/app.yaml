@@ -2,7 +2,17 @@
 #
 #   doctl apps spec validate --spec .do/app.yaml
 #   doctl apps create --spec .do/app.yaml
-#   doctl apps update <app-id> --spec .do/app.yaml
+#
+# CREATE-TIME ONLY. Never `doctl apps update --spec .do/app.yaml` against
+# the running app: the REPLACE_ME placeholders below are real values as
+# far as App Platform is concerned, so applying this file overwrites the
+# three secrets with the literal string and the app stops booting. Deploy
+# with `make deploy` / `scripts/deploy.sh`, which patches image tags into
+# the LIVE spec and leaves the encrypted secrets alone.
+#
+# The pinned tags below therefore go stale as soon as anything is
+# deployed. This file is the committed intent; `make deploy-status` reads
+# what is actually running.
 #
 # Three components, deployed independently (§18 of the deployment note):
 #

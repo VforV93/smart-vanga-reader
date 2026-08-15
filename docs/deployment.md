@@ -9,7 +9,7 @@ Three independently deployable components sharing one Spaces bucket:
      │ App Platform                           │
      │                                        │
      │  web (nginx)       /                   │
-     │  api (service)     /chapters /jobs      │
+     │  api (service)     /chapters /jobs     │
      │                    /healthz            │
      │       ▲                                │
      │       │ long-poll /internal/jobs/next  │
@@ -82,6 +82,11 @@ doctl apps spec validate .do/app.yaml     # exits 0 if the spec is sound
 doctl apps create --spec .do/app.yaml
 ```
 
+This is the **only** command that should ever be pointed at
+`.do/app.yaml`. After the app exists, deploys go through
+`scripts/deploy.sh` — see [Shipping a change](#shipping-a-change) for why
+re-applying the committed file would break the running app.
+
 **No GitHub connection is required.** All three components pull from
 DOCR. That is why the frontend is an nginx service rather than an App
 Platform static site: static sites can only build from git (`image:` is
@@ -93,6 +98,181 @@ Then set the three secrets (`SVR_SPACES_KEY`, `SVR_SPACES_SECRET`,
 `SVR_INTERNAL_TOKEN`) in the console — the committed spec carries
 `REPLACE_ME` placeholders, and a deploy with those unset fails at boot
 by design.
+
+## Shipping a change
+
+### Pushing to the registry does not deploy
+
+This is the thing to internalise first. `make images-push` puts a new
+image in DOCR and nothing happens: the app spec pins an immutable
+`main-<sha>` tag, so a newly pushed tag sits in the registry
+unreferenced until something repoints the spec at it. There is no
+webhook wired up — `deploy_on_push` is deliberately not enabled (see
+[Push-to-deploy](#push-to-deploy) for the trade-off).
+
+Repointing the spec is what `scripts/deploy.sh` does.
+
+### The three components
+
+Each is independently deployable — they share only the Spaces bucket and
+the internal token, so a redeploy of one never restarts the others.
+
+```bash
+make deploy-api           # apps/api/Dockerfile  -> DOCR api    -> service `api`
+make deploy-web           # apps/web/Dockerfile  -> DOCR web    -> service `web`
+make deploy-worker        # apps/worker/Dockerfile -> DOCR worker -> worker `ml-worker`
+make deploy               # all three, in ONE rollout
+```
+
+Each target builds `linux/amd64`, pushes `main-<short-sha>` **and**
+`latest`, then patches the live spec and waits for the rollout. Extra
+flags go through `ARGS`:
+
+```bash
+make deploy-api ARGS=--yes            # no confirmation prompt
+make deploy     ARGS=--dry-run        # print the plan, touch nothing
+```
+
+The script is usable directly, which is the better form for anything
+non-routine:
+
+```bash
+./scripts/deploy.sh web worker        # two components, one rollout
+./scripts/deploy.sh api --tag main-bacf8a4    # rollback; no rebuild
+./scripts/deploy.sh --help
+```
+
+Deploying two components together is one deployment, not two — worth
+preferring whenever a change spans them, because App Platform rolls the
+whole app forward per deployment.
+
+### Which component does a change belong to
+
+| Changed | Deploy |
+|---|---|
+| `apps/api/svr_api/**` | api |
+| `apps/web/src/**`, `apps/web/public/reader/**` | web |
+| `apps/worker/svr_worker/**` | worker |
+| `src/svr/**` | api **and** worker — both install the library |
+| `svr_api/schemas.py` + `make codegen` | api **and** web |
+| `.do/app.yaml` envs/sizing | see [Changing configuration](#changing-configuration) |
+| A new model checkpoint | `scripts/upload_model.py`, then worker |
+
+`src/svr/**` is the easy one to get wrong: the API and the worker each
+`pip install` the library into their own image, so a change there is
+stale in whichever one you skip.
+
+### Never apply the committed spec to the running app
+
+```bash
+doctl apps update <app-id> --spec .do/app.yaml    # ← DO NOT
+```
+
+`.do/app.yaml` carries `value: REPLACE_ME` for `SVR_SPACES_KEY`,
+`SVR_SPACES_SECRET` and `SVR_INTERNAL_TOKEN`. Applying it to the live app
+overwrites all three with the literal string `REPLACE_ME`: the API then
+refuses to boot and the worker 401s on every claim. The committed file is
+for `doctl apps create` and for reading — it is not a deployment input.
+
+`scripts/deploy.sh` avoids this by never sending that file. It fetches
+the **live** spec as JSON, where App Platform returns secrets as
+`EV[1:…]` ciphertext it can decrypt back, patches only the image tags,
+and sends that same document back. The secrets round-trip because they
+are never in plaintext at any point.
+
+The JSON form matters: `doctl apps spec get --format yaml` omits secret
+values entirely, while `--format json` includes the ciphertext. The
+script asserts the fetched spec still contains `SECRET` envs before it
+applies anything, so a surprise here aborts rather than strips them.
+
+### Configuration drift is expected
+
+Because deploys patch the live spec, `.do/app.yaml` is a **snapshot of
+intent, not a mirror of production** — its pinned tags go stale the first
+time you deploy. `make deploy-status` reads the live spec, which is the
+truth:
+
+```
+Running images (from the live spec)
+  web           web:main-a49c150
+  api           api:main-a49c150
+  ml-worker     worker:main-a49c150
+
+Recent deployments
+  ACTIVE      2026-08-14T23:29:22Z  app spec updated
+
+Health
+  200  GET /healthz
+```
+
+It ends on a real `GET /healthz`, because a deployment reaching `ACTIVE`
+only means the container started — not that routes, images and secrets
+are all correct.
+
+### Changing configuration
+
+Env vars, instance sizes and routes are *not* handled by the deploy
+script; it only touches image tags. To change one:
+
+1. Edit `.do/app.yaml` so the committed intent stays accurate.
+2. Apply the same change in the console, **or** patch the live spec the
+   way the script does — fetch JSON, edit, apply:
+
+```bash
+APP_ID=$(doctl apps list --no-header --format ID,Spec.Name \
+         | awk '$2=="smart-vanga-reader"{print $1}')
+
+doctl apps spec get "$APP_ID" --format json \
+  | jq '(.workers[] | select(.name=="ml-worker") | .envs[]
+         | select(.key=="SVR_WORKER_CONCURRENCY")).value = "3"' \
+  | doctl apps update "$APP_ID" --spec - --wait
+```
+
+Editing in the console and forgetting step 1 is the common failure — the
+next person reads `.do/app.yaml` and believes it.
+
+### Rolling back
+
+Every deploy leaves an immutable `main-<sha>` tag behind, so a rollback
+is repointing rather than rebuilding:
+
+```bash
+doctl registry repository list-tags api        # pick a known-good tag
+./scripts/deploy.sh api --tag main-bacf8a4 --yes
+```
+
+`--tag` implies `--no-build`, and the script verifies the tag exists in
+that repository before touching the app — repointing at a tag that was
+never pushed otherwise leaves the component crash-looping on a pull that
+cannot succeed.
+
+Note tags are **per repository**: `main-bacf8a4` existing for `web` says
+nothing about `api`, which is only built when the API actually changed.
+
+### Push-to-deploy
+
+App Platform can redeploy automatically when a DOCR tag is pushed:
+
+```yaml
+image:
+  registry_type: DOCR
+  repository: api
+  tag: latest
+  deploy_on_push:
+    enabled: true
+```
+
+It is not enabled, and the reason is the `tag` line above. `deploy_on_push`
+watches **the tag the spec names**, so it only works against a moving tag
+like `latest` — which gives up the property the rest of this setup is
+built on: what runs is identified by a commit, and a rollback is "point
+at the previous tag" instead of "check out the old commit and rebuild and
+hope the build is reproducible". With `latest`, `deploy-status` can only
+tell you the app runs `api:latest`, which is not an answer.
+
+Enable it if you want a git-push-shaped workflow and accept that trade.
+The middle ground the current setup takes is that `make deploy-api` is
+one command that does both halves, and it still pins the sha.
 
 ## Sizing
 
@@ -202,6 +382,10 @@ Two things this deploy settled:
 |---|---|
 | API exits at boot | `SVR_INTERNAL_TOKEN` unset |
 | API exits with `StorageError` | `SVR_SPACES_KEY`/`SECRET` unset |
+| All three secrets suddenly `REPLACE_ME` | `.do/app.yaml` was applied to the live app; re-set them in the console |
+| New image pushed but nothing changed | `images-push` does not deploy — run `make deploy` |
+| Deployment `ACTIVE` but the fix is missing | changed `src/svr/**` and deployed only one of api/worker |
+| `exec format error` in logs | image built without `--platform linux/amd64` |
 | `worker.claim.unreachable` in logs | `${api.PRIVATE_URL}` did not resolve |
 | Worker 401s on every claim | token differs between the two components |
 | `WeightsNotFoundError` at boot | checkpoint not published, or `SVR_MODEL_REVISION` mismatch |

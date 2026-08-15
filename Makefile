@@ -13,6 +13,8 @@
         dev dev-api dev-worker dev-web \
         test test-svr test-api test-worker build-web \
         images images-push deploy-spec \
+        deploy deploy-api deploy-web deploy-worker deploy-status \
+        registry-prune \
         codegen fmt clean
 
 PY := .venv/bin/python
@@ -99,7 +101,7 @@ images:  ## Build linux/amd64 images for all three deployables.
 	docker buildx build --platform linux/amd64 -f apps/web/Dockerfile \
 	  -t $(REGISTRY)/web:$(IMAGE_TAG) -t $(REGISTRY)/web:latest --load .
 
-images-push: images  ## Build and push all three images to DOCR.
+images-push: images  ## Build and push all three images to DOCR (does NOT deploy).
 	doctl registry login
 	docker push $(REGISTRY)/api:$(IMAGE_TAG)
 	docker push $(REGISTRY)/api:latest
@@ -107,10 +109,49 @@ images-push: images  ## Build and push all three images to DOCR.
 	docker push $(REGISTRY)/worker:latest
 	docker push $(REGISTRY)/web:$(IMAGE_TAG)
 	docker push $(REGISTRY)/web:latest
-	@echo "\nPushed $(IMAGE_TAG). Point the app at it by editing .do/app.yaml"
-	@echo "and running: doctl apps update <app-id> --spec .do/app.yaml"
+	@echo ""
+	@echo "Pushed $(IMAGE_TAG) to DOCR. Nothing is deployed yet — the app spec"
+	@echo "still pins its previous tag. Roll it out with:  make deploy"
+	@echo ""
+	@echo "Do NOT run 'doctl apps update --spec .do/app.yaml' against the live"
+	@echo "app: that file carries REPLACE_ME placeholders and would overwrite"
+	@echo "the three secrets. 'make deploy' patches the live spec instead."
 
-deploy-spec:  ## Validate the App Platform spec.
+# ── Deployment ───────────────────────────────────────────────────────────
+# scripts/deploy.sh builds, pushes, and repoints the live App Platform spec
+# in one step. Pass extra flags through ARGS:
+#
+#   make deploy-api ARGS=--yes
+#   make deploy-web ARGS="--tag main-bacf8a4"     # rollback, no rebuild
+#   make deploy     ARGS=--dry-run
+
+ARGS ?=
+
+deploy: ## Build, push, and roll out all three components (one rollout).
+	./scripts/deploy.sh all $(ARGS)
+
+deploy-api: ## Build, push, and roll out the API only.
+	./scripts/deploy.sh api $(ARGS)
+
+deploy-web: ## Build, push, and roll out the frontend only.
+	./scripts/deploy.sh web $(ARGS)
+
+deploy-worker: ## Build, push, and roll out the ML worker only.
+	./scripts/deploy.sh worker $(ARGS)
+
+deploy-status: ## Show the tags the live app is running and its last deployments.
+	@./scripts/deploy-status.sh
+
+# Registry retention. Dry run unless ARGS carries --apply; live tags and
+# `latest` are protected at any --keep value.
+#
+#   make registry-prune                            # report only, keep 3
+#   make registry-prune ARGS="--apply --gc"        # prune to 3 and reclaim
+#   make registry-prune ARGS="--keep 1 --apply --gc"
+registry-prune: ## Keep the last 3 versions per DOCR repo (dry run by default).
+	@./scripts/registry-prune.sh $(ARGS)
+
+deploy-spec:  ## Validate the committed App Platform spec (create-time only).
 	doctl apps spec validate .do/app.yaml
 
 # ── Housekeeping ─────────────────────────────────────────────────────────
