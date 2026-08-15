@@ -63,6 +63,18 @@ class WorkerSettings(StorageSettings):
         ),
     )
 
+    # ── Source fetch ─────────────────────────────────────────────
+    download_concurrency: int = Field(
+        default=6,
+        ge=1,
+        description=(
+            "Page fetches in flight per job. Network-bound, so this does "
+            "not compete with the model threads above. Six is what a "
+            "browser opens per host; drop to 1 for the old serial "
+            "behaviour if the source ever objects."
+        ),
+    )
+
     # ── Detector ─────────────────────────────────────────────────
     # Moved here from the API in the worker split: this is the only
     # process that loads a model. Default is `magi_v2` because the

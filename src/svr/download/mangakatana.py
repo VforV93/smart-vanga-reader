@@ -13,18 +13,23 @@ Public API::
 
     download_chapter(url, out_dir, *, on_progress=None) -> ChapterMeta
 
-``on_progress`` is invoked as ``on_progress(i, total)`` after each page is
-saved (1-indexed), which the API layer forwards into SSE status updates.
+``on_progress`` is invoked as ``on_progress(done, total)`` after each page is
+saved, which the API layer forwards into SSE status updates. ``done`` is a
+count of completed pages, not a page index — pages are fetched concurrently,
+so they do not complete in order.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup  # noqa: F401 — reserved for future metadata parsing
@@ -152,19 +157,34 @@ def download_chapter(
     *,
     delay: float = 0.3,
     overwrite: bool = False,
+    concurrency: int = 6,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> ChapterMeta:
     """Download every page from a MangaKatana chapter URL.
+
+    Pages are fetched concurrently. This is the dominant win on a
+    chapter of any size: page fetches are almost entirely network wait,
+    so issuing several at once collapses a sum of round-trips into
+    roughly the slowest one. ``delay`` still bounds how *fast* requests
+    leave — see below — so the source sees a higher request rate, not an
+    unbounded one. Six in flight is what a browser opens per host, which
+    is the load this CDN is already built for.
 
     Args:
         url: Full chapter URL. Validated against
             :func:`parse_chapter_url`; malformed URLs raise
             :class:`InvalidUrlError` immediately.
         out_dir: Destination directory (created if missing).
-        delay: Seconds to sleep between page fetches.
+        delay: Minimum seconds between two request *starts*, enforced
+            across all workers. Caps the request rate at ``1/delay``
+            independently of ``concurrency``. 0 disables pacing.
         overwrite: If false, existing image files are kept.
-        on_progress: Optional ``(i, total)`` callback fired after each
-            page is saved (1-indexed).
+        concurrency: Maximum page fetches in flight. 1 restores the
+            fully serial behaviour.
+        on_progress: Optional ``(done, total)`` callback fired as pages
+            complete. ``done`` counts completed pages and rises
+            monotonically; it is not the page index, because pages
+            finish out of order.
 
     Returns:
         Chapter metadata (series/chapter/title/page_count).
@@ -176,9 +196,38 @@ def download_chapter(
     slug, chapter = parse_chapter_url(url)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    sess = _session(referer=url)
+    sessions = _SessionPool(referer=url)
     try:
-        resp = sess.get(url, timeout=30)
+        return _download_pages(
+            url=url,
+            slug=slug,
+            chapter=chapter,
+            out_dir=out_dir,
+            sessions=sessions,
+            delay=delay,
+            overwrite=overwrite,
+            concurrency=concurrency,
+            on_progress=on_progress,
+        )
+    finally:
+        sessions.close_all()
+
+
+def _download_pages(
+    *,
+    url: str,
+    slug: str,
+    chapter: str,
+    out_dir: Path,
+    sessions: _SessionPool,
+    delay: float,
+    overwrite: bool,
+    concurrency: int,
+    on_progress: Callable[[int, int], None] | None,
+) -> ChapterMeta:
+    """Body of :func:`download_chapter`, minus session lifetime."""
+    try:
+        resp = sessions.get().get(url, timeout=30)
         resp.raise_for_status()
     except Exception as e:
         raise SourceUnreachableError(f"failed to fetch {url}: {e}") from e
@@ -194,38 +243,68 @@ def download_chapter(
     total = len(refs)
     width = max(3, len(str(total)))
 
-    manifest = {
-        "source": url,
-        "series_slug": slug,
-        "chapter": chapter,
-        "count": total,
-        "pages": [],
-    }
+    # Entries are collected by index and emitted in page order at the
+    # end — completion order is not page order once fetches overlap.
+    entries: dict[int, dict] = {}
+    done = 0
+    report_lock = threading.Lock()
 
-    for ref in refs:
+    def _completed(index: int, entry: dict) -> None:
+        nonlocal done
+        with report_lock:
+            entries[index] = entry
+            done += 1
+            current = done
+        if on_progress is not None:
+            on_progress(current, total)
+
+    gate = _RequestGate(delay)
+
+    def _fetch(ref: PageRef) -> None:
         stem = f"{ref.index:0{width}d}"
         existing = next(
             (p for p in out_dir.glob(f"{stem}.*") if p.suffix != ".part"), None
         )
         if existing is not None and not overwrite:
-            manifest["pages"].append(
-                {"index": ref.index, "file": existing.name, "url": ref.url, "skipped": True}
+            _completed(
+                ref.index,
+                {"index": ref.index, "file": existing.name, "url": ref.url, "skipped": True},
             )
-            if on_progress is not None:
-                on_progress(ref.index, total)
-            continue
+            return
+        gate.wait_turn()
         try:
-            dest = _download_one(sess, ref.url, out_dir, stem)
+            dest = _download_one(sessions.get(), ref.url, out_dir, stem)
         except Exception as e:
             raise DownloadFailedError(
                 f"failed to download page {ref.index}/{total} from {ref.url}: {e}"
             ) from e
-        manifest["pages"].append({"index": ref.index, "file": dest.name, "url": ref.url})
-        if on_progress is not None:
-            on_progress(ref.index, total)
-        if delay:
-            time.sleep(delay)
+        _completed(ref.index, {"index": ref.index, "file": dest.name, "url": ref.url})
 
+    workers = max(1, min(concurrency, total))
+    if workers == 1:
+        for ref in refs:
+            _fetch(ref)
+    else:
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="mk-download"
+        ) as pool:
+            futures = [pool.submit(_fetch, ref) for ref in refs]
+            try:
+                for fut in futures:
+                    fut.result()
+            finally:
+                # The first failure is the one we report; stop paying for
+                # pages nobody will read. Already-running fetches finish.
+                for fut in futures:
+                    fut.cancel()
+
+    manifest = {
+        "source": url,
+        "series_slug": slug,
+        "chapter": chapter,
+        "count": total,
+        "pages": [entries[i] for i in sorted(entries)],
+    }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return extract_meta(resp.text, slug, chapter, page_count=total)
 
@@ -236,6 +315,75 @@ def _session(referer: str) -> cffi_requests.Session:
     s = cffi_requests.Session(impersonate=BROWSER_IMPERSONATE)
     s.headers.update({"Referer": referer})
     return s
+
+
+class _SessionPool:
+    """One session per worker thread, scoped to a single chapter.
+
+    A ``curl_cffi`` session wraps one libcurl handle, which is not safe
+    to drive from several threads at once. Per-thread sessions also keep
+    a warm connection to the CDN each, instead of contending for one.
+
+    Scoped per call, not per process: ``Referer`` is pinned to the
+    chapter URL, so a cache that outlived the call would hand the next
+    chapter a session pointing at the previous one. :meth:`close_all`
+    then returns the handles rather than leaving them for the GC, which
+    matters in a worker that runs for weeks.
+    """
+
+    def __init__(self, referer: str) -> None:
+        self._referer = referer
+        self._local = threading.local()
+        self._all: list[cffi_requests.Session] = []
+        self._lock = threading.Lock()
+
+    def get(self) -> cffi_requests.Session:
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = _session(self._referer)
+            self._local.session = sess
+            with self._lock:
+                self._all.append(sess)
+        return sess
+
+    def close_all(self) -> None:
+        with self._lock:
+            sessions, self._all = self._all, []
+        for sess in sessions:
+            # Best-effort teardown: a handle that refuses to close is not
+            # a reason to fail a chapter that already downloaded.
+            with contextlib.suppress(Exception):
+                sess.close()
+
+
+class _RequestGate:
+    """Lets at most one request start every ``delay`` seconds.
+
+    Concurrency decides how many fetches are *in flight*; this decides
+    how fast new ones may *leave*. Keeping the two separate is what lets
+    the fetches overlap without the source seeing a burst — the old
+    serial loop slept between requests, which capped the rate as a side
+    effect of capping concurrency to one.
+    """
+
+    def __init__(self, delay: float) -> None:
+        self._delay = max(0.0, delay)
+        self._lock = threading.Lock()
+        self._next_at = 0.0
+
+    def wait_turn(self) -> None:
+        if not self._delay:
+            return
+        # Sleeping under the lock is the point: it serialises the
+        # departures themselves, so N workers cannot each decide they
+        # are the one allowed to go now.
+        with self._lock:
+            now = time.monotonic()
+            wait = self._next_at - now
+            if wait > 0:
+                time.sleep(wait)
+                now = self._next_at
+            self._next_at = now + self._delay
 
 
 _CONTENT_TYPE_EXT = {

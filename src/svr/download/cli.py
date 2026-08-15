@@ -21,7 +21,12 @@ def main(argv: list[str] | None = None) -> int:
     p_mk = sub.add_parser("mangakatana", help="MangaKatana chapter (mangakatana.com)")
     p_mk.add_argument("--url", required=True, help="Full chapter URL")
     p_mk.add_argument("--out", type=Path, required=True)
-    p_mk.add_argument("--delay", type=float, default=0.3, help="seconds between requests")
+    p_mk.add_argument(
+        "--delay", type=float, default=0.3, help="minimum seconds between request starts"
+    )
+    p_mk.add_argument(
+        "--concurrency", type=int, default=6, help="page fetches in flight (1 = serial)"
+    )
     p_mk.add_argument("--overwrite", action="store_true")
 
     args = parser.parse_args(argv)
@@ -34,11 +39,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.source == "mangakatana":
-        def _log(i: int, total: int) -> None:
-            print(f"  [{i}/{total}]", flush=True)
+        def _log(done: int, total: int) -> None:
+            print(f"  [{done}/{total}]", flush=True)
 
         meta = mangakatana.download_chapter(
-            args.url, args.out, delay=args.delay,
+            args.url, args.out, delay=args.delay, concurrency=args.concurrency,
             overwrite=args.overwrite, on_progress=_log,
         )
         title_bit = f" — {meta.title}" if meta.title else ""

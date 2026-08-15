@@ -12,10 +12,10 @@ pole, and it used to be one opaque block: nothing was readable until the
 last page was panelled. Now pages are detected ``detect_batch_size`` at a
 time and the manifest is republished after each batch, so the chapter
 becomes openable once the *first* batch lands and fills in underneath the
-reader as the rest arrive. A manifest naming every page (pending ones
-included) goes up as soon as the download finishes, which is what lets
-the reader show the real chapter length and a placeholder per page from
-the very first fetch. See :func:`svr.reader.manifest.build_manifest`.
+reader as the rest arrive. Every manifest names every page — the ones not
+yet detected are marked pending — so the reader knows the chapter's real
+length and holds a placeholder per page from its very first fetch. See
+:func:`svr.reader.manifest.build_manifest`.
 
 **Scratch vs storage.** ``svr.download`` and the detectors work in real
 files, so each job gets a local scratch directory. Scratch is disposable
@@ -23,15 +23,29 @@ files, so each job gets a local scratch directory. Scratch is disposable
 :class:`~svr_api.storage.Storage` as its stage completes, and the
 directory is removed afterwards. Nothing downstream reads scratch.
 
-Concurrency is bounded by the caller (:mod:`svr_worker.main`), not here.
+**What waits on what.** Detection reads pages from scratch, never from
+storage, so pushing the page images up is not on the path to starting
+it. The upload runs as a background task alongside detection, and is
+awaited just before the *first* manifest is published — that manifest is
+what makes the chapter openable, and a reader that opens it asks for page
+images at once. (It cannot wait until ``ready``: since detection became
+batched, the manifest endpoint gates on publication, not on state, so
+``ready`` is long after the first client can request a page.) That still
+hides the upload behind batch 1's detection, which on a CPU worker is
+tens of seconds — enough for any chapter.
+
+Job concurrency is bounded by the caller (:mod:`svr_worker.main`); the
+per-stage fan-out here is bounded per job.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import shutil
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from svr_api.jobs import keys
@@ -61,6 +75,7 @@ async def run_job(
     predictor: Predictor,
     scratch_root: Path,
     batch_size: int,
+    download_concurrency: int = 6,
 ) -> None:
     """Run the full pipeline for one job.
 
@@ -73,14 +88,21 @@ async def run_job(
     claiming work regardless of how one job ended.
     """
     scratch = scratch_root / job_id
+    pages_upload: asyncio.Task[None] | None = None
 
     try:
-        await _do_download(job_id, source_url, scratch, client, storage)
-        # Publish before a single page is detected: an all-pending
-        # manifest is what tells the reader how long the chapter is and
-        # where each placeholder goes.
-        await asyncio.to_thread(_publish_manifest, job_id, scratch, storage, batch_size)
-        await _do_detect(job_id, scratch, client, storage, predictor, batch_size)
+        pages_upload = await _do_download(
+            job_id, source_url, scratch, client, storage, download_concurrency
+        )
+        await _do_detect(
+            job_id, scratch, client, storage, predictor, batch_size, pages_upload
+        )
+
+        # Normally already awaited inside _do_detect, before the first
+        # manifest was published. Repeated here for the chapter that has
+        # no pages to detect, where that never happened — and because
+        # this is where a failed upload has to surface either way.
+        await pages_upload
 
         await client.report(
             job_id,
@@ -102,6 +124,15 @@ async def run_job(
             client, storage, job_id, "internal", "Unexpected error — see error.log.", e
         )
     finally:
+        # On the failure paths the upload may still be reading files out
+        # of scratch. Let it finish rather than cancelling it — the work
+        # is bounded, and deleting the directory underneath a live
+        # uploader turns one clear failure into two confusing ones. Its
+        # exception, if any, is moot: the job's outcome is already set.
+        if pages_upload is not None:
+            with contextlib.suppress(Exception):
+                await pages_upload
+
         # Scratch is disposable; durable artifacts are already uploaded.
         # Never let cleanup mask the real outcome.
         try:
@@ -119,7 +150,14 @@ async def _do_download(
     scratch: Path,
     client: ApiClient,
     storage: Storage,
-) -> None:
+    concurrency: int,
+) -> asyncio.Task[None]:
+    """Fetch the chapter, then hand back the page upload as a task.
+
+    Returning the upload instead of awaiting it is what lets detection
+    start the moment the bytes are on local disk. The caller owns the
+    task and must await it before reporting ``ready``.
+    """
     await client.report(
         job_id,
         JobStatusUpdate(
@@ -131,16 +169,19 @@ async def _do_download(
 
     loop = asyncio.get_running_loop()
 
-    def _on_page(i: int, total: int) -> None:
-        # Called from the download worker thread. Marshall the async
+    def _on_page(done: int, total: int) -> None:
+        # Called from a download worker thread. Marshall the async
         # report onto the worker's loop; block until it lands so we
         # don't build an unbounded backlog of in-flight requests.
+        #
+        # `done` is a completed-page count, not an index — pages are
+        # fetched concurrently and finish out of order.
         fut = asyncio.run_coroutine_threadsafe(
             client.report(
                 job_id,
                 JobStatusUpdate(
-                    message=f"Downloading page {i} of {total}…",
-                    progress=JobProgress(current=i, total=total),
+                    message=f"Downloading page {done} of {total}…",
+                    progress=JobProgress(current=done, total=total),
                 ),
             ),
             loop=loop,
@@ -152,10 +193,9 @@ async def _do_download(
         mk.download_chapter,
         source_url,
         pages_dir,
+        concurrency=concurrency,
         on_progress=_on_page,
     )
-
-    await asyncio.to_thread(_upload_dir, storage, pages_dir, keys.pages_prefix(job_id))
 
     await client.report(
         job_id,
@@ -170,6 +210,13 @@ async def _do_download(
         ),
     )
 
+    # Started last, with nothing between it and the return: anything that
+    # raised in between would strand a live task the caller never got a
+    # handle to, and scratch would be deleted out from under it.
+    return asyncio.create_task(
+        asyncio.to_thread(_upload_dir, storage, pages_dir, keys.pages_prefix(job_id))
+    )
+
 
 async def _do_detect(
     job_id: str,
@@ -178,6 +225,7 @@ async def _do_detect(
     storage: Storage,
     predictor: Predictor,
     batch_size: int,
+    pages_upload: asyncio.Task[None] | None = None,
 ) -> None:
     """Detect page batches, republishing the manifest after each one.
 
@@ -186,6 +234,14 @@ async def _do_detect(
     The manifest upload is what makes the batch visible to a reader, so
     it happens before the status report rather than after — a client told
     "batch 2 is done" must never race ahead of the artifact that says so.
+
+    ``pages_upload`` is the in-flight page-image upload handed over by
+    :func:`_do_download`. Publishing the first manifest is what makes the
+    chapter openable, and a reader that opens it asks for page images
+    immediately — so that upload is awaited *here*, before the first
+    publish, rather than before ``ready``. Waiting this late (instead of
+    at the end of the download stage) is what keeps it overlapped with
+    batch 1's detection.
     """
     pages_dir = scratch / "pages"
     preds_dir = scratch / "preds"
@@ -240,6 +296,12 @@ async def _do_detect(
     for n, batch in enumerate(batches, start=1):
         await asyncio.to_thread(_run_batch, batch)
         done_pages += len(batch)
+        if n == 1 and pages_upload is not None:
+            # The manifest about to go up is the first one a client can
+            # fetch, and fetching it is immediately followed by requests
+            # for page images. Those 404 unless the pages are already in
+            # storage — the manifest endpoint no longer gates on `ready`.
+            await pages_upload
         await asyncio.to_thread(_publish_manifest, job_id, scratch, storage, batch_size)
         await client.report(
             job_id,
@@ -296,11 +358,37 @@ def _collect_pages(pages_dir: Path) -> list[Path]:
     )
 
 
+_UPLOAD_CONCURRENCY = 8
+
+
 def _upload_dir(storage: Storage, local_dir: Path, key_prefix: str) -> None:
-    """Blocking upload of every file in ``local_dir`` (non-recursive)."""
-    for path in sorted(local_dir.iterdir()):
-        if path.is_file():
-            storage.put_file(f"{key_prefix}{path.name}", path)
+    """Blocking upload of every file in ``local_dir`` (non-recursive).
+
+    Uploads run several at a time: each one is round-trip bound, and
+    both backends are safe for concurrent writes to distinct keys — a
+    boto3 client is thread-safe, and ``LocalStorage`` stages every write
+    through its own per-key temp file.
+
+    Returns only once every file has landed, so callers can still treat
+    this as "the directory is now durable".
+    """
+    files = [p for p in sorted(local_dir.iterdir()) if p.is_file()]
+    if not files:
+        return
+
+    with ThreadPoolExecutor(
+        max_workers=min(_UPLOAD_CONCURRENCY, len(files)),
+        thread_name_prefix="svr-upload",
+    ) as pool:
+        futures = [
+            pool.submit(storage.put_file, f"{key_prefix}{p.name}", p) for p in files
+        ]
+        try:
+            for fut in futures:
+                fut.result()
+        finally:
+            for fut in futures:
+                fut.cancel()
 
 
 async def _fail(
