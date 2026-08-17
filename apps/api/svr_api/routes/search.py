@@ -31,8 +31,11 @@ from svr.download.mangaplus import (
     viewer_url,
 )
 from svr.download.mangaplus.client import ChapterRef, TitleRef
+from svr_api import catalog
 from svr_api.ratelimit import RateLimiter, client_ip
 from svr_api.schemas import (
+    CatalogResponse,
+    CatalogTitle,
     ChapterSummary,
     SearchResponse,
     TitleChaptersResponse,
@@ -81,11 +84,35 @@ async def search_titles(
     return SearchResponse(query=q, titles=[_title_summary(t) for t in titles])
 
 
+@router.get("/catalog", response_model=CatalogResponse)
+async def get_catalog(request: Request) -> CatalogResponse:
+    """The series held in the pre-built catalog, with archive counts.
+
+    Served straight from the catalog index in storage — no source call,
+    so it works even when the source is unreachable.
+    """
+    storage = request.app.state.storage
+    _enforce_rate_limit(request)
+    entries = await asyncio.to_thread(catalog.read_index, storage)
+    return CatalogResponse(titles=[CatalogTitle(**e) for e in entries])
+
+
 @router.get("/titles/{title_id}/chapters", response_model=TitleChaptersResponse)
 async def list_chapters(title_id: int, request: Request) -> TitleChaptersResponse:
-    """Every chapter of a series, oldest first, each ready to submit."""
+    """Every chapter of a series, oldest first, each ready to submit.
+
+    A catalogued title is served from the stored metadata — no source
+    call at all, and every archived chapter flagged. Otherwise the list
+    comes live from the source, with archive status filled in from the
+    catalog per chapter.
+    """
+    storage = request.app.state.storage
     client: MangaPlusClient = request.app.state.mangaplus
     _enforce_rate_limit(request)
+
+    cached = await asyncio.to_thread(catalog.read_title, storage, title_id)
+    if cached is not None:
+        return _catalogued_chapters(cached)
 
     try:
         detail = await asyncio.to_thread(client.title_detail, title_id)
@@ -102,6 +129,36 @@ async def list_chapters(title_id: int, request: Request) -> TitleChaptersRespons
         chapters=[_chapter_summary(c) for c in detail.chapters],
         region_code=detail.region_code,
         viewing_period_description=detail.viewing_period_description,
+    )
+
+
+def _catalogued_chapters(record: dict) -> TitleChaptersResponse:
+    """Build the response from a stored catalog title record."""
+    chapters = [
+        ChapterSummary(
+            chapter_id=c["chapter_id"],
+            name=c["name"],
+            chapter=c["chapter"],
+            sub_title=c.get("sub_title"),
+            thumbnail_url=c.get("thumbnail_url"),
+            viewer_url=viewer_url(c["chapter_id"]),
+            locked=False,  # archived chapters are, by definition, readable
+            archived=c.get("archived", False),
+        )
+        for c in record.get("chapters", [])
+    ]
+    return TitleChaptersResponse(
+        title=TitleSummary(
+            title_id=record["title_id"],
+            name=record["name"],
+            author=record.get("author", ""),
+            language=record.get("language", ""),
+            portrait_image_url=record.get("portrait_image_url"),
+        ),
+        overview=record.get("overview"),
+        chapters=chapters,
+        region_code=record.get("region_code"),
+        from_catalog=True,
     )
 
 

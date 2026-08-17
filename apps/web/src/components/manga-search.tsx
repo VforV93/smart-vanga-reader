@@ -5,6 +5,7 @@ import {
   Loader2,
   Lock,
   Search,
+  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -356,6 +357,12 @@ function ChapterPicker({
                 <span className="truncate text-sm text-muted-foreground">
                   {chapter.sub_title ?? ""}
                 </span>
+                {chapter.archived && !chapter.locked && (
+                  <Zap
+                    className="ml-auto h-3.5 w-3.5 shrink-0 self-center text-primary"
+                    aria-label="In catalog — opens fast"
+                  />
+                )}
                 {chapter.locked && (
                   <Lock className="ml-auto h-3.5 w-3.5 shrink-0 self-center text-muted-foreground" />
                 )}

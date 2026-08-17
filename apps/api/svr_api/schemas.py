@@ -64,6 +64,9 @@ class ChapterSummary(BaseModel):
     # Listed by the source but only served to its subscribers. Submitting
     # one fails, so the reader shows it locked instead of offering it.
     locked: bool = False
+    # Held in the pre-built catalog, so opening it skips the source and is
+    # fast. Purely informational for the reader.
+    archived: bool = False
 
 
 class TitleChaptersResponse(BaseModel):
@@ -75,6 +78,27 @@ class TitleChaptersResponse(BaseModel):
     # so a support question about a missing chapter starts here.
     region_code: str | None = None
     viewing_period_description: str | None = None
+    # True when this list was served from the pre-built catalog rather
+    # than fetched live from the source.
+    from_catalog: bool = False
+
+
+# ── Catalog (§ pre-built series held in storage) ─────────────────────────
+
+
+class CatalogTitle(BaseModel):
+    """One series held in the pre-built catalog."""
+
+    title_id: int
+    name: str
+    author: str
+    portrait_image_url: str | None = None
+    chapter_count: int
+    archived_count: int
+
+
+class CatalogResponse(BaseModel):
+    titles: list[CatalogTitle]
 
 
 # ── Job status ───────────────────────────────────────────────────────────

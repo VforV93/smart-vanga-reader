@@ -44,6 +44,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Catalog
+         * @description The series held in the pre-built catalog, with archive counts.
+         *
+         *     Served straight from the catalog index in storage — no source call,
+         *     so it works even when the source is unreachable.
+         */
+        get: operations["get_catalog_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/titles/{title_id}/chapters": {
         parameters: {
             query?: never;
@@ -54,6 +77,11 @@ export interface paths {
         /**
          * List Chapters
          * @description Every chapter of a series, oldest first, each ready to submit.
+         *
+         *     A catalogued title is served from the stored metadata — no source
+         *     call at all, and every archived chapter flagged. Otherwise the list
+         *     comes live from the source, with archive status filled in from the
+         *     catalog per chapter.
          */
         get: operations["list_chapters_titles__title_id__chapters_get"];
         put?: never;
@@ -197,6 +225,29 @@ export interface components {
             /** Reveal */
             reveal: boolean;
         };
+        /** CatalogResponse */
+        CatalogResponse: {
+            /** Titles */
+            titles: components["schemas"]["CatalogTitle"][];
+        };
+        /**
+         * CatalogTitle
+         * @description One series held in the pre-built catalog.
+         */
+        CatalogTitle: {
+            /** Title Id */
+            title_id: number;
+            /** Name */
+            name: string;
+            /** Author */
+            author: string;
+            /** Portrait Image Url */
+            portrait_image_url?: string | null;
+            /** Chapter Count */
+            chapter_count: number;
+            /** Archived Count */
+            archived_count: number;
+        };
         /** ChapterMeta */
         ChapterMeta: {
             /** Series */
@@ -233,6 +284,11 @@ export interface components {
              * @default false
              */
             locked: boolean;
+            /**
+             * Archived
+             * @default false
+             */
+            archived: boolean;
         };
         /** CreateChapterRequest */
         CreateChapterRequest: {
@@ -423,6 +479,11 @@ export interface components {
             region_code?: string | null;
             /** Viewing Period Description */
             viewing_period_description?: string | null;
+            /**
+             * From Catalog
+             * @default false
+             */
+            from_catalog: boolean;
         };
         /**
          * TitleSummary
@@ -512,6 +573,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_catalog_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogResponse"];
                 };
             };
         };

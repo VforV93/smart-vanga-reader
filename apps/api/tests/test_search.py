@@ -125,6 +125,69 @@ class TestSearch:
         assert "Retry-After" in r.headers
 
 
+class TestCatalog:
+    """The pre-built catalog is preferred over a live source call."""
+
+    def _seed(self, client, chapters):
+        """Write a catalog title record into the app's storage."""
+        from svr_api import catalog
+
+        storage = client.app.state.storage
+        record = {
+            "title_id": 100034,
+            "name": "Jujutsu Kaisen",
+            "author": "Gege Akutami",
+            "language": "eng",
+            "portrait_image_url": "https://img/jjk.webp",
+            "overview": "Curses.",
+            "region_code": "IT",
+            "chapters": chapters,
+        }
+        catalog.write_title(storage, record)
+        catalog.write_index(storage, [{
+            "title_id": 100034, "name": "Jujutsu Kaisen", "author": "Gege Akutami",
+            "portrait_image_url": "https://img/jjk.webp",
+            "chapter_count": len(chapters), "archived_count":
+                sum(c["archived"] for c in chapters),
+        }])
+
+    def test_index_lists_held_series(self, stubbed):
+        client, _, _ = stubbed
+        self._seed(client, [
+            {"chapter_id": 1, "name": "#001", "chapter": "1", "archived": True},
+        ])
+        body = client.get("/catalog").json()
+        assert body["titles"][0]["name"] == "Jujutsu Kaisen"
+        assert body["titles"][0]["archived_count"] == 1
+
+    def test_empty_index_is_empty_list(self, stubbed):
+        client, _, _ = stubbed
+        assert client.get("/catalog").json() == {"titles": []}
+
+    def test_chapters_served_from_catalog_without_a_source_call(self, stubbed):
+        client, _, api = stubbed
+        api.error = ChapterNotFoundError("source must not be called")  # would 404
+        self._seed(client, [
+            {"chapter_id": 1001292, "name": "#045", "chapter": "45",
+             "sub_title": "Sage", "archived": True},
+            {"chapter_id": 1001293, "name": "#046", "chapter": "46",
+             "sub_title": None, "archived": False},
+        ])
+        body = client.get("/titles/100034/chapters").json()
+
+        assert body["from_catalog"] is True
+        assert [c["archived"] for c in body["chapters"]] == [True, False]
+        first = body["chapters"][0]
+        assert first["locked"] is False
+        assert first["viewer_url"] == "https://mangaplus.shueisha.co.jp/viewer/1001292"
+
+    def test_uncatalogued_title_still_hits_the_source(self, stubbed):
+        client, _, _ = stubbed  # nothing seeded
+        body = client.get("/titles/100020/chapters").json()
+        assert body["from_catalog"] is False
+        assert body["title"]["name"] == "One Piece"
+
+
 class TestListChapters:
     def test_lists_chapters_with_submittable_urls(self, stubbed):
         client, _, _ = stubbed
