@@ -21,9 +21,9 @@ from svr_worker import pipeline
 from svr_worker.pipeline import _upload_dir, run_job
 
 from svr.core.schema import Annotation, Box
-from svr.download import mangakatana as mk
+from svr.download import base as source
 
-_URL = "https://mangakatana.com/manga/x.1/c1"
+_URL = "https://mangaplus.shueisha.co.jp/viewer/1000486"
 _PAGES = 3
 
 
@@ -128,11 +128,11 @@ def fake_download(monkeypatch):
             # one the detector hasn't reached yet — so a file PIL cannot
             # open would fail the job on any batch size below _PAGES.
             Image.new("RGB", (100, 200), "white").save(pages_dir / f"{i:03d}.jpg")
-        return mk.ChapterMeta(
+        return source.ChapterMeta(
             series="x", chapter="1", title="t", page_count=_PAGES
         )
 
-    monkeypatch.setattr(pipeline.mk, "download_chapter", _download)
+    monkeypatch.setattr(pipeline.mangaplus, "download_chapter", _download)
 
 
 async def _run(

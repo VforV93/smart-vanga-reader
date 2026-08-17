@@ -59,7 +59,8 @@ from svr_api.schemas import (
 from svr_api.storage import Storage
 
 from svr.detect.base import Predictor
-from svr.download import mangakatana as mk
+from svr.download import base as source
+from svr.download import mangaplus
 from svr.reader.manifest import PAGE_SUFFIXES
 from svr_worker.client import ApiClient
 
@@ -79,9 +80,9 @@ async def run_job(
 ) -> None:
     """Run the full pipeline for one job.
 
-    On any typed :class:`mk.MangaKatanaError`, reports ``failed`` with
-    the matching error code. On anything unexpected, reports
-    ``failed(internal)`` and uploads the traceback to the job's
+    On any typed :class:`svr.download.base.SourceError`, reports
+    ``failed`` with the matching error code. On anything unexpected,
+    reports ``failed(internal)`` and uploads the traceback to the job's
     ``error.log``.
 
     Never raises — the caller is a supervision loop that must keep
@@ -110,13 +111,13 @@ async def run_job(
             terminal=True,
         )
 
-    except mk.InvalidUrlError as e:
+    except source.InvalidUrlError as e:
         await _fail(client, storage, job_id, "invalid_url", str(e), e)
-    except mk.SourceUnreachableError as e:
+    except source.SourceUnreachableError as e:
         await _fail(client, storage, job_id, "source_unreachable", str(e), e)
-    except mk.ChapterNotFoundError as e:
+    except source.ChapterNotFoundError as e:
         await _fail(client, storage, job_id, "chapter_not_found", str(e), e)
-    except mk.DownloadFailedError as e:
+    except source.DownloadFailedError as e:
         await _fail(client, storage, job_id, "download_failed", str(e), e)
     except Exception as e:
         logger.exception("pipeline.crash job_id=%s", job_id)
@@ -162,7 +163,7 @@ async def _do_download(
         job_id,
         JobStatusUpdate(
             state=JobState.downloading,
-            message="Fetching chapter from MangaKatana…",
+            message="Fetching chapter from MangaPlus…",
             progress=None,
         ),
     )
@@ -190,7 +191,7 @@ async def _do_download(
 
     pages_dir = scratch / "pages"
     meta = await asyncio.to_thread(
-        mk.download_chapter,
+        mangaplus.download_chapter,
         source_url,
         pages_dir,
         concurrency=concurrency,
