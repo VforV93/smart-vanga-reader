@@ -54,6 +54,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/search/katana": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Katana
+         * @description Find MangaKatana series by name.
+         *
+         *     Every call is a scrape of the source's search page, so unlike
+         *     ``/search`` there is no local catalogue to fall back on — an
+         *     unreachable source is a 503, not a degraded result. Repeat queries
+         *     inside the browser's TTL are served from memory, which is what keeps
+         *     a debounced search box from being one request per keystroke.
+         */
+        get: operations["search_katana_search_katana_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/titles/katana/{slug}/chapters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Katana Chapters
+         * @description Every chapter of a MangaKatana series, oldest first.
+         *
+         *     Declared ahead of ``/titles/{title_id}/chapters`` so the two are
+         *     matched in the intended order. They cannot actually collide — this
+         *     path has one more segment, and the other's ``title_id`` is an int —
+         *     but the order costs nothing and stops a later signature change from
+         *     quietly swallowing this route.
+         */
+        get: operations["list_katana_chapters_titles_katana__slug__chapters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalog": {
         parameters: {
             query?: never;
@@ -378,6 +430,63 @@ export interface components {
                 [key: string]: number;
             };
         };
+        /**
+         * KatanaChapterSummary
+         * @description One MangaKatana chapter, ready to submit.
+         *
+         *     ``viewer_url`` is the site's own chapter href, accepted verbatim by
+         *     ``POST /chapters`` — same contract as :class:`ChapterSummary`.
+         */
+        KatanaChapterSummary: {
+            /** Name */
+            name: string;
+            /** Chapter */
+            chapter: string;
+            /** Viewer Url */
+            viewer_url: string;
+            /** Released At */
+            released_at?: string | null;
+        };
+        /** KatanaSearchResponse */
+        KatanaSearchResponse: {
+            /** Query */
+            query: string;
+            /** Titles */
+            titles: components["schemas"]["KatanaTitleSummary"][];
+        };
+        /** KatanaTitleChaptersResponse */
+        KatanaTitleChaptersResponse: {
+            title: components["schemas"]["KatanaTitleSummary"];
+            /** Chapters */
+            chapters: components["schemas"]["KatanaChapterSummary"][];
+        };
+        /**
+         * KatanaTitleSummary
+         * @description One MangaKatana series in a search result.
+         */
+        KatanaTitleSummary: {
+            /** Slug */
+            slug: string;
+            /** Name */
+            name: string;
+            /** Cover Url */
+            cover_url?: string | null;
+            /**
+             * Author
+             * @default
+             */
+            author: string;
+            /**
+             * Status
+             * @default unknown
+             */
+            status: string;
+            /**
+             * Latest Chapters
+             * @default []
+             */
+            latest_chapters: components["schemas"]["KatanaChapterSummary"][];
+        };
         /** Manifest */
         Manifest: {
             /** Chapter */
@@ -517,6 +626,11 @@ export interface components {
             language: string;
             /** Portrait Image Url */
             portrait_image_url?: string | null;
+            /**
+             * Status
+             * @default unknown
+             */
+            status: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -581,6 +695,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_katana_search_katana_get: {
+        parameters: {
+            query: {
+                /** @description Series name */
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KatanaSearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_katana_chapters_titles_katana__slug__chapters_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KatanaTitleChaptersResponse"];
                 };
             };
             /** @description Validation Error */
