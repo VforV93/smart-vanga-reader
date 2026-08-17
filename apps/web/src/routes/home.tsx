@@ -4,10 +4,10 @@ import { useNavigate } from "react-router-dom";
 import { ErrorCard } from "@/components/error-card";
 import { HelpPanel } from "@/components/help-panel";
 import { JobStatusCard } from "@/components/job-status-card";
-import { MangaSearch } from "@/components/manga-search";
+import { MangaSearch, type ChapterSelection } from "@/components/manga-search";
 import { RecentChapters } from "@/components/recent-chapters";
 import { ApiError, submitChapter } from "@/lib/api";
-import type { ChapterSummary, JobError, TitleSummary } from "@/types/api";
+import type { JobError } from "@/types/api";
 
 type Phase =
   | { kind: "idle" }
@@ -15,27 +15,23 @@ type Phase =
   | { kind: "running"; jobId: string }
   | { kind: "error"; err: JobError; jobId?: string };
 
-/** What the user picked, kept so the collapsed view can name it. */
-interface Selection {
-  title: TitleSummary;
-  chapter: ChapterSummary;
-}
-
 export function HomePage() {
   const navigate = useNavigate();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [inlineError, setInlineError] = useState<string | null>(null);
-  const [selection, setSelection] = useState<Selection | null>(null);
+  // What the user picked, kept so the collapsed view can name it.
+  const [selection, setSelection] = useState<ChapterSelection | null>(null);
 
   const submit = useCallback(
-    async (title: TitleSummary, chapter: ChapterSummary) => {
-      // `viewer_url` comes straight off the chapter row, so it is already
-      // in the shape POST /chapters validates.
+    async (chapter: ChapterSelection) => {
+      // `viewerUrl` comes straight off the chapter row, so it is already
+      // in the shape POST /chapters validates — whichever source the row
+      // came from.
       setInlineError(null);
-      setSelection({ title, chapter });
+      setSelection(chapter);
       setPhase({ kind: "submitting" });
       try {
-        const status = await submitChapter(chapter.viewer_url);
+        const status = await submitChapter(chapter.viewerUrl);
         if (status.state === "ready") {
           // Cache-hit fast path — skip the status card entirely.
           navigate(`/read/${status.job_id}`);
@@ -126,15 +122,14 @@ function ActiveChapter({
   selection,
   onChange,
 }: {
-  selection: Selection;
+  selection: ChapterSelection;
   onChange: () => void;
 }) {
-  const { title, chapter } = selection;
   return (
     <div className="flex items-center gap-3 rounded-lg border bg-card p-3">
-      {title.portrait_image_url ? (
+      {selection.coverUrl ? (
         <img
-          src={title.portrait_image_url}
+          src={selection.coverUrl}
           alt=""
           className="h-14 w-10 shrink-0 rounded object-cover"
         />
@@ -142,10 +137,10 @@ function ActiveChapter({
         <div className="h-14 w-10 shrink-0 rounded bg-muted" />
       )}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">{title.name}</p>
+        <p className="truncate text-sm font-medium">{selection.seriesName}</p>
         <p className="truncate text-xs text-muted-foreground">
-          {chapter.name}
-          {chapter.sub_title ? ` · ${chapter.sub_title}` : ""}
+          {selection.chapterName}
+          {selection.chapterNote ? ` · ${selection.chapterNote}` : ""}
         </p>
       </div>
       <button
