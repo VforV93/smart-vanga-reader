@@ -21,9 +21,9 @@ from svr_worker import pipeline
 from svr_worker.pipeline import _upload_dir, run_job
 
 from svr.core.schema import Annotation, Box
-from svr.download import mangakatana as mk
+from svr.download import base as source
 
-_URL = "https://mangakatana.com/manga/x.1/c1"
+_URL = "https://mangaplus.shueisha.co.jp/viewer/1000486"
 _PAGES = 3
 
 
@@ -72,6 +72,11 @@ class TracingStorage:
     def put_bytes(self, key, data, content_type) -> None:
         with self._lock:
             self.written.append(key)
+
+    def get_bytes(self, key) -> bytes:
+        # No catalog in these tests: every chapter takes the download
+        # path, so a catalog lookup is always a miss.
+        raise KeyError(key)
 
 
 class SlowPageStorage(TracingStorage):
@@ -128,11 +133,11 @@ def fake_download(monkeypatch):
             # one the detector hasn't reached yet — so a file PIL cannot
             # open would fail the job on any batch size below _PAGES.
             Image.new("RGB", (100, 200), "white").save(pages_dir / f"{i:03d}.jpg")
-        return mk.ChapterMeta(
+        return source.ChapterMeta(
             series="x", chapter="1", title="t", page_count=_PAGES
         )
 
-    monkeypatch.setattr(pipeline.mk, "download_chapter", _download)
+    monkeypatch.setattr(pipeline.mangaplus, "download_chapter", _download)
 
 
 async def _run(
@@ -282,3 +287,78 @@ class TestUploadDir:
 
         with pytest.raises(OSError, match="spaces is down"):
             _upload_dir(BrokenStorage(), tmp_path, "jobs/j/pages/")
+
+
+class TestCatalogFastPath:
+    """A catalogued chapter is unzipped from storage, not downloaded."""
+
+    async def test_catalog_hit_skips_the_source(self, monkeypatch, tmp_path: Path):
+        from svr_api import catalog
+
+        # Seed a catalog zip for the chapter this job's URL points at.
+        chapter_id = source_module_chapter_id()
+        pages_src = tmp_path / "src"
+        pages_src.mkdir()
+        for i in range(1, _PAGES + 1):
+            Image.new("RGB", (100, 200), "white").save(pages_src / f"{i:03d}.jpg")
+        storage = LocalCatalogStorage(tmp_path / "store")
+        catalog.store_chapter(
+            storage, chapter_id, pages_src,
+            source.ChapterMeta(series="JJK", chapter="45", title="Sage", page_count=_PAGES),
+            _URL,
+        )
+
+        # The connector must never be called on a catalog hit.
+        def _boom(*a, **k):
+            raise AssertionError("download_chapter called despite a catalog hit")
+
+        monkeypatch.setattr(pipeline.mangaplus, "download_chapter", _boom)
+
+        client = RecordingClient()
+        await _run(client, storage, SignallingPredictor(storage), tmp_path)
+
+        assert JobState.ready in client.states
+        # The chapter meta reported came from the zip's record.
+        chapters = [r["chapter"] for r in client.reports if r.get("chapter")]
+        assert chapters and chapters[0].series == "JJK"
+        # Pages were still uploaded to the job cache as usual.
+        assert any("/pages/" in k for k in storage.written)
+
+    async def test_catalog_miss_falls_back_to_download(
+        self, fake_download, tmp_path: Path
+    ):
+        storage = LocalCatalogStorage(tmp_path / "store")  # empty catalog
+        client = RecordingClient()
+        await _run(client, storage, SignallingPredictor(storage), tmp_path)
+        assert JobState.ready in client.states
+
+
+def source_module_chapter_id() -> int:
+    from svr.download import mangaplus
+
+    return mangaplus.parse_viewer_url(_URL)
+
+
+class LocalCatalogStorage(TracingStorage):
+    """TracingStorage backed by a real LocalStorage for catalog round-trips."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        from svr_api.storage import LocalStorage
+
+        root.mkdir(parents=True, exist_ok=True)
+        self._local = LocalStorage(root)
+
+    def put_bytes(self, key, data, content_type) -> None:
+        super().put_bytes(key, data, content_type)
+        self._local.put_bytes(key, data, content_type)
+
+    def put_file(self, key, path, content_type=None) -> None:
+        super().put_file(key, path, content_type)
+        self._local.put_file(key, path, content_type)
+
+    def get_bytes(self, key) -> bytes:
+        return self._local.get_bytes(key)
+
+    def exists(self, key) -> bool:
+        return self._local.exists(key)

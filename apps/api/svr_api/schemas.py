@@ -18,7 +18,92 @@ from pydantic import BaseModel, Field, HttpUrl
 
 
 class CreateChapterRequest(BaseModel):
-    url: Annotated[HttpUrl, Field(description="MangaKatana chapter URL")]
+    url: Annotated[
+        HttpUrl,
+        Field(
+            description=(
+                "Chapter URL. Normally a MangaPlus viewer URL "
+                "(https://mangaplus.shueisha.co.jp/viewer/{chapterId}), which "
+                "GET /titles/{titleId}/chapters hands back ready-made."
+            )
+        ),
+    ]
+
+
+# ── Search (MangaPlus) ───────────────────────────────────────────────────
+
+
+class TitleSummary(BaseModel):
+    """One series in a search result."""
+
+    title_id: int
+    name: str
+    author: str
+    language: str  # MangaPlus language code, e.g. "eng"
+    portrait_image_url: str | None = None
+
+
+class SearchResponse(BaseModel):
+    query: str
+    titles: list[TitleSummary]
+
+
+class ChapterSummary(BaseModel):
+    """One chapter of a series, ready to submit.
+
+    ``viewer_url`` is what the client POSTs to ``/chapters`` — the
+    frontend never has to know how a chapter id becomes a URL.
+    """
+
+    chapter_id: int
+    name: str  # the source's own label, e.g. "#600"
+    chapter: str  # normalized for display, e.g. "600"
+    sub_title: str | None = None
+    thumbnail_url: str | None = None
+    viewer_url: str
+    # Listed by the source but only served to its subscribers. Submitting
+    # one fails, so the reader shows it locked instead of offering it.
+    locked: bool = False
+    # Held in the pre-built catalog, so opening it skips the source and is
+    # fast. Purely informational for the reader.
+    archived: bool = False
+
+
+class TitleChaptersResponse(BaseModel):
+    title: TitleSummary
+    overview: str | None = None
+    chapters: list[ChapterSummary]
+    # Reported by the source and reflecting the *API's* egress IP, not the
+    # browser's. Surfaced because chapter availability varies by region,
+    # so a support question about a missing chapter starts here.
+    region_code: str | None = None
+    viewing_period_description: str | None = None
+    # True when this list was served from the pre-built catalog rather
+    # than fetched live from the source.
+    from_catalog: bool = False
+
+
+# ── Catalog (§ pre-built series held in storage) ─────────────────────────
+
+
+class CatalogTitle(BaseModel):
+    """One series held in the pre-built catalog."""
+
+    title_id: int
+    name: str
+    author: str
+    portrait_image_url: str | None = None
+    chapter_count: int
+    archived_count: int
+    # Publishing status (ongoing / completed / …) and when this title was
+    # first archived. Optional so an index written before these existed
+    # still loads.
+    status: str = "unknown"
+    downloaded_at: str | None = None
+
+
+class CatalogResponse(BaseModel):
+    titles: list[CatalogTitle]
 
 
 # ── Job status ───────────────────────────────────────────────────────────

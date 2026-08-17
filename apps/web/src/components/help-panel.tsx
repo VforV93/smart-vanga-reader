@@ -107,8 +107,9 @@ export function HelpPanel() {
             </h2>
 
             <ol className="mt-4 space-y-3 text-sm">
-              <Step n={1} title="Paste a chapter link">
-                Only MangaKatana chapter URLs are supported today.
+              <Step n={1} title="Search a manga">
+                Find a series by title or author, then pick any chapter
+                from the list.
               </Step>
               <Step n={2} title="Breathe">
                 The chapter is downloaded and every panel + speech

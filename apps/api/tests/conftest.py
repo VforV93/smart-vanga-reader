@@ -28,6 +28,9 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
     monkeypatch.setenv("SVR_STORAGE", "local")
     monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
     monkeypatch.setenv("SVR_INTERNAL_TOKEN", INTERNAL_TOKEN)
+    # The suite must not touch the network. Left on, every app startup
+    # would download the MangaPlus title list — ~1s per test.
+    monkeypatch.setenv("SVR_CATALOGUE_WARM_ON_STARTUP", "false")
 
     from svr_api.config import get_settings
 

@@ -16,11 +16,11 @@ from pathlib import Path
 
 import pytest
 
-from svr.download import mangakatana as mk
+from svr.download import fetch
+from svr.download.base import DownloadFailedError
+from svr.download.fetch import RequestGate
 from svr.download.mangakatana import (
-    DownloadFailedError,
     InvalidUrlError,
-    _RequestGate,
     download_chapter,
     extract_meta,
     extract_page_urls,
@@ -160,7 +160,7 @@ class _FakeResponse:
 class _FakeSession:
     """Stands in for a ``curl_cffi`` session — chapter HTML only.
 
-    Page fetches never reach a session here; ``_download_one`` is faked
+    Page fetches never reach a session here; ``download_image`` is faked
     separately so tests can control timing and failure per page.
     """
 
@@ -181,26 +181,26 @@ def fake_sessions(monkeypatch, chapter_html: str) -> list[_FakeSession]:
     """Replace session construction; hand back every session created."""
     made: list[_FakeSession] = []
 
-    def _build(referer: str) -> _FakeSession:
-        sess = _FakeSession(chapter_html, referer)
+    def _build(headers: dict[str, str], impersonate: str | None = None) -> _FakeSession:
+        sess = _FakeSession(chapter_html, headers["Referer"])
         made.append(sess)
         return sess
 
-    monkeypatch.setattr(mk, "_session", _build)
+    monkeypatch.setattr(fetch, "new_session", _build)
     return made
 
 
 def _fake_pages(monkeypatch, *, hook=None) -> None:
     """Make each page fetch write a one-byte file instead of doing IO."""
 
-    def _download_one(sess, url: str, out_dir: Path, stem: str) -> Path:
+    def _download_image(sess, url: str, out_dir: Path, stem: str) -> Path:
         if hook is not None:
             hook(url, stem)
         dest = out_dir / f"{stem}.jpg"
         dest.write_bytes(b"x")
         return dest
 
-    monkeypatch.setattr(mk, "_download_one", _download_one)
+    monkeypatch.setattr(fetch, "download_image", _download_image)
 
 
 class TestDownloadChapter:
@@ -342,7 +342,7 @@ class TestDownloadChapter:
 
 class TestRequestGate:
     def test_spaces_request_starts(self):
-        gate = _RequestGate(0.02)
+        gate = RequestGate(0.02)
         start = time.monotonic()
         for _ in range(4):
             gate.wait_turn()
@@ -350,14 +350,14 @@ class TestRequestGate:
         assert time.monotonic() - start >= 0.06
 
     def test_zero_delay_does_not_wait(self):
-        gate = _RequestGate(0)
+        gate = RequestGate(0)
         start = time.monotonic()
         for _ in range(50):
             gate.wait_turn()
         assert time.monotonic() - start < 0.05
 
     def test_gap_holds_across_threads(self):
-        gate = _RequestGate(0.02)
+        gate = RequestGate(0.02)
         starts: list[float] = []
         lock = threading.Lock()
 

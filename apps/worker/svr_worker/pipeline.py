@@ -48,6 +48,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from svr_api import catalog
 from svr_api.jobs import keys
 from svr_api.schemas import (
     ChapterMeta,
@@ -59,7 +60,8 @@ from svr_api.schemas import (
 from svr_api.storage import Storage
 
 from svr.detect.base import Predictor
-from svr.download import mangakatana as mk
+from svr.download import base as source
+from svr.download import mangaplus
 from svr.reader.manifest import PAGE_SUFFIXES
 from svr_worker.client import ApiClient
 
@@ -79,9 +81,9 @@ async def run_job(
 ) -> None:
     """Run the full pipeline for one job.
 
-    On any typed :class:`mk.MangaKatanaError`, reports ``failed`` with
-    the matching error code. On anything unexpected, reports
-    ``failed(internal)`` and uploads the traceback to the job's
+    On any typed :class:`svr.download.base.SourceError`, reports
+    ``failed`` with the matching error code. On anything unexpected,
+    reports ``failed(internal)`` and uploads the traceback to the job's
     ``error.log``.
 
     Never raises — the caller is a supervision loop that must keep
@@ -110,14 +112,21 @@ async def run_job(
             terminal=True,
         )
 
-    except mk.InvalidUrlError as e:
+    except source.InvalidUrlError as e:
         await _fail(client, storage, job_id, "invalid_url", str(e), e)
-    except mk.SourceUnreachableError as e:
+    except source.SourceUnreachableError as e:
         await _fail(client, storage, job_id, "source_unreachable", str(e), e)
-    except mk.ChapterNotFoundError as e:
+    except source.ChapterNotFoundError as e:
         await _fail(client, storage, job_id, "chapter_not_found", str(e), e)
-    except mk.DownloadFailedError as e:
+    except source.DownloadFailedError as e:
         await _fail(client, storage, job_id, "download_failed", str(e), e)
+    except source.SourceError as e:
+        # A typed connector failure that isn't one of the four above.
+        # Without this it would fall through to `internal` and be
+        # reported as "Unexpected error" — which is how a chapter the
+        # source simply refuses to serve ended up looking like a crash.
+        logger.warning("pipeline.source_error job_id=%s %s", job_id, e)
+        await _fail(client, storage, job_id, "chapter_not_found", str(e), e)
     except Exception as e:
         logger.exception("pipeline.crash job_id=%s", job_id)
         await _fail(
@@ -144,6 +153,43 @@ async def run_job(
 # ── Stage helpers ────────────────────────────────────────────────────────
 
 
+async def _fetch_from_catalog(
+    source_url: str,
+    pages_dir: Path,
+    storage: Storage,
+    client: ApiClient,
+    job_id: str,
+) -> ChapterMeta | None:
+    """Unpack the chapter from the pre-built catalog, if it is there.
+
+    Only MangaPlus viewer URLs are catalogued; anything else (a legacy
+    MangaKatana URL) returns ``None`` and takes the network path. A
+    catalog miss is the normal case for an uncatalogued chapter and is
+    silent — the fallback download handles it.
+
+    Returns the connector's own :class:`ChapterMeta` on a hit so the
+    caller cannot tell the pages came from the catalog rather than the
+    source, or ``None`` to signal "not catalogued, fetch it".
+    """
+    try:
+        chapter_id = mangaplus.parse_viewer_url(source_url)
+    except source.InvalidUrlError:
+        return None
+
+    meta = await asyncio.to_thread(
+        catalog.fetch_chapter, storage, chapter_id, pages_dir
+    )
+    if meta is None:
+        return None
+
+    logger.info("pipeline.catalog_hit job_id=%s chapter_id=%s", job_id, chapter_id)
+    await client.report(
+        job_id,
+        JobStatusUpdate(message="Loading chapter from catalog…", progress=None),
+    )
+    return meta
+
+
 async def _do_download(
     job_id: str,
     source_url: str,
@@ -162,7 +208,7 @@ async def _do_download(
         job_id,
         JobStatusUpdate(
             state=JobState.downloading,
-            message="Fetching chapter from MangaKatana…",
+            message="Fetching chapter…",
             progress=None,
         ),
     )
@@ -189,13 +235,15 @@ async def _do_download(
         fut.result()
 
     pages_dir = scratch / "pages"
-    meta = await asyncio.to_thread(
-        mk.download_chapter,
-        source_url,
-        pages_dir,
-        concurrency=concurrency,
-        on_progress=_on_page,
-    )
+    meta = await _fetch_from_catalog(source_url, pages_dir, storage, client, job_id)
+    if meta is None:
+        meta = await asyncio.to_thread(
+            mangaplus.download_chapter,
+            source_url,
+            pages_dir,
+            concurrency=concurrency,
+            on_progress=_on_page,
+        )
 
     await client.report(
         job_id,

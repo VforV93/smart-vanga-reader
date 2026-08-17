@@ -21,6 +21,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Titles
+         * @description Find series by name or author, across the catalog and upstream.
+         *
+         *     **The local catalog wins.** A series already archived is listed
+         *     first, so picking it opens from storage rather than the source. The
+         *     upstream catalogue then fills in everything not held locally, deduped
+         *     by title id.
+         *
+         *     Both halves are in-memory scans in the common case: the catalog index
+         *     is cached for :data:`~svr_api.catalog.DEFAULT_INDEX_TTL_SECONDS` and
+         *     the upstream title list for an hour, so typing does not fan out to
+         *     either backend per keystroke.
+         *
+         *     Each half fails independently — an unreachable source still returns
+         *     your catalog, and vice versa.
+         */
+        get: operations["search_titles_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Catalog
+         * @description The series held in the pre-built catalog, with archive counts.
+         *
+         *     Served straight from the catalog index in storage — no source call,
+         *     so it works even when the source is unreachable.
+         */
+        get: operations["get_catalog_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/titles/{title_id}/chapters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Chapters
+         * @description Every chapter of a series, oldest first, each ready to submit.
+         *
+         *     A catalogued title is served from the stored metadata — no source
+         *     call at all, and every archived chapter flagged. Otherwise the list
+         *     comes live from the source, with archive status filled in from the
+         *     catalog per chapter.
+         */
+        get: operations["list_chapters_titles__title_id__chapters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chapters": {
         parameters: {
             query?: never;
@@ -154,6 +235,36 @@ export interface components {
             /** Reveal */
             reveal: boolean;
         };
+        /** CatalogResponse */
+        CatalogResponse: {
+            /** Titles */
+            titles: components["schemas"]["CatalogTitle"][];
+        };
+        /**
+         * CatalogTitle
+         * @description One series held in the pre-built catalog.
+         */
+        CatalogTitle: {
+            /** Title Id */
+            title_id: number;
+            /** Name */
+            name: string;
+            /** Author */
+            author: string;
+            /** Portrait Image Url */
+            portrait_image_url?: string | null;
+            /** Chapter Count */
+            chapter_count: number;
+            /** Archived Count */
+            archived_count: number;
+            /**
+             * Status
+             * @default unknown
+             */
+            status: string;
+            /** Downloaded At */
+            downloaded_at?: string | null;
+        };
         /** ChapterMeta */
         ChapterMeta: {
             /** Series */
@@ -165,12 +276,43 @@ export interface components {
             /** Page Count */
             page_count: number;
         };
+        /**
+         * ChapterSummary
+         * @description One chapter of a series, ready to submit.
+         *
+         *     ``viewer_url`` is what the client POSTs to ``/chapters`` — the
+         *     frontend never has to know how a chapter id becomes a URL.
+         */
+        ChapterSummary: {
+            /** Chapter Id */
+            chapter_id: number;
+            /** Name */
+            name: string;
+            /** Chapter */
+            chapter: string;
+            /** Sub Title */
+            sub_title?: string | null;
+            /** Thumbnail Url */
+            thumbnail_url?: string | null;
+            /** Viewer Url */
+            viewer_url: string;
+            /**
+             * Locked
+             * @default false
+             */
+            locked: boolean;
+            /**
+             * Archived
+             * @default false
+             */
+            archived: boolean;
+        };
         /** CreateChapterRequest */
         CreateChapterRequest: {
             /**
              * Url
              * Format: uri
-             * @description MangaKatana chapter URL
+             * @description Chapter URL. Normally a MangaPlus viewer URL (https://mangaplus.shueisha.co.jp/viewer/{chapterId}), which GET /titles/{titleId}/chapters hands back ready-made.
              */
             url: string;
         };
@@ -316,6 +458,13 @@ export interface components {
             /** Texts */
             texts: components["schemas"]["TextBox"][];
         };
+        /** SearchResponse */
+        SearchResponse: {
+            /** Query */
+            query: string;
+            /** Titles */
+            titles: components["schemas"]["TitleSummary"][];
+        };
         /**
          * TextBox
          * @description One utterance the reader uncovers per click, in reading order.
@@ -335,6 +484,39 @@ export interface components {
             ];
             /** Bridge To */
             bridge_to?: number | null;
+        };
+        /** TitleChaptersResponse */
+        TitleChaptersResponse: {
+            title: components["schemas"]["TitleSummary"];
+            /** Overview */
+            overview?: string | null;
+            /** Chapters */
+            chapters: components["schemas"]["ChapterSummary"][];
+            /** Region Code */
+            region_code?: string | null;
+            /** Viewing Period Description */
+            viewing_period_description?: string | null;
+            /**
+             * From Catalog
+             * @default false
+             */
+            from_catalog: boolean;
+        };
+        /**
+         * TitleSummary
+         * @description One series in a search result.
+         */
+        TitleSummary: {
+            /** Title Id */
+            title_id: number;
+            /** Name */
+            name: string;
+            /** Author */
+            author: string;
+            /** Language */
+            language: string;
+            /** Portrait Image Url */
+            portrait_image_url?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -376,6 +558,89 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+        };
+    };
+    search_titles_search_get: {
+        parameters: {
+            query: {
+                /** @description Series or author */
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_catalog_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogResponse"];
+                };
+            };
+        };
+    };
+    list_chapters_titles__title_id__chapters_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                title_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleChaptersResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
