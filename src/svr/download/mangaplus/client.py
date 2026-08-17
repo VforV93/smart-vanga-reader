@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import threading
 import uuid
 from dataclasses import dataclass
@@ -53,6 +54,13 @@ USER_AGENT = "okhttp/4.12.0"
 # Salt the app mixes into the device token to derive its security key.
 # Extracted from the client; it is a fixed constant, not a secret we hold.
 _SECURITY_SALT = "4Kin9vGg"
+
+# A pre-entitled device secret, supplied out of band. Lifted from an app
+# session that holds a paid subscription, it unlocks subscription-only
+# chapters for every request that carries it. Read here so both the API
+# (browse: locked status reflects entitlement) and the worker (download)
+# pick it up without threading it through the source dispatcher.
+_SECRET_ENV_VAR = "SVR_MANGAPLUS_SECRET"
 
 # ErrorResult.action values that mean "this device secret is no good".
 # Anything here triggers one re-registration; see `MangaPlusClient._call`.
@@ -190,8 +198,14 @@ class MangaPlusClient:
         # A known secret skips registration entirely. This is how an
         # already-entitled device identity (e.g. one that bought a
         # subscription) is reused: registering would mint a fresh,
-        # unentitled secret and throw the entitlement away.
-        self._secret: str | None = secret
+        # unentitled secret and throw the entitlement away. An explicit
+        # argument wins; otherwise the environment supplies it.
+        self._secret: str | None = secret or os.environ.get(_SECRET_ENV_VAR) or None
+        # A secret supplied from outside is never rotated away on an auth
+        # error: rotating registers a fresh, *unentitled* one, which would
+        # silently downgrade a subscription to anonymous access. Better to
+        # surface the failure so an expired secret is noticed.
+        self._fixed_secret = self._secret is not None
         self._lock = threading.Lock()
         self._session = new_session(
             {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}
@@ -326,10 +340,19 @@ class MangaPlusClient:
                 raise RegionBlockedError(
                     "This chapter is not available in this region."
                 )
-            if action == _ACTION_UNAUTHORIZED and _authenticate and attempt == 1:
+            if (
+                action == _ACTION_UNAUTHORIZED
+                and _authenticate
+                and attempt == 1
+                and not self._fixed_secret
+            ):
                 logger.warning("mangaplus.unauthorized path=%s — rotating device", path)
                 self.rotate_device()
                 continue
+            if action == _ACTION_UNAUTHORIZED and self._fixed_secret:
+                # A configured secret was rejected — expired or revoked.
+                # Say so plainly rather than rotating to an unentitled one.
+                logger.warning("mangaplus.fixed_secret_rejected path=%s", path)
             if action == _ACTION_MAINTENANCE:
                 raise SourceUnreachableError(
                     "The chapter source is temporarily unavailable."

@@ -285,7 +285,13 @@ class _FakeSession:
 
 @pytest.fixture
 def fake_transport(monkeypatch):
-    """Install a fake session; returns a setter for the queued bodies."""
+    """Install a fake session; returns a setter for the queued bodies.
+
+    Clears any ambient ``SVR_MANGAPLUS_SECRET`` so the developer's own
+    entitled secret never leaks into a test that assumes a fresh
+    registration.
+    """
+    monkeypatch.delenv("SVR_MANGAPLUS_SECRET", raising=False)
     holder: dict[str, _FakeSession] = {}
 
     def install(bodies: list[bytes]) -> _FakeSession:
@@ -295,6 +301,48 @@ def fake_transport(monkeypatch):
         return session
 
     return install
+
+
+class TestConfiguredSecret:
+    """A pre-entitled secret, supplied by arg or environment.
+
+    This is how a paid subscription is reused: the secret is used as-is,
+    never registered, and never rotated away — rotation would replace it
+    with a fresh, unentitled one and silently drop the subscription.
+    """
+
+    def test_explicit_secret_skips_registration(self, fake_transport):
+        session = fake_transport([_fixture("title_detail")])
+        client = MangaPlusClient(secret="entitled-x")
+        client.title_detail(100237)
+
+        # No register call — first request is the title lookup, and it
+        # carries the configured secret.
+        assert session.calls[0][0] == "GET"
+        assert session.calls[0][2]["secret"] == "entitled-x"
+
+    def test_environment_supplies_the_secret(self, fake_transport, monkeypatch):
+        monkeypatch.setenv("SVR_MANGAPLUS_SECRET", "from-env")
+        session = fake_transport([_fixture("title_detail")])
+        MangaPlusClient().title_detail(100237)
+        assert session.calls[0][2]["secret"] == "from-env"
+
+    def test_explicit_argument_beats_the_environment(self, fake_transport, monkeypatch):
+        monkeypatch.setenv("SVR_MANGAPLUS_SECRET", "from-env")
+        session = fake_transport([_fixture("title_detail")])
+        MangaPlusClient(secret="from-arg").title_detail(100237)
+        assert session.calls[0][2]["secret"] == "from-arg"
+
+    def test_a_configured_secret_is_never_rotated_away(self, fake_transport):
+        # An unauthorized response must surface, not trigger a rotation to
+        # a fresh unentitled secret.
+        session = fake_transport(
+            [error_response(client_mod._ACTION_UNAUTHORIZED)]
+        )
+        with pytest.raises(MangaPlusApiError):
+            MangaPlusClient(secret="entitled-x").title_detail(100237)
+        # Exactly one call: no re-register, no retry.
+        assert len(session.calls) == 1
 
 
 class TestClientAuth:
