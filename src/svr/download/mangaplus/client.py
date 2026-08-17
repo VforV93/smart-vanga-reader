@@ -211,11 +211,49 @@ class MangaPlusClient:
         logger.info("mangaplus.registered device_id=%s", self._device_id)
         return secret
 
-    def _ensure_secret(self) -> str:
+    def ensure_secret(self) -> str:
+        """This client's device secret, registering one if needed.
+
+        Public because an entitled secret is worth persisting: once a
+        subscription is attached to it, re-registering would throw the
+        entitlement away.
+        """
         with self._lock:
             if self._secret is None:
                 self._secret = self._register()
             return self._secret
+
+    @property
+    def device_id(self) -> str:
+        """The id this client's secret was derived from."""
+        return self._device_id
+
+    def attach_subscription(
+        self, purchase_data: str, signature: str, *, restore: bool = True
+    ) -> dict[str, Any]:
+        """Bind a Google Play subscription purchase to this device secret.
+
+        The app has no login. Entitlement is granted by presenting a Play
+        Billing purchase — ``purchase_data`` (the order JSON) and
+        ``signature`` (Google's RSA signature over it) — which the source
+        verifies before marking the calling secret as entitled.
+
+        ``restore=True`` uses the endpoint the app calls after a
+        reinstall, whose whole purpose is to entitle a *freshly
+        registered* device from an existing purchase. That is the same
+        shape as our case. ``restore=False`` uses the first-purchase
+        endpoint, kept because which one accepts a replayed purchase is
+        not something we can know without trying.
+
+        Neither value is logged: together they are a bearer credential
+        for a paid subscription.
+        """
+        return self._call(
+            "subscription_restore" if restore else "subscription",
+            method="PUT",
+            purchase_data=purchase_data,
+            signature=signature,
+        )
 
     def rotate_device(self) -> str:
         """Discard the current device identity and register a fresh one.
@@ -254,7 +292,7 @@ class MangaPlusClient:
                 "app_ver": APP_VERSION,
             }
             if _authenticate:
-                query["secret"] = self._ensure_secret()
+                query["secret"] = self.ensure_secret()
 
             try:
                 resp = self._session.request(

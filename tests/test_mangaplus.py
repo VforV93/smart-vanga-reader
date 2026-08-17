@@ -343,7 +343,7 @@ class TestClientAuth:
     def test_manual_rotation_mints_a_new_identity(self, fake_transport):
         session = fake_transport([register_response("one"), register_response("two")])
         client = MangaPlusClient()
-        first = client._ensure_secret()
+        first = client.ensure_secret()
         second = client.rotate_device()
         assert (first, second) == ("one", "two")
         assert len(session.calls) == 2
@@ -467,6 +467,46 @@ class TestErrorMessagesStaySourceNeutral:
         with pytest.raises(ChapterNotFoundError) as excinfo:
             MangaPlusClient().title_detail(777)
         assert self._clean(str(excinfo.value)), str(excinfo.value)
+
+
+class TestAttachSubscription:
+    """Binding a Play Billing purchase to the secret we registered.
+
+    The source has no login, so this is the only route to entitlement.
+    Which endpoint is called matters: ``subscription_restore`` is the one
+    the app uses after a reinstall, i.e. the one designed to entitle a
+    freshly registered device.
+    """
+
+    def test_restores_by_default(self, fake_transport):
+        session = fake_transport([register_response("a"), enc_msg(1, b"")])
+        MangaPlusClient().attach_subscription("{order}", "sig")
+
+        method, url, params = session.calls[-1]
+        assert method == "PUT"
+        assert url.endswith("/subscription_restore")
+        assert params["purchase_data"] == "{order}"
+        assert params["signature"] == "sig"
+        # Entitlement attaches to *this* secret, so it must be sent.
+        assert params["secret"] == "a"
+
+    def test_first_purchase_uses_the_other_endpoint(self, fake_transport):
+        session = fake_transport([register_response("a"), enc_msg(1, b"")])
+        MangaPlusClient().attach_subscription("{order}", "sig", restore=False)
+        assert session.calls[-1][1].endswith("/subscription")
+
+    def test_a_rejected_purchase_raises_with_the_reason(self, fake_transport):
+        fake_transport(
+            [
+                register_response("a"),
+                error_response(0, "Validation error", "Verification failed.(11202)"),
+            ]
+        )
+        with pytest.raises(MangaPlusApiError) as excinfo:
+            MangaPlusClient().attach_subscription("{order}", "bad-sig")
+        # Generic for the user, specific for whoever is debugging it.
+        assert self_clean(str(excinfo.value))
+        assert "11202" in excinfo.value.detail()
 
 
 class TestClientEndpoints:
