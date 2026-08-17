@@ -117,6 +117,26 @@ function TitleCard({
   );
 }
 
+/**
+ * Shared look for the list's controls — sort toggle and range chips.
+ *
+ * Accent-tinted so they read as controls acting on the list rather than
+ * as more list content, which is what they looked like in muted grey
+ * against grey chapter rows.
+ */
+const CONTROL_CLASS =
+  "rounded-md border border-primary/40 px-2 py-1 text-xs text-primary " +
+  "transition-colors hover:border-primary hover:bg-primary/10";
+
+/** Casefold and strip accents, so "jujutsu" matches "Jūjutsu". */
+function fold(text: string): string {
+  return (text || "")
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .trim();
+}
+
 interface ChapterRange {
   label: string;
   /** Index into the ordered chapter list where this range starts. */
@@ -154,6 +174,7 @@ function ChapterPicker({
   const [chapters, setChapters] = useState<ChapterSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ascending, setAscending] = useState(true);
+  const [filter, setFilter] = useState("");
 
   const listRef = useRef<HTMLUListElement>(null);
   const rowRefs = useRef<(HTMLLIElement | null)[]>([]);
@@ -179,13 +200,29 @@ function ChapterPicker({
     return ascending ? chapters : [...chapters].reverse();
   }, [chapters, ascending]);
 
-  const ranges = useMemo(() => buildRanges(ordered), [ordered]);
+  const filtering = filter.trim().length > 0;
 
-  // Flipping the sort keeps the scroll offset otherwise, which lands you
-  // in an unrelated part of the list.
+  const visible = useMemo(() => {
+    const needle = fold(filter);
+    if (!needle) return ordered;
+    return ordered.filter(
+      (c) => fold(c.name).includes(needle) || fold(c.sub_title ?? "").includes(needle)
+    );
+  }, [ordered, filter]);
+
+  // Jumping to a range of a filtered list would be jumping through
+  // holes — the ranges no longer describe what is on screen, and a
+  // filtered list is short enough to scroll anyway.
+  const ranges = useMemo(
+    () => (filtering ? [] : buildRanges(visible)),
+    [visible, filtering]
+  );
+
+  // Either of these reshuffles the list under a scroll offset that meant
+  // something about the old one.
   useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [ascending]);
+  }, [ascending, filter]);
 
   const jumpTo = useCallback((index: number) => {
     const list = listRef.current;
@@ -212,10 +249,8 @@ function ChapterPicker({
           <button
             type="button"
             onClick={() => setAscending((a) => !a)}
-            className="ml-auto flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
-            aria-label={
-              ascending ? "Sort newest first" : "Sort oldest first"
-            }
+            className={CONTROL_CLASS + " ml-auto flex shrink-0 items-center gap-1.5"}
+            aria-label={ascending ? "Sort newest first" : "Sort oldest first"}
           >
             {ascending ? (
               <ArrowUpNarrowWide className="h-3.5 w-3.5" />
@@ -226,6 +261,38 @@ function ChapterPicker({
           </button>
         )}
       </div>
+
+      {/* Filter on the left, jump-to ranges pinned right. Both sit
+          directly above the list they act on. */}
+      {chapters && chapters.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[12rem] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter chapters by name or number…"
+              aria-label="Filter chapters"
+              className="h-8 w-full rounded-md border bg-background pl-8 pr-2 text-xs outline-none transition-colors placeholder:text-muted-foreground focus:border-primary/60"
+            />
+          </div>
+          {ranges.length > 0 && (
+            <div className="ml-auto flex flex-wrap justify-end gap-1.5">
+              {ranges.map((range) => (
+                <button
+                  key={range.startIndex}
+                  type="button"
+                  onClick={() => jumpTo(range.startIndex)}
+                  className={CONTROL_CLASS + " tabular-nums"}
+                >
+                  {range.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -242,27 +309,18 @@ function ChapterPicker({
         </p>
       )}
 
-      {ranges.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {ranges.map((range) => (
-            <button
-              key={range.startIndex}
-              type="button"
-              onClick={() => jumpTo(range.startIndex)}
-              className="rounded-md border px-2 py-1 text-xs tabular-nums text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
-            >
-              {range.label}
-            </button>
-          ))}
-        </div>
+      {filtering && visible.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          No chapters match “{filter.trim()}”.
+        </p>
       )}
 
-      {ordered.length > 0 && (
+      {visible.length > 0 && (
         <ul
           ref={listRef}
           className="relative max-h-80 divide-y overflow-y-auto rounded-lg border"
         >
-          {ordered.map((chapter, i) => (
+          {visible.map((chapter, i) => (
             <li
               key={chapter.chapter_id}
               ref={(el) => {
