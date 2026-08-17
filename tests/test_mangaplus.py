@@ -21,6 +21,7 @@ import pytest
 
 from svr.download.base import (
     ChapterNotFoundError,
+    ChapterUnavailableError,
     InvalidUrlError,
     SourceUnreachableError,
 )
@@ -362,6 +363,47 @@ class TestClientAuth:
         client = MangaPlusClient()
         with pytest.raises(SourceUnreachableError):
             client.chapter_pages(1)
+
+
+class TestLockedChapters:
+    """``chapterType`` marks chapters the source will not serve us.
+
+    Values are measured, not documented: 0 and 1 fetch fine (One Piece
+    marks 1184 chapters as 1), 3 is refused with "Invalid user access".
+    """
+
+    @pytest.mark.parametrize("chapter_type,locked", [(0, False), (1, False), (3, True)])
+    def test_only_type_three_is_locked(self, chapter_type: int, locked: bool):
+        ref = client_mod._chapter_ref({"chapter_id": 1, "chapter_type": chapter_type})
+        assert ref.locked is locked
+
+    def test_absent_type_is_readable(self):
+        # protobuf omits 0, so the free opening chapters carry no field.
+        assert client_mod._chapter_ref({"chapter_id": 1}).locked is False
+
+    def test_unknown_type_is_assumed_readable(self):
+        # A new tier should fall through to the runtime error rather than
+        # silently hiding chapters that would have worked.
+        assert client_mod._chapter_ref({"chapter_id": 1, "chapter_type": 7}).locked is False
+
+    def test_refused_chapter_raises_a_typed_unavailable_error(self, fake_transport):
+        fake_transport(
+            [
+                register_response("a"),
+                error_response(0, "Invalid user", "Invalid user access(11301)"),
+            ]
+        )
+        # Must be a SourceError subclass, or the worker reports it as an
+        # internal crash instead of an explainable failure.
+        with pytest.raises(ChapterUnavailableError) as excinfo:
+            MangaPlusClient().chapter_pages(1)
+        assert isinstance(excinfo.value, ChapterNotFoundError)
+        assert self_clean(str(excinfo.value))
+
+
+def self_clean(text: str) -> bool:
+    lowered = text.lower().replace(" ", "")
+    return "mangaplus" not in lowered and "shueisha" not in lowered
 
 
 class TestErrorMessagesStaySourceNeutral:

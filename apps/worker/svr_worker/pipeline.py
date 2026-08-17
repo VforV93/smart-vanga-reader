@@ -119,6 +119,13 @@ async def run_job(
         await _fail(client, storage, job_id, "chapter_not_found", str(e), e)
     except source.DownloadFailedError as e:
         await _fail(client, storage, job_id, "download_failed", str(e), e)
+    except source.SourceError as e:
+        # A typed connector failure that isn't one of the four above.
+        # Without this it would fall through to `internal` and be
+        # reported as "Unexpected error" — which is how a chapter the
+        # source simply refuses to serve ended up looking like a crash.
+        logger.warning("pipeline.source_error job_id=%s %s", job_id, e)
+        await _fail(client, storage, job_id, "chapter_not_found", str(e), e)
     except Exception as e:
         logger.exception("pipeline.crash job_id=%s", job_id)
         await _fail(

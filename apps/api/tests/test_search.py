@@ -19,7 +19,7 @@ def _title(title_id=100020, name="One Piece", language="eng"):
     return TitleRef(title_id, name, "Eiichiro Oda", language, "https://img/1.webp")
 
 
-def _chapter(chapter_id=1000486, name="#001"):
+def _chapter(chapter_id=1000486, name="#001", locked=False):
     return ChapterRef(
         chapter_id=chapter_id,
         title_id=100020,
@@ -28,6 +28,7 @@ def _chapter(chapter_id=1000486, name="#001"):
         thumbnail_url="https://img/thumb.webp",
         start_timestamp=1547996400,
         end_timestamp=2145884400,
+        locked=locked,
     )
 
 
@@ -151,6 +152,19 @@ class TestListChapters:
         url = client.get("/titles/100020/chapters").json()["chapters"][0]["viewer_url"]
         r = client.post("/chapters", json={"url": url})
         assert r.status_code == 202
+
+    def test_locked_chapters_are_flagged(self, stubbed):
+        """The reader needs this to disable a chapter it cannot fetch."""
+        client, _, api = stubbed
+        api.detail = TitleDetail(
+            title=_title(),
+            overview=None,
+            chapters=[_chapter(1, "#001"), _chapter(2, "#045", locked=True)],
+            region_code="IT",
+            viewing_period_description=None,
+        )
+        chapters = client.get("/titles/100020/chapters").json()["chapters"]
+        assert [c["locked"] for c in chapters] == [False, True]
 
     def test_unknown_title_is_404(self, stubbed):
         client, _, api = stubbed

@@ -184,6 +184,9 @@ CHAPTER: Schema = {
     6: F("start_timestamp", "int"),
     7: F("end_timestamp", "int"),
     8: F("already_viewed", "bool"),
+    # Access tier. Observed values: 0 and 1 are readable, 3 is
+    # subscription-only. See CHAPTER_TYPE_SUBSCRIPTION.
+    16: F("chapter_type", "int"),
 }
 
 TITLE_LANGUAGES: Schema = {

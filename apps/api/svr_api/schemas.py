@@ -61,6 +61,9 @@ class ChapterSummary(BaseModel):
     sub_title: str | None = None
     thumbnail_url: str | None = None
     viewer_url: str
+    # Listed by the source but only served to its subscribers. Submitting
+    # one fails, so the reader shows it locked instead of offering it.
+    locked: bool = False
 
 
 class TitleChaptersResponse(BaseModel):

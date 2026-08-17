@@ -31,6 +31,7 @@ from typing import Any
 
 from svr.download.base import (
     ChapterNotFoundError,
+    ChapterUnavailableError,
     SourceError,
     SourceUnreachableError,
 )
@@ -58,6 +59,21 @@ _SECURITY_SALT = "4Kin9vGg"
 _ACTION_UNAUTHORIZED = 1
 _ACTION_MAINTENANCE = 2
 _ACTION_GEOIP_BLOCKING = 3
+
+# ``Chapter.chapterType`` is an access tier. The values are not
+# documented anywhere; these are measured against the live service:
+#
+#   0  free — the opening chapters of every series
+#   1  free to read, part of the "first read free" campaign. One Piece
+#      marks 1184 of its 1190 chapters this way and all of them fetch.
+#   3  subscription only. Jujutsu Kaisen, My Hero Academia and Oshi no
+#      Ko mark everything past chapter 3 this way, and `manga_viewer`
+#      refuses them with "Invalid user access(11301)".
+#
+# Only 3 is treated as locked; anything unrecognised is assumed
+# readable, so a new tier degrades into the runtime error path rather
+# than hiding chapters that would have worked.
+CHAPTER_TYPE_SUBSCRIPTION = 3
 
 
 class MangaPlusApiError(SourceError):
@@ -105,6 +121,10 @@ class ChapterRef:
     thumbnail_url: str | None
     start_timestamp: int
     end_timestamp: int
+    # True when the source will only serve this chapter to a
+    # subscriber. Listed but not fetchable — the reader shows it locked
+    # rather than letting the user start a job that cannot finish.
+    locked: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,17 +353,27 @@ class MangaPlusClient:
         Image URLs are signed and expire in about a week, so they are
         worth fetching but not worth storing.
         """
-        payload = self._call(
-            "manga_viewer",
-            chapter_id=chapter_id,
-            split="yes" if split else "no",
-            img_quality=quality,
-            ticket_reading="no",
-            free_reading="no",
-            subscription_reading="no",
-            viewer_mode="vertical",
-            clang=self.language,
-        )
+        try:
+            payload = self._call(
+                "manga_viewer",
+                chapter_id=chapter_id,
+                split="yes" if split else "no",
+                img_quality=quality,
+                ticket_reading="no",
+                free_reading="no",
+                subscription_reading="no",
+                viewer_mode="vertical",
+                clang=self.language,
+            )
+        except MangaPlusApiError as e:
+            # The viewer refusing a chapter means one thing in practice:
+            # this client is not entitled to read it. Reported as a
+            # typed, explainable failure rather than escaping as a
+            # generic error the worker can only call "internal".
+            raise ChapterUnavailableError(
+                f"Chapter {chapter_id} can't be read — it is only available "
+                f"to subscribers of the original publisher."
+            ) from e
         viewer = payload.get("manga_viewer")
         if not viewer:
             raise ChapterNotFoundError(f"Chapter {chapter_id} not found")
@@ -418,4 +448,5 @@ def _chapter_ref(raw: dict[str, Any]) -> ChapterRef:
         thumbnail_url=raw.get("thumbnail_url"),
         start_timestamp=raw.get("start_timestamp", 0),
         end_timestamp=raw.get("end_timestamp", 0),
+        locked=raw.get("chapter_type", 0) == CHAPTER_TYPE_SUBSCRIPTION,
     )

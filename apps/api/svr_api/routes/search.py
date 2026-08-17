@@ -144,4 +144,5 @@ def _chapter_summary(chapter: ChapterRef) -> ChapterSummary:
         sub_title=chapter.sub_title,
         thumbnail_url=chapter.thumbnail_url,
         viewer_url=viewer_url(chapter.chapter_id),
+        locked=chapter.locked,
     )

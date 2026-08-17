@@ -54,5 +54,15 @@ class ChapterNotFoundError(SourceError):
     """
 
 
+class ChapterUnavailableError(ChapterNotFoundError):
+    """The chapter exists and is listed, but this client may not read it.
+
+    A subclass of :class:`ChapterNotFoundError` so it maps to the same
+    ``chapter_not_found`` error code without a wire-contract change —
+    from the reader's point of view an unreadable chapter and a missing
+    one need the same handling, only a different message.
+    """
+
+
 class DownloadFailedError(SourceError):
     """A page image request failed after the page list was resolved."""

@@ -228,6 +228,11 @@ export interface components {
             thumbnail_url?: string | null;
             /** Viewer Url */
             viewer_url: string;
+            /**
+             * Locked
+             * @default false
+             */
+            locked: boolean;
         };
         /** CreateChapterRequest */
         CreateChapterRequest: {

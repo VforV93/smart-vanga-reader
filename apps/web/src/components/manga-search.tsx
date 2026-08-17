@@ -1,4 +1,11 @@
-import { ArrowLeft, ArrowDownWideNarrow, ArrowUpNarrowWide, Loader2, Search } from "lucide-react";
+import {
+  ArrowDownWideNarrow,
+  ArrowLeft,
+  ArrowUpNarrowWide,
+  Loader2,
+  Lock,
+  Search,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Input } from "@/components/ui/input";
@@ -218,6 +225,11 @@ function ChapterPicker({
     [visible, filtering]
   );
 
+  const lockedCount = useMemo(
+    () => ordered.filter((c) => c.locked).length,
+    [ordered]
+  );
+
   // Either of these reshuffles the list under a scroll offset that meant
   // something about the old one.
   useEffect(() => {
@@ -329,8 +341,14 @@ function ChapterPicker({
             >
               <button
                 type="button"
+                disabled={chapter.locked}
                 onClick={() => onSelectChapter(chapter)}
-                className="flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors hover:bg-accent"
+                title={
+                  chapter.locked
+                    ? "Only available to subscribers of the original publisher"
+                    : undefined
+                }
+                className="flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors enabled:hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <span className="w-14 shrink-0 text-sm font-medium tabular-nums">
                   {chapter.name}
@@ -338,10 +356,23 @@ function ChapterPicker({
                 <span className="truncate text-sm text-muted-foreground">
                   {chapter.sub_title ?? ""}
                 </span>
+                {chapter.locked && (
+                  <Lock className="ml-auto h-3.5 w-3.5 shrink-0 self-center text-muted-foreground" />
+                )}
               </button>
             </li>
           ))}
         </ul>
+      )}
+
+      {/* A tooltip alone would only explain itself on hover, and the
+          locked rows are the first thing to raise a question here. */}
+      {lockedCount > 0 && (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Lock className="h-3 w-3 shrink-0" />
+          {lockedCount} of {ordered.length} chapters are only available to
+          subscribers of the original publisher.
+        </p>
       )}
     </div>
   );
