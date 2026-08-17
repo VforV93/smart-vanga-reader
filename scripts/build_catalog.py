@@ -52,6 +52,33 @@ def _chapter_record(chapter: ChapterRef, archived: bool) -> dict:
     }
 
 
+def _expand_languages(client: MangaPlusClient, title_ids: list[int]) -> list[int]:
+    """Add every sibling-language title MangaPlus lists for each id.
+
+    Each language is a separate title with its own chapters, so this just
+    grows the work list. Order is preserved and duplicates removed, so the
+    English titles are still built first and a title named twice (e.g. one
+    given explicitly and reached again as another's sibling) is built once.
+    """
+    expanded: list[int] = []
+    seen: set[int] = set()
+    for title_id in title_ids:
+        try:
+            detail = client.title_detail(title_id)
+        except SourceError as e:
+            print(f"  {title_id}: cannot read languages — {e}", file=sys.stderr)
+            variants = [title_id]
+        else:
+            variants = [lt.title_id for lt in detail.language_titles] or [title_id]
+            codes = ", ".join(f"{lt.language}={lt.title_id}" for lt in detail.language_titles)
+            print(f"  {title_id} languages: {codes or '(none listed)'}")
+        for tid in [title_id, *variants]:
+            if tid not in seen:
+                seen.add(tid)
+                expanded.append(tid)
+    return expanded
+
+
 def _build_title(
     storage: Storage,
     client: MangaPlusClient,
@@ -114,6 +141,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Read the subscription secret from a file (else SVR_MANGAPLUS_SECRET)",
     )
     parser.add_argument(
+        "--all-languages", action="store_true",
+        help="Also archive every other language MangaPlus publishes each title in",
+    )
+    parser.add_argument(
         "--limit", type=int, help="Cap chapters per title (for a trial run)"
     )
     parser.add_argument(
@@ -136,10 +167,12 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+    title_ids = _expand_languages(client, args.titles) if args.all_languages else args.titles
+
     index: list[dict] = catalog.read_index(storage)
     by_id = {t["title_id"]: t for t in index}
     try:
-        for title_id in args.titles:
+        for title_id in title_ids:
             record = _build_title(
                 storage, client, title_id, limit=args.limit, delay=args.delay
             )

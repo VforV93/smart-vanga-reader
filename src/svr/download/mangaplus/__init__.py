@@ -30,6 +30,7 @@ from svr.download.mangaplus.catalogue import (
 from svr.download.mangaplus.client import (
     ChapterPages,
     ChapterRef,
+    LanguageTitle,
     MangaPlusApiError,
     MangaPlusClient,
     RegionBlockedError,
@@ -62,6 +63,7 @@ __all__ = [
     "SourceError",
     "SourceUnreachableError",
     "TitleCatalogue",
+    "LanguageTitle",
     "TitleDetail",
     "TitleRef",
     "VIEWER_HOSTS",

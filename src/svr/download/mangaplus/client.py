@@ -27,7 +27,7 @@ import logging
 import os
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from svr.download.base import (
@@ -136,12 +136,28 @@ class ChapterRef:
 
 
 @dataclass(frozen=True)
+class LanguageTitle:
+    """One language a series is published in — a title in its own right.
+
+    MangaPlus does not translate within a title: each language is a
+    separate ``title_id`` with its own chapters. This is the mapping from
+    the English title to its siblings, straight out of ``titleLanguages``.
+    """
+
+    language: str  # code, e.g. "esp"; "eng" for the entry with no field set
+    title_id: int
+
+
+@dataclass(frozen=True)
 class TitleDetail:
     title: TitleRef
     overview: str | None
     chapters: list[ChapterRef]
     region_code: str | None
     viewing_period_description: str | None
+    # Every language this series exists in, including itself. Empty for a
+    # title MangaPlus lists no siblings for.
+    language_titles: list[LanguageTitle] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -409,6 +425,14 @@ class MangaPlusClient:
             chapters=[_chapter_ref(c) for c in view.get("chapters", [])],
             region_code=view.get("region_code"),
             viewing_period_description=view.get("viewing_period_description"),
+            language_titles=[
+                LanguageTitle(
+                    language=proto.LANGUAGE_CODES.get(tl.get("language", 0), "unknown"),
+                    title_id=tl["title_id"],
+                )
+                for tl in view.get("title_languages", [])
+                if tl.get("title_id")
+            ],
         )
 
     def chapter_pages(

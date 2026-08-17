@@ -574,6 +574,26 @@ class TestClientEndpoints:
         assert len(detail.chapters) == 1
         assert detail.title.language == "eng"
 
+    def test_title_detail_surfaces_language_siblings(self, fake_transport):
+        # A title_detail_view (field 8) carrying titleLanguages (field 27):
+        # each is {title_id=1, language=2}. English omits the language.
+        def _lang(title_id: int, language: int | None) -> bytes:
+            body = enc_int(1, title_id)
+            if language is not None:
+                body += enc_int(2, language)
+            return enc_msg(27, body)
+
+        view = _lang(100017, None) + _lang(200019, 1) + _lang(100080, 6)  # eng, esp, tha
+        body = enc_msg(1, enc_msg(8, view))
+        fake_transport([register_response("a"), body])
+
+        detail = MangaPlusClient().title_detail(100017)
+        assert [(lt.language, lt.title_id) for lt in detail.language_titles] == [
+            ("eng", 100017),
+            ("esp", 200019),
+            ("tha", 100080),
+        ]
+
 
 # ── catalogue ────────────────────────────────────────────────────────────
 
