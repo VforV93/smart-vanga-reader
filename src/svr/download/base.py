@@ -1,0 +1,58 @@
+"""Shared contract for chapter sources.
+
+Every connector in :mod:`svr.download` returns the same metadata shape and
+raises the same typed errors, so the worker's failure handling maps to
+:class:`svr_api.schemas.ErrorCode` once rather than once per source.
+
+This module was extracted when the MangaPlus connector landed alongside
+MangaKatana. ``mangakatana`` keeps its historical error names as aliases
+of the shared classes, so ``except mangakatana.MangaKatanaError`` still
+catches everything it used to — reverting to that source is a config
+change, not a code change.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class PageRef:
+    """One page image to fetch, in reading order."""
+
+    index: int  # 1-based
+    url: str
+
+
+@dataclass(frozen=True)
+class ChapterMeta:
+    """What a connector knows about a chapter once it has downloaded it."""
+
+    series: str
+    chapter: str  # always a string ("12", "12.5", "1v2", "#600")
+    title: str | None
+    page_count: int
+
+
+class SourceError(Exception):
+    """Base for all connector errors. Callers should catch subclasses."""
+
+
+class InvalidUrlError(SourceError):
+    """URL host/path does not identify a chapter on this source."""
+
+
+class SourceUnreachableError(SourceError):
+    """Network / DNS / TLS failure reaching the source or its CDN."""
+
+
+class ChapterNotFoundError(SourceError):
+    """The source responded but the chapter has no fetchable page list.
+
+    Covers a removed chapter, a layout change that broke scraping, and —
+    for MangaPlus — a chapter withheld from this client's region.
+    """
+
+
+class DownloadFailedError(SourceError):
+    """A page image request failed after the page list was resolved."""
