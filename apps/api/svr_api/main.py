@@ -30,6 +30,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from svr.download.mangaplus import MangaPlusClient, TitleCatalogue
+from svr_api import catalog
 from svr_api.config import Settings, get_settings
 from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
@@ -107,6 +108,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.catalogue = TitleCatalogue(
         lambda: MangaPlusClient(language=settings.mangaplus_language),
         ttl_seconds=settings.catalogue_ttl_seconds,
+    )
+    # The pre-built catalog, cached in memory so search matches against it
+    # locally instead of reading the index out of storage per keystroke.
+    app.state.catalog_index = catalog.CatalogIndex(
+        storage, ttl_seconds=settings.catalog_index_ttl_seconds
     )
     # Warm off the event loop, and never block startup on it: a
     # third-party outage must not stop the API from serving cached

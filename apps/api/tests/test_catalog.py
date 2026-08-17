@@ -8,6 +8,7 @@ paths do.
 from __future__ import annotations
 
 import io
+import time
 import zipfile
 from pathlib import Path
 
@@ -95,6 +96,80 @@ class TestStoreFetch:
         catalog.store_chapter(storage, 42, _pages(tmp_path / "in"), _META, "u")
         keys = list(storage.list_prefix(catalog.CATALOG_ROOT))
         assert keys == ["catalog/mangaplus/chapters/42.zip"]
+
+
+class TestCatalogIndex:
+    """The cached, searchable view of the index."""
+
+    def _index(self, storage: LocalStorage, entries, ttl=60.0):
+        catalog.write_index(storage, entries)
+        return catalog.CatalogIndex(storage, ttl_seconds=ttl)
+
+    def test_searches_by_name(self, storage: LocalStorage):
+        idx = self._index(storage, [
+            {"title_id": 1, "name": "One Piece", "author": "Oda"},
+            {"title_id": 2, "name": "Naruto", "author": "Kishimoto"},
+        ])
+        assert [e["title_id"] for e in idx.search("one piece")] == [1]
+
+    def test_searches_by_author(self, storage: LocalStorage):
+        idx = self._index(storage, [{"title_id": 1, "name": "X", "author": "Kishimoto"}])
+        assert len(idx.search("kishimoto")) == 1
+
+    def test_ranks_exact_then_prefix_then_substring(self, storage: LocalStorage):
+        idx = self._index(storage, [
+            {"title_id": 1, "name": "The One Piece Companion", "author": ""},
+            {"title_id": 2, "name": "One Piece Party", "author": ""},
+            {"title_id": 3, "name": "One Piece", "author": ""},
+        ])
+        assert [e["title_id"] for e in idx.search("one piece")] == [3, 2, 1]
+
+    def test_folds_accents_and_case(self, storage: LocalStorage):
+        idx = self._index(storage, [{"title_id": 1, "name": "Jūjutsu Kaisen", "author": ""}])
+        assert len(idx.search("jujutsu")) == 1
+        assert len(idx.search("JUJUTSU")) == 1
+
+    def test_blank_query_matches_nothing(self, storage: LocalStorage):
+        idx = self._index(storage, [{"title_id": 1, "name": "One Piece", "author": ""}])
+        assert idx.search("   ") == []
+
+    def test_honours_limit(self, storage: LocalStorage):
+        idx = self._index(
+            storage, [{"title_id": i, "name": f"Title {i}", "author": ""} for i in range(20)]
+        )
+        assert len(idx.search("title", limit=5)) == 5
+
+    def test_reads_storage_once_while_fresh(self, storage: LocalStorage):
+        """Search runs per keystroke; it must not re-read the index each time."""
+        idx = self._index(storage, [{"title_id": 1, "name": "One Piece", "author": ""}])
+        idx.search("one")
+        # Change the stored index behind its back — a fresh cache ignores it.
+        catalog.write_index(storage, [{"title_id": 9, "name": "Other", "author": ""}])
+        assert [e["title_id"] for e in idx.search("one")] == [1]
+
+    def test_refreshes_after_ttl(self, storage: LocalStorage):
+        idx = self._index(storage, [{"title_id": 1, "name": "One Piece", "author": ""}], ttl=0.0)
+        idx.search("one")
+        catalog.write_index(storage, [{"title_id": 9, "name": "One Punch", "author": ""}])
+        time.sleep(0.01)
+        assert [e["title_id"] for e in idx.search("one")] == [9]
+
+    def test_missing_index_is_empty_not_an_error(self, storage: LocalStorage):
+        idx = catalog.CatalogIndex(storage)
+        assert idx.search("anything") == []
+        assert idx.title_count() == 0
+
+    def test_a_failed_refresh_keeps_serving_the_old_copy(self, storage: LocalStorage):
+        idx = self._index(storage, [{"title_id": 1, "name": "One Piece", "author": ""}], ttl=0.0)
+        idx.search("one")
+
+        class Broken:
+            def get_bytes(self, key):
+                raise OSError("spaces is down")
+
+        idx._storage = Broken()  # noqa: SLF001 — simulating a mid-life outage
+        time.sleep(0.01)
+        assert [e["title_id"] for e in idx.search("one")] == [1]
 
 
 class TestMetadata:

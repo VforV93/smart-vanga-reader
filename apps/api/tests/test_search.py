@@ -125,6 +125,82 @@ class TestSearch:
         assert "Retry-After" in r.headers
 
 
+class TestMergedSearch:
+    """Search spans the local catalog and upstream, catalog first."""
+
+    def _seed_index(self, client, entries):
+        from svr_api import catalog
+
+        catalog.write_index(client.app.state.storage, entries)
+        # The route reads through a TTL cache; rebuild it so the test's
+        # freshly-written index is what gets searched.
+        client.app.state.catalog_index = catalog.CatalogIndex(
+            client.app.state.storage, ttl_seconds=60.0
+        )
+
+    def test_catalogued_titles_come_first(self, stubbed):
+        client, catalogue, _ = stubbed
+        catalogue.titles = [_title(200, "One Piece Party")]
+        self._seed_index(client, [
+            {"title_id": 100020, "name": "One Piece", "author": "Oda",
+             "portrait_image_url": None, "chapter_count": 1190,
+             "archived_count": 1190, "status": "ongoing"},
+        ])
+        titles = client.get("/search", params={"q": "one piece"}).json()["titles"]
+
+        assert [t["title_id"] for t in titles] == [100020, 200]
+
+    def test_a_catalogued_title_is_not_duplicated_by_upstream(self, stubbed):
+        client, catalogue, _ = stubbed
+        catalogue.titles = [_title(100020, "One Piece")]  # same id upstream
+        self._seed_index(client, [
+            {"title_id": 100020, "name": "One Piece", "author": "Oda",
+             "portrait_image_url": None, "chapter_count": 1190,
+             "archived_count": 1190, "status": "ongoing"},
+        ])
+        titles = client.get("/search", params={"q": "one piece"}).json()["titles"]
+        assert [t["title_id"] for t in titles] == [100020]
+
+    def test_upstream_only_titles_still_appear(self, stubbed):
+        client, _, _ = stubbed
+        self._seed_index(client, [])
+        titles = client.get("/search", params={"q": "one piece"}).json()["titles"]
+        assert [t["title_id"] for t in titles] == [100020]
+
+    def test_catalog_survives_an_upstream_outage(self, stubbed):
+        """The point of a local catalog: it works when the source doesn't."""
+        client, catalogue, _ = stubbed
+        catalogue.error = SourceUnreachableError("mangaplus down")
+        self._seed_index(client, [
+            {"title_id": 100020, "name": "One Piece", "author": "Oda",
+             "portrait_image_url": None, "chapter_count": 1190,
+             "archived_count": 1190, "status": "ongoing"},
+        ])
+        r = client.get("/search", params={"q": "one piece"})
+        assert r.status_code == 200
+        assert [t["title_id"] for t in r.json()["titles"]] == [100020]
+
+    def test_upstream_outage_with_no_catalog_match_is_503(self, stubbed):
+        client, catalogue, _ = stubbed
+        catalogue.error = SourceUnreachableError("mangaplus down")
+        self._seed_index(client, [])
+        r = client.get("/search", params={"q": "one piece"})
+        assert r.status_code == 503
+        assert "Retry-After" in r.headers
+
+    def test_total_results_respect_the_limit(self, stubbed):
+        client, catalogue, _ = stubbed
+        catalogue.titles = [_title(900 + i, f"Match {i}") for i in range(40)]
+        self._seed_index(client, [
+            {"title_id": i, "name": f"Match cat {i}", "author": "",
+             "portrait_image_url": None, "chapter_count": 1, "archived_count": 1,
+             "status": "completed"}
+            for i in range(30)
+        ])
+        titles = client.get("/search", params={"q": "match"}).json()["titles"]
+        assert len(titles) <= 40  # settings.search_limit
+
+
 class TestCatalog:
     """The pre-built catalog is preferred over a live source call."""
 

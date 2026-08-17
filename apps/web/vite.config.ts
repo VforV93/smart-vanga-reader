@@ -35,6 +35,10 @@ export default defineConfig({
         target: "http://localhost:8000",
         changeOrigin: false,
       },
+      "/catalog": {
+        target: "http://localhost:8000",
+        changeOrigin: false,
+      },
       "/healthz": "http://localhost:8000",
     },
   },

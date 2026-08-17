@@ -37,16 +37,27 @@ from __future__ import annotations
 
 import io
 import json
+import logging
+import threading
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
 
 from svr.download.base import ChapterMeta
+from svr.download.mangaplus.catalogue import fold
 from svr.reader.manifest import PAGE_SUFFIXES
 from svr_api.storage import Storage
 
+logger = logging.getLogger(__name__)
+
 CATALOG_ROOT = "catalog/mangaplus/"
 INDEX_KEY = f"{CATALOG_ROOT}index.json"
+
+# How long the in-memory copy of the index stays usable. Short, unlike the
+# upstream catalogue's hour: the index only changes when the builder runs,
+# and a newly-archived series should show up in search promptly.
+DEFAULT_INDEX_TTL_SECONDS = 60.0
 
 # Metadata carried inside each zip so a catalog hit needs zero network to
 # reconstruct the chapter's labels.
@@ -184,3 +195,83 @@ def read_index(storage: Storage) -> list[dict[str, Any]]:
         return json.loads(storage.get_bytes(INDEX_KEY)).get("titles", [])
     except KeyError:
         return []
+
+
+# ── searchable, cached view of the index ──────────────────────────────────
+
+
+class CatalogIndex:
+    """In-memory, TTL-refreshed view of the catalog index, searchable.
+
+    Search runs on every keystroke, and the index lives in object storage
+    — so reading it per request would trade one network round-trip for
+    another. Holding it in memory is what makes searching your own
+    catalogue genuinely local.
+
+    Mirrors :class:`svr.download.mangaplus.catalogue.TitleCatalogue`:
+    refreshed lazily on access, and a failed refresh keeps serving the
+    copy in hand rather than failing the search. Matching uses the same
+    :func:`~svr.download.mangaplus.catalogue.fold` and the same crude
+    exact → prefix → substring ranking, so a query behaves identically
+    against either source.
+    """
+
+    def __init__(
+        self, storage: Storage, *, ttl_seconds: float = DEFAULT_INDEX_TTL_SECONDS
+    ) -> None:
+        self._storage = storage
+        self._ttl = ttl_seconds
+        self._titles: list[dict[str, Any]] = []
+        self._loaded_at: float | None = None
+        self._lock = threading.Lock()
+
+    def _is_stale(self) -> bool:
+        return (
+            self._loaded_at is None
+            or (time.monotonic() - self._loaded_at) > self._ttl
+        )
+
+    def ensure_fresh(self) -> None:
+        with self._lock:
+            if not self._is_stale():
+                return
+            try:
+                self._titles = read_index(self._storage)
+                self._loaded_at = time.monotonic()
+            except Exception as e:
+                # An unreadable index must not take search down — the
+                # upstream half still works, and a previously-loaded copy
+                # is still serviceable.
+                logger.warning("catalog.index_refresh_failed %s", e)
+
+    def search(self, query: str, *, limit: int = 40) -> list[dict[str, Any]]:
+        """Catalogued series matching ``query``, best match first."""
+        self.ensure_fresh()
+        needle = fold(query)
+        if not needle:
+            return []
+
+        with self._lock:
+            candidates = list(self._titles)
+
+        scored: list[tuple[int, str, dict[str, Any]]] = []
+        for entry in candidates:
+            name = fold(entry.get("name", ""))
+            if needle == name:
+                rank = 0
+            elif name.startswith(needle):
+                rank = 1
+            elif needle in name:
+                rank = 2
+            elif needle in fold(entry.get("author", "")):
+                rank = 3
+            else:
+                continue
+            scored.append((rank, name, entry))
+
+        scored.sort(key=lambda row: (row[0], row[1]))
+        return [entry for _, _, entry in scored[:limit]]
+
+    def title_count(self) -> int:
+        with self._lock:
+            return len(self._titles)

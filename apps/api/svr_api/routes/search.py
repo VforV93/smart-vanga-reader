@@ -52,36 +52,61 @@ async def search_titles(
     request: Request,
     q: str = Query(..., min_length=1, max_length=100, description="Series or author"),
 ) -> SearchResponse:
-    """Find series by name or author.
+    """Find series by name or author, across the catalog and upstream.
 
-    Matching is accent- and case-insensitive and runs against the cached
-    catalogue, so this is an in-memory scan in the common case.
+    **The local catalog wins.** A series already archived is listed
+    first, so picking it opens from storage rather than the source. The
+    upstream catalogue then fills in everything not held locally, deduped
+    by title id.
+
+    Both halves are in-memory scans in the common case: the catalog index
+    is cached for :data:`~svr_api.catalog.DEFAULT_INDEX_TTL_SECONDS` and
+    the upstream title list for an hour, so typing does not fan out to
+    either backend per keystroke.
+
+    Each half fails independently — an unreachable source still returns
+    your catalog, and vice versa.
     """
     settings = request.app.state.settings
     catalogue: TitleCatalogue = request.app.state.catalogue
+    index: catalog.CatalogIndex = request.app.state.catalog_index
     _enforce_rate_limit(request)
 
-    try:
-        titles = await asyncio.to_thread(
-            catalogue.search,
-            q,
-            language=settings.mangaplus_language,
-            limit=settings.search_limit,
-        )
-    except SourceError as e:
-        # Only reachable when the catalogue has never loaded — once it
-        # has, a failed refresh serves the previous copy instead.
-        logger.warning("search.catalogue_unavailable %s", e)
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "code": "source_unreachable",
-                "message": "Search is warming up. Try again in a moment.",
-            },
-            headers={"Retry-After": "10"},
-        ) from e
+    limit = settings.search_limit
+    local, upstream = await asyncio.gather(
+        asyncio.to_thread(index.search, q, limit=limit),
+        asyncio.to_thread(
+            catalogue.search, q, language=settings.mangaplus_language, limit=limit
+        ),
+        return_exceptions=True,
+    )
 
-    return SearchResponse(query=q, titles=[_title_summary(t) for t in titles])
+    titles: list[TitleSummary] = []
+    if isinstance(local, BaseException):
+        logger.warning("search.catalog_failed %s", local)
+    else:
+        titles += [_catalog_title_summary(e, settings.mangaplus_language) for e in local]
+
+    held = {t.title_id for t in titles}
+    if isinstance(upstream, BaseException):
+        # Only reachable while the upstream catalogue has never loaded —
+        # after that a failed refresh serves its previous copy.
+        logger.warning("search.catalogue_unavailable %s", upstream)
+        if not titles:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "source_unreachable",
+                    "message": "Search is warming up. Try again in a moment.",
+                },
+                headers={"Retry-After": "10"},
+            ) from upstream
+    else:
+        titles += [
+            _title_summary(t) for t in upstream if t.title_id not in held
+        ]
+
+    return SearchResponse(query=q, titles=titles[:limit])
 
 
 @router.get("/catalog", response_model=CatalogResponse)
@@ -190,6 +215,22 @@ def _title_summary(title: TitleRef) -> TitleSummary:
         author=title.author,
         language=title.language,
         portrait_image_url=title.portrait_image_url,
+    )
+
+
+def _catalog_title_summary(entry: dict, language: str) -> TitleSummary:
+    """A search result built from a catalog index entry.
+
+    The index carries no language — every catalogued series was built in
+    the configured one — so it is filled in from settings rather than
+    left blank.
+    """
+    return TitleSummary(
+        title_id=entry["title_id"],
+        name=entry.get("name", ""),
+        author=entry.get("author", ""),
+        language=language,
+        portrait_image_url=entry.get("portrait_image_url"),
     )
 
 

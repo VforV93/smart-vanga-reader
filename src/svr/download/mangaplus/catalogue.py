@@ -132,7 +132,7 @@ class TitleCatalogue:
         cleverer would be unmeasurable.
         """
         self.ensure_fresh()
-        needle = _fold(query)
+        needle = fold(query)
         if not needle:
             return []
 
@@ -141,14 +141,14 @@ class TitleCatalogue:
 
         scored: list[tuple[int, str, TitleRef]] = []
         for title in candidates:
-            name = _fold(title.name)
+            name = fold(title.name)
             if needle == name:
                 rank = 0
             elif name.startswith(needle):
                 rank = 1
             elif needle in name:
                 rank = 2
-            elif needle in _fold(title.author):
+            elif needle in fold(title.author):
                 rank = 3
             else:
                 continue
@@ -163,8 +163,12 @@ class TitleCatalogue:
             return next((t for t in self._titles if t.title_id == title_id), None)
 
 
-def _fold(text: str) -> str:
-    """Casefold and strip accents so 'Jujutsu' matches 'Jūjutsu'."""
+def fold(text: str) -> str:
+    """Casefold and strip accents so 'Jujutsu' matches 'Jūjutsu'.
+
+    Public because the API's catalog search matches the same way, and two
+    copies of this would drift into two different notions of "matches".
+    """
     decomposed = unicodedata.normalize("NFKD", text or "")
     stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
     return stripped.casefold().strip()

@@ -30,10 +30,20 @@ export interface paths {
         };
         /**
          * Search Titles
-         * @description Find series by name or author.
+         * @description Find series by name or author, across the catalog and upstream.
          *
-         *     Matching is accent- and case-insensitive and runs against the cached
-         *     catalogue, so this is an in-memory scan in the common case.
+         *     **The local catalog wins.** A series already archived is listed
+         *     first, so picking it opens from storage rather than the source. The
+         *     upstream catalogue then fills in everything not held locally, deduped
+         *     by title id.
+         *
+         *     Both halves are in-memory scans in the common case: the catalog index
+         *     is cached for :data:`~svr_api.catalog.DEFAULT_INDEX_TTL_SECONDS` and
+         *     the upstream title list for an hour, so typing does not fan out to
+         *     either backend per keystroke.
+         *
+         *     Each half fails independently — an unreachable source still returns
+         *     your catalog, and vice versa.
          */
         get: operations["search_titles_search_get"];
         put?: never;

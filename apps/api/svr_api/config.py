@@ -215,6 +215,16 @@ class Settings(StorageSettings):
             "publishes several; the UI currently exposes English only."
         ),
     )
+    catalog_index_ttl_seconds: float = Field(
+        default=60.0,
+        gt=0.0,
+        description=(
+            "How long the pre-built catalog's index stays cached in memory. "
+            "Short, unlike the upstream catalogue's hour: it only changes "
+            "when the builder runs, and a newly-archived series should "
+            "appear in search promptly."
+        ),
+    )
     catalogue_ttl_seconds: float = Field(
         default=3600.0,
         gt=0.0,
