@@ -1,0 +1,180 @@
+"""GET /search and GET /titles/{titleId}/chapters.
+
+The catalogue and API client on ``app.state`` are replaced with stubs —
+these tests are about the routes' contract (shape, status codes, rate
+limiting, error mapping), not about MangaPlus being reachable. Decoding
+the real wire format is covered in ``tests/test_mangaplus.py`` against
+frozen fixtures.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from svr.download.base import ChapterNotFoundError, SourceUnreachableError
+from svr.download.mangaplus.client import ChapterRef, TitleDetail, TitleRef
+
+
+def _title(title_id=100020, name="One Piece", language="eng"):
+    return TitleRef(title_id, name, "Eiichiro Oda", language, "https://img/1.webp")
+
+
+def _chapter(chapter_id=1000486, name="#001"):
+    return ChapterRef(
+        chapter_id=chapter_id,
+        title_id=100020,
+        name=name,
+        sub_title="Romance Dawn",
+        thumbnail_url="https://img/thumb.webp",
+        start_timestamp=1547996400,
+        end_timestamp=2145884400,
+    )
+
+
+class _StubCatalogue:
+    def __init__(self, titles=None, error=None):
+        self.titles = titles if titles is not None else [_title()]
+        self.error = error
+        self.calls = []
+
+    def search(self, query, *, language="eng", limit=40):
+        self.calls.append((query, language, limit))
+        if self.error:
+            raise self.error
+        return self.titles[:limit]
+
+
+class _StubClient:
+    def __init__(self, detail=None, error=None):
+        self.detail = detail
+        self.error = error
+        self.closed = False
+
+    def title_detail(self, title_id):
+        if self.error:
+            raise self.error
+        return self.detail
+
+    def close(self) -> None:
+        # Shutdown closes the client it owns; the stub stands in for that.
+        self.closed = True
+
+
+@pytest.fixture
+def stubbed(api_client):
+    """Install stub catalogue + client; hand back both for assertions."""
+    catalogue = _StubCatalogue()
+    client = _StubClient(
+        detail=TitleDetail(
+            title=_title(),
+            overview="Pirates.",
+            chapters=[_chapter(), _chapter(1000487, "#002")],
+            region_code="IT",
+            viewing_period_description="The latest 3 chapters are viewable.",
+        )
+    )
+    api_client.app.state.catalogue = catalogue
+    api_client.app.state.mangaplus = client
+    return api_client, catalogue, client
+
+
+class TestSearch:
+    def test_returns_matching_titles(self, stubbed):
+        client, _, _ = stubbed
+        r = client.get("/search", params={"q": "one piece"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["query"] == "one piece"
+        assert body["titles"][0]["title_id"] == 100020
+        assert body["titles"][0]["name"] == "One Piece"
+        assert body["titles"][0]["language"] == "eng"
+
+    def test_passes_configured_language_and_limit(self, stubbed):
+        client, catalogue, _ = stubbed
+        client.get("/search", params={"q": "x"})
+        _, language, limit = catalogue.calls[0]
+        assert language == "eng"
+        assert limit == 40
+
+    def test_empty_query_is_rejected(self, stubbed):
+        client, _, _ = stubbed
+        assert client.get("/search", params={"q": ""}).status_code == 422
+
+    def test_missing_query_is_rejected(self, stubbed):
+        client, _, _ = stubbed
+        assert client.get("/search").status_code == 422
+
+    def test_overlong_query_is_rejected(self, stubbed):
+        client, _, _ = stubbed
+        assert client.get("/search", params={"q": "x" * 200}).status_code == 422
+
+    def test_no_matches_is_an_empty_list_not_a_404(self, stubbed):
+        client, catalogue, _ = stubbed
+        catalogue.titles = []
+        r = client.get("/search", params={"q": "nothing"})
+        assert r.status_code == 200
+        assert r.json()["titles"] == []
+
+    def test_cold_catalogue_returns_503_with_retry_after(self, stubbed):
+        client, catalogue, _ = stubbed
+        catalogue.error = SourceUnreachableError("down")
+        r = client.get("/search", params={"q": "one"})
+        assert r.status_code == 503
+        assert r.json()["detail"]["code"] == "source_unreachable"
+        assert "Retry-After" in r.headers
+
+
+class TestListChapters:
+    def test_lists_chapters_with_submittable_urls(self, stubbed):
+        client, _, _ = stubbed
+        r = client.get("/titles/100020/chapters")
+        assert r.status_code == 200
+        body = r.json()
+
+        assert body["title"]["name"] == "One Piece"
+        assert body["region_code"] == "IT"
+        assert len(body["chapters"]) == 2
+
+        first = body["chapters"][0]
+        assert first["chapter_id"] == 1000486
+        assert first["name"] == "#001"
+        assert first["chapter"] == "1"  # normalized for display
+        assert first["sub_title"] == "Romance Dawn"
+        assert (
+            first["viewer_url"]
+            == "https://mangaplus.shueisha.co.jp/viewer/1000486"
+        )
+
+    def test_viewer_url_is_accepted_by_post_chapters(self, stubbed):
+        """The two endpoints have to agree, or browsing goes nowhere."""
+        client, _, _ = stubbed
+        url = client.get("/titles/100020/chapters").json()["chapters"][0]["viewer_url"]
+        r = client.post("/chapters", json={"url": url})
+        assert r.status_code == 202
+
+    def test_unknown_title_is_404(self, stubbed):
+        client, _, api = stubbed
+        api.error = ChapterNotFoundError("no such title")
+        r = client.get("/titles/999/chapters")
+        assert r.status_code == 404
+        assert r.json()["detail"]["code"] == "chapter_not_found"
+
+    def test_non_numeric_title_id_is_rejected(self, stubbed):
+        client, _, _ = stubbed
+        assert client.get("/titles/abc/chapters").status_code == 422
+
+
+class TestRateLimiting:
+    def test_browse_endpoints_share_one_budget(self, stubbed, monkeypatch):
+        client, _, _ = stubbed
+        from svr_api.ratelimit import RateLimiter
+
+        client.app.state.search_limiter = RateLimiter(capacity=2, per_seconds=60)
+
+        assert client.get("/search", params={"q": "a"}).status_code == 200
+        assert client.get("/titles/100020/chapters").status_code == 200
+        # Third call exhausts the shared bucket regardless of endpoint.
+        r = client.get("/search", params={"q": "b"})
+        assert r.status_code == 429
+        assert r.json()["detail"]["code"] == "rate_limited"
+        assert "Retry-After" in r.headers

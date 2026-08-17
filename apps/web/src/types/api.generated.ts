@@ -21,6 +21,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Titles
+         * @description Find series by name or author.
+         *
+         *     Matching is accent- and case-insensitive and runs against the cached
+         *     catalogue, so this is an in-memory scan in the common case.
+         */
+        get: operations["search_titles_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/titles/{title_id}/chapters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Chapters
+         * @description Every chapter of a series, oldest first, each ready to submit.
+         */
+        get: operations["list_chapters_titles__title_id__chapters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chapters": {
         parameters: {
             query?: never;
@@ -165,12 +208,33 @@ export interface components {
             /** Page Count */
             page_count: number;
         };
+        /**
+         * ChapterSummary
+         * @description One chapter of a series, ready to submit.
+         *
+         *     ``viewer_url`` is what the client POSTs to ``/chapters`` — the
+         *     frontend never has to know how a chapter id becomes a URL.
+         */
+        ChapterSummary: {
+            /** Chapter Id */
+            chapter_id: number;
+            /** Name */
+            name: string;
+            /** Chapter */
+            chapter: string;
+            /** Sub Title */
+            sub_title?: string | null;
+            /** Thumbnail Url */
+            thumbnail_url?: string | null;
+            /** Viewer Url */
+            viewer_url: string;
+        };
         /** CreateChapterRequest */
         CreateChapterRequest: {
             /**
              * Url
              * Format: uri
-             * @description MangaKatana chapter URL
+             * @description Chapter URL. Normally a MangaPlus viewer URL (https://mangaplus.shueisha.co.jp/viewer/{chapterId}), which GET /titles/{titleId}/chapters hands back ready-made.
              */
             url: string;
         };
@@ -316,6 +380,13 @@ export interface components {
             /** Texts */
             texts: components["schemas"]["TextBox"][];
         };
+        /** SearchResponse */
+        SearchResponse: {
+            /** Query */
+            query: string;
+            /** Titles */
+            titles: components["schemas"]["TitleSummary"][];
+        };
         /**
          * TextBox
          * @description One utterance the reader uncovers per click, in reading order.
@@ -335,6 +406,34 @@ export interface components {
             ];
             /** Bridge To */
             bridge_to?: number | null;
+        };
+        /** TitleChaptersResponse */
+        TitleChaptersResponse: {
+            title: components["schemas"]["TitleSummary"];
+            /** Overview */
+            overview?: string | null;
+            /** Chapters */
+            chapters: components["schemas"]["ChapterSummary"][];
+            /** Region Code */
+            region_code?: string | null;
+            /** Viewing Period Description */
+            viewing_period_description?: string | null;
+        };
+        /**
+         * TitleSummary
+         * @description One series in a search result.
+         */
+        TitleSummary: {
+            /** Title Id */
+            title_id: number;
+            /** Name */
+            name: string;
+            /** Author */
+            author: string;
+            /** Language */
+            language: string;
+            /** Portrait Image Url */
+            portrait_image_url?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -376,6 +475,69 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+        };
+    };
+    search_titles_search_get: {
+        parameters: {
+            query: {
+                /** @description Series or author */
+                q: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_chapters_titles__title_id__chapters_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                title_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TitleChaptersResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

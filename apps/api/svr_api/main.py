@@ -29,6 +29,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from svr.download.mangaplus import MangaPlusClient, TitleCatalogue
 from svr_api.config import Settings, get_settings
 from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
@@ -36,6 +37,7 @@ from svr_api.ratelimit import RateLimiter
 from svr_api.routes import chapters as chapters_routes
 from svr_api.routes import internal as internal_routes
 from svr_api.routes import jobs as jobs_routes
+from svr_api.routes import search as search_routes
 from svr_api.storage import build_storage
 
 logger = structlog.get_logger(__name__)
@@ -92,7 +94,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         capacity=settings.submit_limit,
         per_seconds=settings.submit_window_seconds,
     )
+    app.state.search_limiter = RateLimiter(
+        capacity=settings.search_rate_limit,
+        per_seconds=settings.search_rate_window_seconds,
+    )
     app.state.settings = settings
+
+    # Browsing MangaPlus. The long-lived client holds one device
+    # registration for chapter lookups; the catalogue mints its own
+    # short-lived client whenever it refreshes.
+    app.state.mangaplus = MangaPlusClient(language=settings.mangaplus_language)
+    app.state.catalogue = TitleCatalogue(
+        lambda: MangaPlusClient(language=settings.mangaplus_language),
+        ttl_seconds=settings.catalogue_ttl_seconds,
+    )
+    # Warm off the event loop, and never block startup on it: a
+    # third-party outage must not stop the API from serving cached
+    # chapters. A failed warm just means the first search pays the fetch.
+    warmup: asyncio.Task[None] | None = None
+    if settings.catalogue_warm_on_startup:
+        warmup = asyncio.create_task(asyncio.to_thread(app.state.catalogue.warm))
 
     reaper = asyncio.create_task(_reap_loop(registry, settings))
 
@@ -101,6 +122,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     reaper.cancel()
     with suppress(asyncio.CancelledError):
         await reaper
+    if warmup is not None:
+        warmup.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await warmup
+    app.state.mangaplus.close()
     logger.info("api.shutdown")
 
 
@@ -168,6 +194,7 @@ def create_app() -> FastAPI:
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    app.include_router(search_routes.router)
     app.include_router(chapters_routes.router)
     app.include_router(jobs_routes.router)
     app.include_router(internal_routes.router)

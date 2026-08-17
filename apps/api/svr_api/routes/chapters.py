@@ -16,7 +16,7 @@ from pathlib import PurePosixPath
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from svr.download.mangakatana import InvalidUrlError
+from svr.download.base import InvalidUrlError
 from svr_api.jobs import keys
 from svr_api.jobs.ids import job_id_for, normalize_url
 from svr_api.jobs.queue import JobQueue

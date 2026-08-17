@@ -1,0 +1,147 @@
+"""GET /search and GET /titles/{titleId}/chapters — browsing MangaPlus.
+
+This is the half of the product MangaKatana never needed: chapters used
+to arrive as a pasted URL, so the API only ever had to validate one.
+MangaPlus is browsed instead, which puts discovery behind the API.
+
+**Where the work happens.** ``/search`` is answered entirely from the
+in-process title catalogue (see
+:mod:`svr.download.mangaplus.catalogue`) — no upstream call unless the
+cached copy has aged past its TTL. ``/titles/{id}/chapters`` always calls
+upstream, because a chapter list changes weekly and is far too large to
+hold for every series.
+
+Both connectors' URLs stay valid at ``POST /chapters``; only discovery is
+MangaPlus-specific. Reverting the product to pasted MangaKatana links
+means not calling these routes, not removing them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from svr.download.base import SourceError
+from svr.download.mangaplus import (
+    MangaPlusClient,
+    TitleCatalogue,
+    normalize_chapter_name,
+    viewer_url,
+)
+from svr.download.mangaplus.client import ChapterRef, TitleRef
+from svr_api.ratelimit import RateLimiter, client_ip
+from svr_api.schemas import (
+    ChapterSummary,
+    SearchResponse,
+    TitleChaptersResponse,
+    TitleSummary,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["search"])
+
+
+@router.get("/search", response_model=SearchResponse)
+async def search_titles(
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=100, description="Series or author"),
+) -> SearchResponse:
+    """Find series by name or author.
+
+    Matching is accent- and case-insensitive and runs against the cached
+    catalogue, so this is an in-memory scan in the common case.
+    """
+    settings = request.app.state.settings
+    catalogue: TitleCatalogue = request.app.state.catalogue
+    _enforce_rate_limit(request)
+
+    try:
+        titles = await asyncio.to_thread(
+            catalogue.search,
+            q,
+            language=settings.mangaplus_language,
+            limit=settings.search_limit,
+        )
+    except SourceError as e:
+        # Only reachable when the catalogue has never loaded — once it
+        # has, a failed refresh serves the previous copy instead.
+        logger.warning("search.catalogue_unavailable %s", e)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "source_unreachable",
+                "message": "Search is warming up. Try again in a moment.",
+            },
+            headers={"Retry-After": "10"},
+        ) from e
+
+    return SearchResponse(query=q, titles=[_title_summary(t) for t in titles])
+
+
+@router.get("/titles/{title_id}/chapters", response_model=TitleChaptersResponse)
+async def list_chapters(title_id: int, request: Request) -> TitleChaptersResponse:
+    """Every chapter of a series, oldest first, each ready to submit."""
+    client: MangaPlusClient = request.app.state.mangaplus
+    _enforce_rate_limit(request)
+
+    try:
+        detail = await asyncio.to_thread(client.title_detail, title_id)
+    except SourceError as e:
+        logger.warning("chapters.lookup_failed title_id=%d %s", title_id, e)
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "chapter_not_found", "message": str(e)},
+        ) from e
+
+    return TitleChaptersResponse(
+        title=_title_summary(detail.title),
+        overview=detail.overview,
+        chapters=[_chapter_summary(c) for c in detail.chapters],
+        region_code=detail.region_code,
+        viewing_period_description=detail.viewing_period_description,
+    )
+
+
+def _enforce_rate_limit(request: Request) -> None:
+    """Shared budget for both browse endpoints.
+
+    They are unauthenticated and one of them fans out to a third party on
+    every call, so the same per-IP bucket covers both.
+    """
+    settings = request.app.state.settings
+    limiter: RateLimiter = request.app.state.search_limiter
+    caller = client_ip(request, settings.trusted_proxy_hops)
+    if not limiter.allow(caller):
+        logger.warning("search.rate_limited client=%s", caller)
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "rate_limited",
+                "message": "Too many searches. Try again shortly.",
+            },
+            headers={"Retry-After": str(limiter.retry_after())},
+        )
+
+
+def _title_summary(title: TitleRef) -> TitleSummary:
+    return TitleSummary(
+        title_id=title.title_id,
+        name=title.name,
+        author=title.author,
+        language=title.language,
+        portrait_image_url=title.portrait_image_url,
+    )
+
+
+def _chapter_summary(chapter: ChapterRef) -> ChapterSummary:
+    return ChapterSummary(
+        chapter_id=chapter.chapter_id,
+        name=chapter.name,
+        chapter=normalize_chapter_name(chapter.name),
+        sub_title=chapter.sub_title,
+        thumbnail_url=chapter.thumbnail_url,
+        viewer_url=viewer_url(chapter.chapter_id),
+    )

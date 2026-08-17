@@ -18,7 +18,60 @@ from pydantic import BaseModel, Field, HttpUrl
 
 
 class CreateChapterRequest(BaseModel):
-    url: Annotated[HttpUrl, Field(description="MangaKatana chapter URL")]
+    url: Annotated[
+        HttpUrl,
+        Field(
+            description=(
+                "Chapter URL. Normally a MangaPlus viewer URL "
+                "(https://mangaplus.shueisha.co.jp/viewer/{chapterId}), which "
+                "GET /titles/{titleId}/chapters hands back ready-made."
+            )
+        ),
+    ]
+
+
+# ── Search (MangaPlus) ───────────────────────────────────────────────────
+
+
+class TitleSummary(BaseModel):
+    """One series in a search result."""
+
+    title_id: int
+    name: str
+    author: str
+    language: str  # MangaPlus language code, e.g. "eng"
+    portrait_image_url: str | None = None
+
+
+class SearchResponse(BaseModel):
+    query: str
+    titles: list[TitleSummary]
+
+
+class ChapterSummary(BaseModel):
+    """One chapter of a series, ready to submit.
+
+    ``viewer_url`` is what the client POSTs to ``/chapters`` — the
+    frontend never has to know how a chapter id becomes a URL.
+    """
+
+    chapter_id: int
+    name: str  # the source's own label, e.g. "#600"
+    chapter: str  # normalized for display, e.g. "600"
+    sub_title: str | None = None
+    thumbnail_url: str | None = None
+    viewer_url: str
+
+
+class TitleChaptersResponse(BaseModel):
+    title: TitleSummary
+    overview: str | None = None
+    chapters: list[ChapterSummary]
+    # Reported by the source and reflecting the *API's* egress IP, not the
+    # browser's. Surfaced because chapter availability varies by region,
+    # so a support question about a missing chapter starts here.
+    region_code: str | None = None
+    viewing_period_description: str | None = None
 
 
 # ── Job status ───────────────────────────────────────────────────────────
