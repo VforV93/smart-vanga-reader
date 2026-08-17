@@ -1,0 +1,168 @@
+"""Pre-build a chapter catalog in storage for chosen series.
+
+Pulls whole series once, via the entitled MangaPlus client, and stores
+each chapter as a zip of its page images plus title/chapter metadata (see
+:mod:`svr_api.catalog`). Once built, opening any of those chapters skips
+the source entirely — the worker unzips it from storage and only pays
+detection, which it caches anyway.
+
+    .venv/bin/python scripts/build_catalog.py --title 100017 --title 100034
+
+Reads storage config from the environment (``SVR_STORAGE`` etc, same as
+the API) and the subscription secret from ``SVR_MANGAPLUS_SECRET`` or
+``--secret-file``. Without an entitled secret it still works, but only
+for the free chapters — locked ones are skipped and logged.
+
+Idempotent and resumable: a chapter already in the catalog is skipped, so
+re-running after an interruption only fetches what is missing. ``--limit``
+caps chapters per title, for a quick trial run.
+
+This is a long, one-off job that spends your subscription and bandwidth —
+run it yourself; it is not part of the deployed services.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import tempfile
+from pathlib import Path
+
+from svr_api import catalog
+from svr_api.config import get_settings
+from svr_api.storage import Storage, build_storage
+
+from svr.download import mangaplus
+from svr.download.base import SourceError
+from svr.download.mangaplus import MangaPlusClient, viewer_url
+from svr.download.mangaplus.client import ChapterRef
+
+logger = logging.getLogger("build_catalog")
+
+
+def _chapter_record(chapter: ChapterRef, archived: bool) -> dict:
+    return {
+        "chapter_id": chapter.chapter_id,
+        "name": chapter.name,
+        "chapter": mangaplus.normalize_chapter_name(chapter.name),
+        "sub_title": chapter.sub_title,
+        "thumbnail_url": chapter.thumbnail_url,
+        "archived": archived,
+    }
+
+
+def _build_title(
+    storage: Storage,
+    client: MangaPlusClient,
+    title_id: int,
+    *,
+    limit: int | None,
+    delay: float,
+) -> dict:
+    detail = client.title_detail(title_id)
+    chapters = detail.chapters[:limit] if limit else detail.chapters
+    print(
+        f"\n== {detail.title.name!r} ({title_id}) — {len(chapters)} chapters"
+        f"{f' (capped from {len(detail.chapters)})' if limit else ''}"
+    )
+
+    archived: dict[int, bool] = {}
+    for i, chapter in enumerate(chapters, 1):
+        cid = chapter.chapter_id
+        if catalog.has_chapter(storage, cid):
+            archived[cid] = True
+            print(f"  [{i}/{len(chapters)}] {chapter.name}: already archived")
+            continue
+        try:
+            with tempfile.TemporaryDirectory(prefix="catalog-") as tmp:
+                pages_dir = Path(tmp) / "pages"
+                meta = mangaplus.download_chapter(
+                    viewer_url(cid), pages_dir, delay=delay, client=client
+                )
+                catalog.store_chapter(storage, cid, pages_dir, meta, viewer_url(cid))
+            archived[cid] = True
+            print(f"  [{i}/{len(chapters)}] {chapter.name}: {meta.page_count} pages ✓")
+        except SourceError as e:
+            archived[cid] = False
+            print(f"  [{i}/{len(chapters)}] {chapter.name}: SKIPPED — {e}")
+
+    record = {
+        "title_id": detail.title.title_id,
+        "name": detail.title.name,
+        "author": detail.title.author,
+        "language": detail.title.language,
+        "portrait_image_url": detail.title.portrait_image_url,
+        "overview": detail.overview,
+        "region_code": detail.region_code,
+        "chapters": [_chapter_record(c, archived.get(c.chapter_id, False))
+                     for c in detail.chapters],
+    }
+    catalog.write_title(storage, record)
+    return record
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--title", type=int, action="append", required=True, dest="titles",
+        help="MangaPlus title id (repeatable)",
+    )
+    parser.add_argument(
+        "--secret-file", type=argparse.FileType("r"),
+        help="Read the subscription secret from a file (else SVR_MANGAPLUS_SECRET)",
+    )
+    parser.add_argument(
+        "--limit", type=int, help="Cap chapters per title (for a trial run)"
+    )
+    parser.add_argument(
+        "--delay", type=float, default=0.3,
+        help="Minimum seconds between page-request starts (default: %(default)s)",
+    )
+    args = parser.parse_args(argv)
+
+    settings = get_settings()
+    storage = build_storage(settings)
+    print(f"storage: {settings.storage} prefix={settings.storage_prefix!r}")
+
+    secret = None
+    if args.secret_file:
+        secret = args.secret_file.read().strip()
+    client = MangaPlusClient(language=settings.mangaplus_language, secret=secret)
+    if not (secret or client._secret):  # noqa: SLF001 — startup sanity check only
+        print(
+            "warning: no SVR_MANGAPLUS_SECRET — only free chapters will archive",
+            file=sys.stderr,
+        )
+
+    index: list[dict] = catalog.read_index(storage)
+    by_id = {t["title_id"]: t for t in index}
+    try:
+        for title_id in args.titles:
+            record = _build_title(
+                storage, client, title_id, limit=args.limit, delay=args.delay
+            )
+            done = sum(1 for c in record["chapters"] if c["archived"])
+            by_id[record["title_id"]] = {
+                "title_id": record["title_id"],
+                "name": record["name"],
+                "author": record["author"],
+                "portrait_image_url": record["portrait_image_url"],
+                "chapter_count": len(record["chapters"]),
+                "archived_count": done,
+            }
+    finally:
+        # Persist the index even if a later title fails, so a resumed run
+        # sees the progress already made.
+        catalog.write_index(storage, list(by_id.values()))
+        client.close()
+
+    print("\n== catalog index updated")
+    for entry in by_id.values():
+        print(f"  {entry['name']}: {entry['archived_count']}/{entry['chapter_count']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
