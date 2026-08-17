@@ -40,8 +40,14 @@ def _fingerprint(value: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "--secret", required=True, help="Device secret copied from the app's API calls"
+    src = parser.add_mutually_exclusive_group(required=True)
+    src.add_argument(
+        "--secret", help="Device secret copied from the app's API calls"
+    )
+    src.add_argument(
+        "--secret-file",
+        type=argparse.FileType("r"),
+        help="Read the secret from a file, so it never appears on a command line",
     )
     parser.add_argument("--title-id", type=int, default=DEFAULT_TITLE_ID)
     parser.add_argument(
@@ -51,8 +57,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    print(f"== secret: {_fingerprint(args.secret)}")
-    client = MangaPlusClient(secret=args.secret)
+    secret = (args.secret or args.secret_file.read()).strip()
+    if not secret:
+        sys.exit("The secret is empty.")
+
+    print(f"== secret: {_fingerprint(secret)}")
+    client = MangaPlusClient(secret=secret)
 
     print("\n== resolving the chapter")
     try:
