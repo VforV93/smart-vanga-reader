@@ -1,19 +1,22 @@
-import { ArrowLeft, Loader2, Search } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowLeft, ArrowDownWideNarrow, ArrowUpNarrowWide, Loader2, Search } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Input } from "@/components/ui/input";
 import { useTitleSearch } from "@/hooks/use-title-search";
 import { getTitleChapters } from "@/lib/api";
-import { cn } from "@/lib/utils";
 import type { ChapterSummary, TitleSummary } from "@/types/api";
 
-/** How many chapter rows stay visible before the list scrolls. */
-const CHAPTER_LIST_MAX_HEIGHT = "max-h-80";
+/** Jump-to ranges the chapter list is divided into. */
+const RANGE_COUNT = 5;
+
+/**
+ * Below this, the list is short enough to scroll and the range chips are
+ * just clutter.
+ */
+const RANGE_MIN_CHAPTERS = 50;
 
 interface MangaSearchProps {
-  disabled: boolean;
-  /** Called with the chapter's viewer URL, ready to POST /chapters. */
-  onSelectChapter: (url: string) => void;
+  onSelectChapter: (title: TitleSummary, chapter: ChapterSummary) => void;
 }
 
 /**
@@ -21,10 +24,11 @@ interface MangaSearchProps {
  *
  * Two steps in one component because they are one user intention, and
  * the back-link only makes sense against the search that produced the
- * list. Selecting a chapter hands its `viewer_url` upward — the caller
- * owns submission and job state.
+ * list. Selecting a chapter hands both the series and the chapter
+ * upward — the caller owns submission and job state, and needs the
+ * series name to say what is being processed.
  */
-export function MangaSearch({ disabled, onSelectChapter }: MangaSearchProps) {
+export function MangaSearch({ onSelectChapter }: MangaSearchProps) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<TitleSummary | null>(null);
   const { titles, loading, error, idle } = useTitleSearch(query);
@@ -33,9 +37,8 @@ export function MangaSearch({ disabled, onSelectChapter }: MangaSearchProps) {
     return (
       <ChapterPicker
         title={selected}
-        disabled={disabled}
         onBack={() => setSelected(null)}
-        onSelectChapter={onSelectChapter}
+        onSelectChapter={(chapter) => onSelectChapter(selected, chapter)}
       />
     );
   }
@@ -49,7 +52,6 @@ export function MangaSearch({ disabled, onSelectChapter }: MangaSearchProps) {
           placeholder="Search a manga — try “One Piece”"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          disabled={disabled}
           className="pl-9"
           autoFocus
           aria-label="Search manga"
@@ -115,19 +117,46 @@ function TitleCard({
   );
 }
 
+interface ChapterRange {
+  label: string;
+  /** Index into the ordered chapter list where this range starts. */
+  startIndex: number;
+}
+
+/**
+ * Split the ordered list into contiguous ranges, labelled by the chapter
+ * numbers at each end. Labels follow the current sort, so a descending
+ * list reads "1190–953" — the first chip is always the top of the list.
+ */
+function buildRanges(ordered: ChapterSummary[]): ChapterRange[] {
+  if (ordered.length < RANGE_MIN_CHAPTERS) return [];
+  const size = Math.ceil(ordered.length / RANGE_COUNT);
+  const ranges: ChapterRange[] = [];
+  for (let start = 0; start < ordered.length; start += size) {
+    const end = Math.min(start + size, ordered.length) - 1;
+    ranges.push({
+      label: `${ordered[start].chapter}–${ordered[end].chapter}`,
+      startIndex: start,
+    });
+  }
+  return ranges;
+}
+
 function ChapterPicker({
   title,
-  disabled,
   onBack,
   onSelectChapter,
 }: {
   title: TitleSummary;
-  disabled: boolean;
   onBack: () => void;
-  onSelectChapter: (url: string) => void;
+  onSelectChapter: (chapter: ChapterSummary) => void;
 }) {
   const [chapters, setChapters] = useState<ChapterSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [ascending, setAscending] = useState(true);
+
+  const listRef = useRef<HTMLUListElement>(null);
+  const rowRefs = useRef<(HTMLLIElement | null)[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -142,6 +171,31 @@ function ChapterPicker({
     return () => controller.abort();
   }, [title.title_id]);
 
+  // The API returns source order, which is oldest-first — so descending
+  // is a reverse, with no chapter-number parsing to get wrong on the
+  // labels that aren't numbers ("One-Shot", "Ex").
+  const ordered = useMemo(() => {
+    if (!chapters) return [];
+    return ascending ? chapters : [...chapters].reverse();
+  }, [chapters, ascending]);
+
+  const ranges = useMemo(() => buildRanges(ordered), [ordered]);
+
+  // Flipping the sort keeps the scroll offset otherwise, which lands you
+  // in an unrelated part of the list.
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [ascending]);
+
+  const jumpTo = useCallback((index: number) => {
+    const list = listRef.current;
+    const row = rowRefs.current[index];
+    if (!list || !row) return;
+    // offsetTop is relative to the list, which is the scroll container
+    // and is positioned for exactly this reason.
+    list.scrollTop = row.offsetTop;
+  }, []);
+
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
@@ -154,6 +208,23 @@ function ChapterPicker({
           Back
         </button>
         <span className="truncate text-sm font-medium">{title.name}</span>
+        {chapters && chapters.length > 1 && (
+          <button
+            type="button"
+            onClick={() => setAscending((a) => !a)}
+            className="ml-auto flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
+            aria-label={
+              ascending ? "Sort newest first" : "Sort oldest first"
+            }
+          >
+            {ascending ? (
+              <ArrowUpNarrowWide className="h-3.5 w-3.5" />
+            ) : (
+              <ArrowDownWideNarrow className="h-3.5 w-3.5" />
+            )}
+            {ascending ? "Oldest first" : "Newest first"}
+          </button>
+        )}
       </div>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
@@ -171,20 +242,37 @@ function ChapterPicker({
         </p>
       )}
 
-      {chapters && chapters.length > 0 && (
+      {ranges.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {ranges.map((range) => (
+            <button
+              key={range.startIndex}
+              type="button"
+              onClick={() => jumpTo(range.startIndex)}
+              className="rounded-md border px-2 py-1 text-xs tabular-nums text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
+            >
+              {range.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {ordered.length > 0 && (
         <ul
-          className={cn(
-            "divide-y overflow-y-auto rounded-lg border",
-            CHAPTER_LIST_MAX_HEIGHT
-          )}
+          ref={listRef}
+          className="relative max-h-80 divide-y overflow-y-auto rounded-lg border"
         >
-          {chapters.map((chapter) => (
-            <li key={chapter.chapter_id}>
+          {ordered.map((chapter, i) => (
+            <li
+              key={chapter.chapter_id}
+              ref={(el) => {
+                rowRefs.current[i] = el;
+              }}
+            >
               <button
                 type="button"
-                disabled={disabled}
-                onClick={() => onSelectChapter(chapter.viewer_url)}
-                className="flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors hover:bg-accent disabled:opacity-50"
+                onClick={() => onSelectChapter(chapter)}
+                className="flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors hover:bg-accent"
               >
                 <span className="w-14 shrink-0 text-sm font-medium tabular-nums">
                   {chapter.name}

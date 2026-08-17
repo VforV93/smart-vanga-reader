@@ -7,7 +7,7 @@ import { JobStatusCard } from "@/components/job-status-card";
 import { MangaSearch } from "@/components/manga-search";
 import { RecentChapters } from "@/components/recent-chapters";
 import { ApiError, submitChapter } from "@/lib/api";
-import type { JobError } from "@/types/api";
+import type { ChapterSummary, JobError, TitleSummary } from "@/types/api";
 
 type Phase =
   | { kind: "idle" }
@@ -15,19 +15,27 @@ type Phase =
   | { kind: "running"; jobId: string }
   | { kind: "error"; err: JobError; jobId?: string };
 
+/** What the user picked, kept so the collapsed view can name it. */
+interface Selection {
+  title: TitleSummary;
+  chapter: ChapterSummary;
+}
+
 export function HomePage() {
   const navigate = useNavigate();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [inlineError, setInlineError] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
 
   const submit = useCallback(
-    async (url: string) => {
-      // `url` comes from a chapter row's `viewer_url`, so it is already
+    async (title: TitleSummary, chapter: ChapterSummary) => {
+      // `viewer_url` comes straight off the chapter row, so it is already
       // in the shape POST /chapters validates.
       setInlineError(null);
+      setSelection({ title, chapter });
       setPhase({ kind: "submitting" });
       try {
-        const status = await submitChapter(url);
+        const status = await submitChapter(chapter.viewer_url);
         if (status.state === "ready") {
           // Cache-hit fast path — skip the status card entirely.
           navigate(`/read/${status.job_id}`);
@@ -71,10 +79,23 @@ export function HomePage() {
       <main className="grid flex-1 place-items-center px-4">
         <div className="w-full max-w-2xl space-y-8">
           <Hero />
-          <MangaSearch
-            disabled={phase.kind === "submitting" || phase.kind === "running"}
-            onSelectChapter={submit}
-          />
+          {/* Once a chapter is in flight the search has served its
+              purpose, and a 1000-row list above a progress bar buries
+              the thing the user is actually waiting on. Collapse to a
+              one-line summary of what is being processed. */}
+          {phase.kind === "idle" ? (
+            <MangaSearch onSelectChapter={submit} />
+          ) : (
+            selection && (
+              <ActiveChapter
+                selection={selection}
+                onChange={() => {
+                  setPhase({ kind: "idle" });
+                  setSelection(null);
+                }}
+              />
+            )
+          )}
           {inlineError && (
             <p className="text-sm text-destructive">{inlineError}</p>
           )}
@@ -92,6 +113,48 @@ export function HomePage() {
         </div>
       </main>
       <Footer />
+    </div>
+  );
+}
+
+/**
+ * The collapsed stand-in for the search, shown while a chapter is being
+ * prepared. Names what is in flight and offers the one action that still
+ * makes sense — going back to pick something else.
+ */
+function ActiveChapter({
+  selection,
+  onChange,
+}: {
+  selection: Selection;
+  onChange: () => void;
+}) {
+  const { title, chapter } = selection;
+  return (
+    <div className="flex items-center gap-3 rounded-lg border bg-card p-3">
+      {title.portrait_image_url ? (
+        <img
+          src={title.portrait_image_url}
+          alt=""
+          className="h-14 w-10 shrink-0 rounded object-cover"
+        />
+      ) : (
+        <div className="h-14 w-10 shrink-0 rounded bg-muted" />
+      )}
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium">{title.name}</p>
+        <p className="truncate text-xs text-muted-foreground">
+          {chapter.name}
+          {chapter.sub_title ? ` · ${chapter.sub_title}` : ""}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={onChange}
+        className="shrink-0 rounded-md border px-2 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground"
+      >
+        Change
+      </button>
     </div>
   );
 }
@@ -167,7 +230,7 @@ function MangaArrow() {
 function Footer() {
   return (
     <footer className="px-6 py-4 text-center text-xs text-muted-foreground/70">
-      Series and chapters from MANGA Plus by SHUEISHA.
+      Panels and balloons detected automatically.
     </footer>
   );
 }
