@@ -17,6 +17,11 @@ Idempotent and resumable: a chapter already in the catalog is skipped, so
 re-running after an interruption only fetches what is missing. ``--limit``
 caps chapters per title, for a quick trial run.
 
+Chapters download ``--workers`` at a time (default 4); within each, pages
+already fetch concurrently, so raising this multiplies load on the source
+by roughly ``workers × 6``. Each worker holds its own client — a client's
+curl handle is not thread-safe — all sharing the one entitled secret.
+
 This is a long, one-off job that spends your subscription and bandwidth —
 run it yourself; it is not part of the deployed services.
 """
@@ -27,6 +32,8 @@ import argparse
 import logging
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,6 +47,20 @@ from svr.download.mangaplus import MangaPlusClient, viewer_url
 from svr.download.mangaplus.client import ChapterRef
 
 logger = logging.getLogger("build_catalog")
+
+# One MangaPlusClient per worker thread. A client wraps a single curl
+# handle that is not safe to drive from several threads at once, so each
+# thread gets its own — all sharing the one entitled secret, so none
+# re-registers and all keep the subscription.
+_thread_local = threading.local()
+
+
+def _worker_client(secret: str | None, language: str) -> MangaPlusClient:
+    client = getattr(_thread_local, "client", None)
+    if client is None:
+        client = MangaPlusClient(language=language, secret=secret)
+        _thread_local.client = client
+    return client
 
 
 def _chapter_record(chapter: ChapterRef, archived: bool) -> dict:
@@ -80,6 +101,45 @@ def _expand_languages(client: MangaPlusClient, title_ids: list[int]) -> list[int
     return expanded
 
 
+def _archive_chapter(
+    storage: Storage,
+    secret: str | None,
+    language: str,
+    chapter: ChapterRef,
+    delay: float,
+) -> tuple[int, str, object]:
+    """Archive one chapter. Returns (chapter_id, outcome, detail).
+
+    Outcomes: ``"skip"`` (already present), ``"done"`` (page count in
+    detail), ``"error"`` (message in detail). Runs on a worker thread —
+    it must not print or touch shared state beyond ``storage`` (boto3 is
+    thread-safe) and its own per-thread client.
+    """
+    cid = chapter.chapter_id
+    if catalog.has_chapter(storage, cid):
+        return cid, "skip", None
+    try:
+        with tempfile.TemporaryDirectory(prefix="catalog-") as tmp:
+            pages_dir = Path(tmp) / "pages"
+            client = _worker_client(secret, language)
+            meta = mangaplus.download_chapter(
+                viewer_url(cid), pages_dir, delay=delay, client=client
+            )
+            catalog.store_chapter(storage, cid, pages_dir, meta, viewer_url(cid))
+        return cid, "done", meta.page_count
+    except SourceError as e:
+        return cid, "error", str(e)
+
+
+def _report(done: int, total: int, name: str, outcome: str, detail: object) -> None:
+    if outcome == "skip":
+        print(f"  [{done}/{total}] {name}: already archived")
+    elif outcome == "done":
+        print(f"  [{done}/{total}] {name}: {detail} pages ✓")
+    else:
+        print(f"  [{done}/{total}] {name}: SKIPPED — {detail}")
+
+
 def _build_title(
     storage: Storage,
     client: MangaPlusClient,
@@ -87,33 +147,34 @@ def _build_title(
     *,
     limit: int | None,
     delay: float,
+    workers: int,
 ) -> dict:
     detail = client.title_detail(title_id)
     chapters = detail.chapters[:limit] if limit else detail.chapters
     print(
         f"\n== {detail.title.name!r} ({title_id}) — {len(chapters)} chapters"
         f"{f' (capped from {len(detail.chapters)})' if limit else ''}"
+        f"  [{workers} in parallel]"
     )
 
+    secret = client.ensure_secret()  # shared by every worker's client
+    names = {c.chapter_id: c.name for c in chapters}
     archived: dict[int, bool] = {}
-    for i, chapter in enumerate(chapters, 1):
-        cid = chapter.chapter_id
-        if catalog.has_chapter(storage, cid):
-            archived[cid] = True
-            print(f"  [{i}/{len(chapters)}] {chapter.name}: already archived")
-            continue
-        try:
-            with tempfile.TemporaryDirectory(prefix="catalog-") as tmp:
-                pages_dir = Path(tmp) / "pages"
-                meta = mangaplus.download_chapter(
-                    viewer_url(cid), pages_dir, delay=delay, client=client
-                )
-                catalog.store_chapter(storage, cid, pages_dir, meta, viewer_url(cid))
-            archived[cid] = True
-            print(f"  [{i}/{len(chapters)}] {chapter.name}: {meta.page_count} pages ✓")
-        except SourceError as e:
-            archived[cid] = False
-            print(f"  [{i}/{len(chapters)}] {chapter.name}: SKIPPED — {e}")
+    total = len(chapters)
+    done = 0
+
+    # Results are consumed on the main thread as they complete, so
+    # printing and the counters need no lock.
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="catalog") as pool:
+        futures = [
+            pool.submit(_archive_chapter, storage, secret, client.language, ch, delay)
+            for ch in chapters
+        ]
+        for future in as_completed(futures):
+            cid, outcome, info = future.result()
+            done += 1
+            archived[cid] = outcome != "error"
+            _report(done, total, names[cid], outcome, info)
 
     # Preserve the first-download date across re-runs; only stamp it once.
     existing = catalog.read_title(storage, title_id) or {}
@@ -165,9 +226,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--delay", type=float, default=0.3,
-        help="Minimum seconds between page-request starts (default: %(default)s)",
+        help="Minimum seconds between page-request starts, per chapter (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--workers", type=int, default=4,
+        help="Chapters downloaded in parallel (default: %(default)s). Each still "
+             "fetches its pages concurrently, so total load is roughly workers×6.",
     )
     args = parser.parse_args(argv)
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     settings = get_settings()
     storage = build_storage(settings)
@@ -190,7 +258,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for title_id in title_ids:
             record = _build_title(
-                storage, client, title_id, limit=args.limit, delay=args.delay
+                storage, client, title_id,
+                limit=args.limit, delay=args.delay, workers=args.workers,
             )
             done = sum(1 for c in record["chapters"] if c["archived"])
             by_id[record["title_id"]] = {
