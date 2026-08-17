@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
             name = entry.get("name", str(tid))
             print(f"\n[{i}/{len(todo)}] title {tid}  {name}")
             try:
-                record = build_catalog._build_title(  # noqa: SLF001 — sibling script
+                record = build_catalog.build_title(
                     storage, client, tid,
                     limit=None, delay=args.delay, workers=args.workers,
                 )

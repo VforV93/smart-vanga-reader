@@ -140,7 +140,7 @@ def _report(done: int, total: int, name: str, outcome: str, detail: object) -> N
         print(f"  [{done}/{total}] {name}: SKIPPED — {detail}")
 
 
-def _build_title(
+def build_title(
     storage: Storage,
     client: MangaPlusClient,
     title_id: int,
@@ -149,6 +149,12 @@ def _build_title(
     delay: float,
     workers: int,
 ) -> dict:
+    """Archive one title's chapters and write its catalog record.
+
+    Public because ``download_remaining.py`` drives it over a list of
+    titles; returns the stored record (chapters, status, dates) so a
+    caller can update its own bookkeeping.
+    """
     detail = client.title_detail(title_id)
     chapters = detail.chapters[:limit] if limit else detail.chapters
     print(
@@ -257,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     by_id = {t["title_id"]: t for t in index}
     try:
         for title_id in title_ids:
-            record = _build_title(
+            record = build_title(
                 storage, client, title_id,
                 limit=args.limit, delay=args.delay, workers=args.workers,
             )
