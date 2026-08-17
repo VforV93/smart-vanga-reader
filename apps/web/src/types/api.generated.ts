@@ -247,6 +247,13 @@ export interface components {
             chapter_count: number;
             /** Archived Count */
             archived_count: number;
+            /**
+             * Status
+             * @default unknown
+             */
+            status: string;
+            /** Downloaded At */
+            downloaded_at?: string | null;
         };
         /** ChapterMeta */
         ChapterMeta: {

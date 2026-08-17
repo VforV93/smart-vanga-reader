@@ -574,6 +574,26 @@ class TestClientEndpoints:
         assert len(detail.chapters) == 1
         assert detail.title.language == "eng"
 
+    @pytest.mark.parametrize(
+        "release_schedule,expected",
+        [(2, "ongoing"), (8, "completed"), (9, "one-shot"), (10, "hiatus"),
+         (0, "unknown"), (99, "unknown")],
+    )
+    def test_title_detail_maps_release_schedule_to_status(
+        self, fake_transport, release_schedule, expected
+    ):
+        # title_detail_view (field 8) with titleLabels (field 32) →
+        # releaseSchedule (field 1). No title needed for a status check.
+        view = enc_msg(32, enc_int(1, release_schedule))
+        body = enc_msg(1, enc_msg(8, view))
+        fake_transport([register_response("a"), body])
+        assert MangaPlusClient().title_detail(1).status == expected
+
+    def test_status_defaults_to_unknown_without_labels(self, fake_transport):
+        body = enc_msg(1, enc_msg(8, enc_msg(1, enc_int(1, 5))))  # title only
+        fake_transport([register_response("a"), body])
+        assert MangaPlusClient().title_detail(5).status == "unknown"
+
     def test_title_detail_surfaces_language_siblings(self, fake_transport):
         # A title_detail_view (field 8) carrying titleLanguages (field 27):
         # each is {title_id=1, language=2}. English omits the language.

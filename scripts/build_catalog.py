@@ -27,6 +27,7 @@ import argparse
 import logging
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from svr_api import catalog
@@ -114,6 +115,10 @@ def _build_title(
             archived[cid] = False
             print(f"  [{i}/{len(chapters)}] {chapter.name}: SKIPPED — {e}")
 
+    # Preserve the first-download date across re-runs; only stamp it once.
+    existing = catalog.read_title(storage, title_id) or {}
+    downloaded_at = existing.get("downloaded_at") or _now_iso()
+
     record = {
         "title_id": detail.title.title_id,
         "name": detail.title.name,
@@ -122,11 +127,22 @@ def _build_title(
         "portrait_image_url": detail.title.portrait_image_url,
         "overview": detail.overview,
         "region_code": detail.region_code,
+        # Publishing status from MangaPlus: ongoing / completed / hiatus /
+        # one-shot. Worth recording because it decides whether this title
+        # ever needs re-running: a completed series is done, an ongoing one
+        # grows new chapters.
+        "status": detail.status,
+        "downloaded_at": downloaded_at,
+        "updated_at": _now_iso(),
         "chapters": [_chapter_record(c, archived.get(c.chapter_id, False))
                      for c in detail.chapters],
     }
     catalog.write_title(storage, record)
     return record
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -184,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
                 "portrait_image_url": record["portrait_image_url"],
                 "chapter_count": len(record["chapters"]),
                 "archived_count": done,
+                "status": record["status"],
+                "downloaded_at": record["downloaded_at"],
             }
     finally:
         # Persist the index even if a later title fails, so a resumed run

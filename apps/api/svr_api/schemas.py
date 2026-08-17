@@ -95,6 +95,11 @@ class CatalogTitle(BaseModel):
     portrait_image_url: str | None = None
     chapter_count: int
     archived_count: int
+    # Publishing status (ongoing / completed / …) and when this title was
+    # first archived. Optional so an index written before these existed
+    # still loads.
+    status: str = "unknown"
+    downloaded_at: str | None = None
 
 
 class CatalogResponse(BaseModel):

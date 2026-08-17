@@ -83,6 +83,22 @@ _ACTION_GEOIP_BLOCKING = 3
 # than hiding chapters that would have worked.
 CHAPTER_TYPE_SUBSCRIPTION = 3
 
+# TitleLabels.releaseSchedule → a friendly publishing status. The enum
+# (measured against the live service) runs DISABLED=0, then a run of
+# cadences (EVERYDAY..OTHER = 1..7) that all mean "still running", then
+# COMPLETED=8, ONE_SHOT=9, HIATUS=10. Anything unrecognised is "unknown"
+# rather than guessed. Note this is MangaPlus's *publishing* state, which
+# can read "completed" for a series they have finished serving even if the
+# original still runs elsewhere.
+RELEASE_SCHEDULE_STATUS: dict[int, str] = {
+    0: "unknown",
+    1: "ongoing", 2: "ongoing", 3: "ongoing", 4: "ongoing",
+    5: "ongoing", 6: "ongoing", 7: "ongoing",
+    8: "completed",
+    9: "one-shot",
+    10: "hiatus",
+}
+
 
 class MangaPlusApiError(SourceError):
     """The API answered with an error popup instead of a payload.
@@ -155,6 +171,10 @@ class TitleDetail:
     chapters: list[ChapterRef]
     region_code: str | None
     viewing_period_description: str | None
+    # Publishing status: "ongoing" | "completed" | "one-shot" | "hiatus"
+    # | "unknown". From MangaPlus's release schedule — see
+    # RELEASE_SCHEDULE_STATUS.
+    status: str = "unknown"
     # Every language this series exists in, including itself. Empty for a
     # title MangaPlus lists no siblings for.
     language_titles: list[LanguageTitle] = field(default_factory=list)
@@ -425,6 +445,9 @@ class MangaPlusClient:
             chapters=[_chapter_ref(c) for c in view.get("chapters", [])],
             region_code=view.get("region_code"),
             viewing_period_description=view.get("viewing_period_description"),
+            status=RELEASE_SCHEDULE_STATUS.get(
+                view.get("title_labels", {}).get("release_schedule", 0), "unknown"
+            ),
             language_titles=[
                 LanguageTitle(
                     language=proto.LANGUAGE_CODES.get(tl.get("language", 0), "unknown"),

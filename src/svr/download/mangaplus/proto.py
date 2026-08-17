@@ -194,12 +194,20 @@ TITLE_LANGUAGES: Schema = {
     2: F("language", "int"),
 }
 
+# TitleLabels.releaseSchedule — the series' publishing cadence, which is
+# also how MangaPlus signals completed / one-shot / hiatus. See
+# RELEASE_SCHEDULE_STATUS in client.py for the value mapping.
+TITLE_LABELS: Schema = {
+    1: F("release_schedule", "int"),
+}
+
 TITLE_DETAIL_VIEW: Schema = {
     1: F("title", "msg", TITLE),
     3: F("overview", "str"),
     7: F("viewing_period_description", "str"),
     27: F("title_languages", "msg", TITLE_LANGUAGES, repeated=True),
     30: F("region_code", "str"),
+    32: F("title_labels", "msg", TITLE_LABELS),
     35: F("is_first_time_free", "bool"),
     38: F("chapters", "msg", CHAPTER, repeated=True),
 }
