@@ -155,7 +155,7 @@ smart-vanga-reader/
 ├── src/svr/                    # ← EXISTING, unchanged in this phase
 │   ├── download/
 │   │   ├── mha.py              # existing
-│   │   └── mangakatana.py      # NEW (§6.1)
+│   │   └── mangakatana/        # NEW (§6.1) — download.py + browse.py
 │   ├── detect/
 │   ├── reader/                 # ← cli.py updated: new _WEB_DIR path (§6.3)
 │   └── ...
@@ -191,8 +191,15 @@ smart-vanga-reader/
 | `GET`  | `/chapters/{id}/manifest` | Reader manifest | `200 Manifest` | `404`, `409 not_ready` |
 | `GET`  | `/chapters/{id}/pages/{file}` | Page image | `200 image/*` | `404` |
 | `GET`  | `/healthz` | Liveness (for dev) | `200 {status:"ok"}` | — |
+| `GET`  | `/search` | Find MangaPlus series | `200 SearchResponse` | `503 source_unreachable`, `429` |
+| `GET`  | `/titles/{titleId}/chapters` | MangaPlus chapter list | `200 TitleChaptersResponse` | `404`, `429` |
+| `GET`  | `/search/katana` | Find MangaKatana series | `200 KatanaSearchResponse` | `503 source_unreachable`, `429` |
+| `GET`  | `/titles/katana/{slug}/chapters` | MangaKatana chapter list | `200 KatanaTitleChaptersResponse` | `404`, `503`, `429` |
+| `GET`  | `/catalog` | Pre-built series held in storage | `200 CatalogResponse` | `429` |
 
-Deliberately omitted: list-chapters, delete-chapter, retry-endpoint. Retry is implicit: `POST /chapters` on a `failed` job triggers a rerun (see §4.9).
+Deliberately omitted: delete-chapter, retry-endpoint. Retry is implicit: `POST /chapters` on a `failed` job triggers a rerun (see §4.9).
+
+**Both sources are browsable.** The original design had MangaKatana arrive only as a pasted chapter URL; discovery is now behind the API for both, in two independent route pairs. MangaPlus is keyed by an integer `titleId` and answered from a cached title catalogue; MangaKatana is keyed by a string `slug` and scraped from the site's server-rendered HTML, since it publishes no API at all. They stay separate rather than merged because neither carries the other's metadata — the single field they share on purpose is `viewer_url`, which is what the client POSTs to `/chapters`, so the submit path is identical whichever group a chapter came from. Pasting a MangaKatana URL still works and always did.
 
 ### 4.2 Pydantic models
 
@@ -612,6 +619,8 @@ def _validate_mangakatana_path(path: str) -> None:
 
 If the check is wrong we get honest `400`s (fast to fix) instead of confusing download failures. Trade-off vs. accepting anything on `mangakatana.com`: the up-front check gives a much better UX at the cost of some rigidity. If we start seeing false negatives with real chapter URLs, loosen or drop the regex.
 
+Since MangaKatana became browsable (§4.1), most of these URLs are no longer pasted — `GET /titles/katana/{slug}/chapters` hands them back verbatim from the site's own hrefs, which is exactly the shape this regex accepts. That makes the validator a check on pasted input rather than the only gate, and gives it a second job: a browse result the regex would refuse is a signal the site changed its URL shape, so the scraper drops such links rather than listing chapters that could never be submitted.
+
 ### 4.11 Restart recovery
 
 On `lifespan` startup, `registry.load_from_disk()`:
@@ -866,9 +875,17 @@ This keeps the frontend origin-relative (`fetch("/chapters", …)`) and avoids C
 
 ## 6. Required new code in `svr`
 
-### 6.1 MangaKatana connector (`svr/download/mangakatana.py`)
+### 6.1 MangaKatana connector (`svr/download/mangakatana/`)
 
-Genuinely new — the existing `svr/download/mha.py` is for a different site. Contract:
+Genuinely new — the existing `svr/download/mha.py` is for a different site. The
+package splits into `download.py` (chapter download, below) and `browse.py`
+(search + book-page scrapers behind the `/search/katana` and
+`/titles/katana/{slug}/chapters` routes). One browse-side contract worth knowing:
+the source's search page names no author, so `/search/katana` returns instantly
+with empty `author` fields and the server fills the top results' authors into its
+cache a few seconds later from the site's search-suggestion endpoint — clients
+that want them refetch the same query once or twice (the webapp does exactly
+that). Download contract:
 
 ```python
 def download_chapter(

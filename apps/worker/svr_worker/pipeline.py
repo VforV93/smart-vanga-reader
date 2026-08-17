@@ -45,6 +45,7 @@ import contextlib
 import logging
 import shutil
 import traceback
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -61,11 +62,15 @@ from svr_api.storage import Storage
 
 from svr.detect.base import Predictor
 from svr.download import base as source
-from svr.download import mangaplus
+from svr.download import mangakatana, mangaplus
 from svr.reader.manifest import PAGE_SUFFIXES
 from svr_worker.client import ApiClient
 
 logger = logging.getLogger(__name__)
+
+# What every connector's entry point looks like, as far as this module
+# cares: (url, out_dir, *, concurrency, on_progress) -> ChapterMeta.
+Downloader = Callable[..., source.ChapterMeta]
 
 
 async def run_job(
@@ -190,6 +195,27 @@ async def _fetch_from_catalog(
     return meta
 
 
+def _downloader_for(source_url: str) -> Downloader:
+    """Pick the connector that owns this URL.
+
+    Dispatch is by *recognition*, not by a host table: each connector
+    already decides what it accepts in its own URL parser, and duplicating
+    that here is how the two drift apart. MangaPlus is tried first because
+    it is the browsable default; anything it disowns goes to MangaKatana,
+    whose parser rejects a URL that is neither — and that rejection is the
+    ``invalid_url`` the caller reports, raised from the connector rather
+    than invented here.
+
+    The two ``download_chapter`` functions take the same arguments by
+    design, so the caller does not branch on which one it got.
+    """
+    try:
+        mangaplus.parse_viewer_url(source_url)
+    except source.InvalidUrlError:
+        return mangakatana.download_chapter
+    return mangaplus.download_chapter
+
+
 async def _do_download(
     job_id: str,
     source_url: str,
@@ -238,7 +264,7 @@ async def _do_download(
     meta = await _fetch_from_catalog(source_url, pages_dir, storage, client, job_id)
     if meta is None:
         meta = await asyncio.to_thread(
-            mangaplus.download_chapter,
+            _downloader_for(source_url),
             source_url,
             pages_dir,
             concurrency=concurrency,

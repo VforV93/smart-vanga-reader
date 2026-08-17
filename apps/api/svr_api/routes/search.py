@@ -1,19 +1,29 @@
-"""GET /search and GET /titles/{titleId}/chapters — browsing MangaPlus.
+"""Browse endpoints — two independent source groups.
 
-This is the half of the product MangaKatana never needed: chapters used
-to arrive as a pasted URL, so the API only ever had to validate one.
-MangaPlus is browsed instead, which puts discovery behind the API.
+Discovery used to live outside the API entirely: a chapter arrived as a
+pasted MangaKatana URL and all the API had to do was validate one. Both
+sources are now browsable here, each with its own pair of routes, because
+they identify a series differently and share no metadata worth merging:
+
+* **MangaPlus** — ``/search`` and ``/titles/{titleId}/chapters``, keyed by
+  an integer title id.
+* **MangaKatana** — ``/search/katana`` and
+  ``/titles/katana/{slug}/chapters``, keyed by a string slug. Pasting a
+  MangaKatana chapter URL into ``POST /chapters`` still works and always
+  did; these routes just mean nobody has to.
 
 **Where the work happens.** ``/search`` is answered entirely from the
 in-process title catalogue (see
 :mod:`svr.download.mangaplus.catalogue`) — no upstream call unless the
 cached copy has aged past its TTL. ``/titles/{id}/chapters`` always calls
 upstream, because a chapter list changes weekly and is far too large to
-hold for every series.
+hold for every series. The MangaKatana pair has no catalogue to consult:
+the source publishes no API, so both routes scrape a page and lean on the
+short TTL cache inside :class:`~svr.download.mangakatana.KatanaBrowser`
+to absorb the search box's debounce repeats.
 
-Both connectors' URLs stay valid at ``POST /chapters``; only discovery is
-MangaPlus-specific. Reverting the product to pasted MangaKatana links
-means not calling these routes, not removing them.
+Every route here shares one rate-limit budget — see
+:func:`_enforce_rate_limit`.
 """
 
 from __future__ import annotations
@@ -21,9 +31,10 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Path, Query, Request
 
-from svr.download.base import SourceError
+from svr.download.base import ChapterNotFoundError, SourceError
+from svr.download.mangakatana import KatanaBrowser, KatanaChapter, KatanaTitle
 from svr.download.mangaplus import (
     MangaPlusClient,
     TitleCatalogue,
@@ -37,6 +48,10 @@ from svr_api.schemas import (
     CatalogResponse,
     CatalogTitle,
     ChapterSummary,
+    KatanaChapterSummary,
+    KatanaSearchResponse,
+    KatanaTitleChaptersResponse,
+    KatanaTitleSummary,
     SearchResponse,
     TitleChaptersResponse,
     TitleSummary,
@@ -45,6 +60,11 @@ from svr_api.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["search"])
+
+# What a MangaKatana series slug may contain — the site's own shape,
+# "name-words.{id}". Enforced at the path so a hand-crafted slug cannot
+# be formatted into a URL pointing somewhere else.
+_SLUG_PATTERN = r"^[a-z0-9._-]+$"
 
 
 @router.get("/search", response_model=SearchResponse)
@@ -107,6 +127,70 @@ async def search_titles(
         ]
 
     return SearchResponse(query=q, titles=titles[:limit])
+
+
+@router.get("/search/katana", response_model=KatanaSearchResponse)
+async def search_katana(
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=100, description="Series name"),
+) -> KatanaSearchResponse:
+    """Find MangaKatana series by name.
+
+    Every call is a scrape of the source's search page, so unlike
+    ``/search`` there is no local catalogue to fall back on — an
+    unreachable source is a 503, not a degraded result. Repeat queries
+    inside the browser's TTL are served from memory, which is what keeps
+    a debounced search box from being one request per keystroke.
+    """
+    browser: KatanaBrowser = request.app.state.katana
+    _enforce_rate_limit(request)
+
+    try:
+        titles = await asyncio.to_thread(browser.search, q)
+    except SourceError as e:
+        logger.warning("search.katana_failed q=%s %s", q, e)
+        raise _katana_unreachable() from e
+
+    limit = request.app.state.settings.search_limit
+    return KatanaSearchResponse(
+        query=q, titles=[_katana_title_summary(t) for t in titles[:limit]]
+    )
+
+
+@router.get(
+    "/titles/katana/{slug}/chapters", response_model=KatanaTitleChaptersResponse
+)
+async def list_katana_chapters(
+    request: Request,
+    slug: str = Path(..., pattern=_SLUG_PATTERN, max_length=200),
+) -> KatanaTitleChaptersResponse:
+    """Every chapter of a MangaKatana series, oldest first.
+
+    Declared ahead of ``/titles/{title_id}/chapters`` so the two are
+    matched in the intended order. They cannot actually collide — this
+    path has one more segment, and the other's ``title_id`` is an int —
+    but the order costs nothing and stops a later signature change from
+    quietly swallowing this route.
+    """
+    browser: KatanaBrowser = request.app.state.katana
+    _enforce_rate_limit(request)
+
+    try:
+        detail = await asyncio.to_thread(browser.title_detail, slug)
+    except ChapterNotFoundError as e:
+        logger.warning("chapters.katana_not_found slug=%s %s", slug, e)
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "chapter_not_found", "message": str(e)},
+        ) from e
+    except SourceError as e:
+        logger.warning("chapters.katana_failed slug=%s %s", slug, e)
+        raise _katana_unreachable() from e
+
+    return KatanaTitleChaptersResponse(
+        title=_katana_title_summary(detail.title),
+        chapters=[_katana_chapter_summary(c) for c in detail.chapters],
+    )
 
 
 @router.get("/catalog", response_model=CatalogResponse)
@@ -209,6 +293,12 @@ def _enforce_rate_limit(request: Request) -> None:
 
 
 def _title_summary(title: TitleRef) -> TitleSummary:
+    """A search result straight from upstream.
+
+    ``status`` is left at "unknown" because a :class:`TitleRef` has no
+    publishing state: upstream only reports one on the per-title detail
+    call, so filling it in here would mean one such call per result.
+    """
     return TitleSummary(
         title_id=title.title_id,
         name=title.name,
@@ -223,7 +313,8 @@ def _catalog_title_summary(entry: dict, language: str) -> TitleSummary:
 
     The index carries no language — every catalogued series was built in
     the configured one — so it is filled in from settings rather than
-    left blank.
+    left blank. It does carry the publishing status the builder recorded,
+    which is the only place search gets one: see :func:`_title_summary`.
     """
     return TitleSummary(
         title_id=entry["title_id"],
@@ -231,6 +322,7 @@ def _catalog_title_summary(entry: dict, language: str) -> TitleSummary:
         author=entry.get("author", ""),
         language=language,
         portrait_image_url=entry.get("portrait_image_url"),
+        status=entry.get("status", "unknown"),
     )
 
 
@@ -243,4 +335,35 @@ def _chapter_summary(chapter: ChapterRef) -> ChapterSummary:
         thumbnail_url=chapter.thumbnail_url,
         viewer_url=viewer_url(chapter.chapter_id),
         locked=chapter.locked,
+    )
+
+
+def _katana_unreachable() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={
+            "code": "source_unreachable",
+            "message": "The source is unreachable. Try again in a moment.",
+        },
+        headers={"Retry-After": "10"},
+    )
+
+
+def _katana_title_summary(title: KatanaTitle) -> KatanaTitleSummary:
+    return KatanaTitleSummary(
+        slug=title.slug,
+        name=title.name,
+        cover_url=title.cover_url,
+        author=title.author,
+        status=title.status,
+        latest_chapters=[_katana_chapter_summary(c) for c in title.latest_chapters],
+    )
+
+
+def _katana_chapter_summary(chapter: KatanaChapter) -> KatanaChapterSummary:
+    return KatanaChapterSummary(
+        name=chapter.name,
+        chapter=chapter.chapter,
+        viewer_url=chapter.viewer_url,
+        released_at=chapter.released_at,
     )

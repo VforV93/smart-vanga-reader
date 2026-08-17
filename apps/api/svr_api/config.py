@@ -251,9 +251,9 @@ class Settings(StorageSettings):
         default=60,
         gt=0,
         description=(
-            "Browse requests allowed per IP per window. Covers /search and "
-            "/titles/{id}/chapters together — the latter calls MangaPlus on "
-            "every request, so it needs a ceiling."
+            "Browse requests allowed per IP per window. One bucket covers "
+            "all browse routes — /search, /search/katana, /catalog and both "
+            "chapter-list routes — since each can reach an upstream source."
         ),
     )
     search_rate_window_seconds: int = Field(

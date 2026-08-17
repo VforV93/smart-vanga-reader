@@ -1,5 +1,7 @@
 import type {
   JobStatus,
+  KatanaSearchResponse,
+  KatanaTitleChaptersResponse,
   SearchResponse,
   TitleChaptersResponse,
 } from "@/types/api";
@@ -21,6 +23,19 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Turn a failed response into an {@link ApiError}, preferring the API's
+ * structured `{detail: {code, message}}` body over the bare status line.
+ */
+async function throwApiError(r: Response, fallback: string): Promise<never> {
+  const body = await r.json().catch(() => null);
+  const detail = body?.detail;
+  if (detail && typeof detail === "object") {
+    throw new ApiError(r.status, detail.code, detail.message ?? r.statusText);
+  }
+  throw new ApiError(r.status, undefined, fallback);
+}
+
 export async function submitChapter(url: string): Promise<JobStatus> {
   const r = await fetch("/chapters", {
     method: "POST",
@@ -28,12 +43,7 @@ export async function submitChapter(url: string): Promise<JobStatus> {
     body: JSON.stringify({ url }),
   });
   if (!r.ok) {
-    const body = await r.json().catch(() => null);
-    const detail = body?.detail;
-    if (detail && typeof detail === "object") {
-      throw new ApiError(r.status, detail.code, detail.message ?? r.statusText);
-    }
-    throw new ApiError(r.status, undefined, `POST /chapters failed: ${r.statusText}`);
+    await throwApiError(r, `POST /chapters failed: ${r.statusText}`);
   }
   return (await r.json()) as JobStatus;
 }
@@ -51,12 +61,7 @@ export async function searchTitles(
 ): Promise<SearchResponse> {
   const r = await fetch(`/search?q=${encodeURIComponent(query)}`, { signal });
   if (!r.ok) {
-    const body = await r.json().catch(() => null);
-    const detail = body?.detail;
-    if (detail && typeof detail === "object") {
-      throw new ApiError(r.status, detail.code, detail.message ?? r.statusText);
-    }
-    throw new ApiError(r.status, undefined, `Search failed: ${r.statusText}`);
+    await throwApiError(r, `Search failed: ${r.statusText}`);
   }
   return (await r.json()) as SearchResponse;
 }
@@ -68,18 +73,50 @@ export async function getTitleChapters(
 ): Promise<TitleChaptersResponse> {
   const r = await fetch(`/titles/${titleId}/chapters`, { signal });
   if (!r.ok) {
-    const body = await r.json().catch(() => null);
-    const detail = body?.detail;
-    if (detail && typeof detail === "object") {
-      throw new ApiError(r.status, detail.code, detail.message ?? r.statusText);
-    }
-    throw new ApiError(
-      r.status,
-      undefined,
-      `Could not load chapters: ${r.statusText}`
-    );
+    await throwApiError(r, `Could not load chapters: ${r.statusText}`);
   }
   return (await r.json()) as TitleChaptersResponse;
+}
+
+/**
+ * Search MangaKatana series by name.
+ *
+ * Every call is a live scrape upstream — there is no local catalogue
+ * behind this one — so a source outage surfaces as a 503 that the
+ * caller is expected to show without taking the rest of the page down.
+ */
+export async function searchKatanaTitles(
+  query: string,
+  signal?: AbortSignal
+): Promise<KatanaSearchResponse> {
+  const r = await fetch(`/search/katana?q=${encodeURIComponent(query)}`, {
+    signal,
+  });
+  if (!r.ok) {
+    await throwApiError(r, `MangaKatana search failed: ${r.statusText}`);
+  }
+  return (await r.json()) as KatanaSearchResponse;
+}
+
+/**
+ * Every chapter of a MangaKatana series, oldest first.
+ *
+ * The slug comes from a search result, but the site resolves series by
+ * numeric id, so the response may carry a different one — use the slug
+ * it returns rather than the one that was asked for.
+ */
+export async function getKatanaTitleChapters(
+  slug: string,
+  signal?: AbortSignal
+): Promise<KatanaTitleChaptersResponse> {
+  const r = await fetch(
+    `/titles/katana/${encodeURIComponent(slug)}/chapters`,
+    { signal }
+  );
+  if (!r.ok) {
+    await throwApiError(r, `Could not load chapters: ${r.statusText}`);
+  }
+  return (await r.json()) as KatanaTitleChaptersResponse;
 }
 
 export async function getJob(jobId: string): Promise<JobStatus> {

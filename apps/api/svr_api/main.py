@@ -29,6 +29,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from svr.download.mangakatana import KatanaBrowser
 from svr.download.mangaplus import MangaPlusClient, TitleCatalogue
 from svr_api import catalog
 from svr_api.config import Settings, get_settings
@@ -114,6 +115,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.catalog_index = catalog.CatalogIndex(
         storage, ttl_seconds=settings.catalog_index_ttl_seconds
     )
+    # Browsing MangaKatana. Nothing to warm — the source has no title
+    # list to download, only pages to scrape on demand — so this is a
+    # pooled session, the TTL caches that absorb repeat queries, and one
+    # worker thread filling in authors after the fact. That thread is why
+    # shutdown has to close this.
+    app.state.katana = KatanaBrowser()
     # Warm off the event loop, and never block startup on it: a
     # third-party outage must not stop the API from serving cached
     # chapters. A failed warm just means the first search pays the fetch.
@@ -133,6 +140,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         with suppress(asyncio.CancelledError, Exception):
             await warmup
     app.state.mangaplus.close()
+    app.state.katana.close()
     logger.info("api.shutdown")
 
 

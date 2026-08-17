@@ -41,6 +41,11 @@ class TitleSummary(BaseModel):
     author: str
     language: str  # MangaPlus language code, e.g. "eng"
     portrait_image_url: str | None = None
+    # Same vocabulary as CatalogTitle.status and KatanaTitleSummary.status.
+    # Only the catalog knows it: upstream's title list carries no
+    # publishing state, so a search result we do not hold locally stays
+    # "unknown" rather than costing a per-title upstream call to fill in.
+    status: str = "unknown"
 
 
 class SearchResponse(BaseModel):
@@ -81,6 +86,51 @@ class TitleChaptersResponse(BaseModel):
     # True when this list was served from the pre-built catalog rather
     # than fetched live from the source.
     from_catalog: bool = False
+
+
+# ── Search (MangaKatana) ─────────────────────────────────────────────────
+
+
+class KatanaChapterSummary(BaseModel):
+    """One MangaKatana chapter, ready to submit.
+
+    ``viewer_url`` is the site's own chapter href, accepted verbatim by
+    ``POST /chapters`` — same contract as :class:`ChapterSummary`.
+    """
+
+    name: str  # the site's own label, e.g. "Chapter 1190: Wailing Void"
+    chapter: str  # the number out of the URL — opaque, may be "1053.4"
+    viewer_url: str
+    # The site's own update date as written, e.g. "Aug-07-2026".
+    released_at: str | None = None
+
+
+class KatanaTitleSummary(BaseModel):
+    """One MangaKatana series in a search result."""
+
+    slug: str  # e.g. "one-piece.49"; series ids are slugs, not ints
+    name: str
+    cover_url: str | None = None
+    # Authors and artists joined with ", ", as in TitleSummary.author.
+    # Often empty on a fresh search — the source's search page names no
+    # author — and filled in server-side a few seconds later, which is why
+    # the frontend refetches a search once or twice. Chapter-list
+    # responses always carry it.
+    author: str = ""
+    # Same vocabulary as CatalogTitle.status, so one renderer covers both.
+    status: str = "unknown"
+    # The newest chapters the search page shows — up to 3, newest first.
+    latest_chapters: list[KatanaChapterSummary] = []
+
+
+class KatanaSearchResponse(BaseModel):
+    query: str
+    titles: list[KatanaTitleSummary]
+
+
+class KatanaTitleChaptersResponse(BaseModel):
+    title: KatanaTitleSummary
+    chapters: list[KatanaChapterSummary]  # oldest first, matching MangaPlus
 
 
 # ── Catalog (§ pre-built series held in storage) ─────────────────────────
