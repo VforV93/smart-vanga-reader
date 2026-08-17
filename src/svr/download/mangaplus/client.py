@@ -181,12 +181,17 @@ class MangaPlusClient:
         *,
         language: str = "eng",
         device_id: str | None = None,
+        secret: str | None = None,
         timeout: float = 30.0,
     ) -> None:
         self.language = language
         self.timeout = timeout
         self._device_id = device_id or str(uuid.uuid4())
-        self._secret: str | None = None
+        # A known secret skips registration entirely. This is how an
+        # already-entitled device identity (e.g. one that bought a
+        # subscription) is reused: registering would mint a fresh,
+        # unentitled secret and throw the entitlement away.
+        self._secret: str | None = secret
         self._lock = threading.Lock()
         self._session = new_session(
             {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}
