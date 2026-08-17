@@ -4,6 +4,14 @@ import { FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
+/**
+ * Paste-a-URL entry, superseded by {@link MangaSearch}.
+ *
+ * Currently unrendered and kept deliberately: it is the front end of the
+ * MangaKatana path, which the API still accepts (both hosts remain in
+ * `SVR_ALLOWED_HOSTS`). Dropping it back into `home.tsx` in place of
+ * `MangaSearch` restores the old flow without touching the backend.
+ */
 interface UrlFormProps {
   disabled: boolean;
   error: string | null;

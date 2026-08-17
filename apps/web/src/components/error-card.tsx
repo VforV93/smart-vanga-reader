@@ -37,9 +37,9 @@ export function ErrorCard({ error, jobId }: ErrorCardProps) {
 function friendlyTitle(code: JobError["code"]): string {
   switch (code) {
     case "invalid_url":
-      return "That URL isn't a MangaKatana chapter";
+      return "That isn't a chapter link we recognise";
     case "source_unreachable":
-      return "Couldn't reach MangaKatana";
+      return "Couldn't reach MANGA Plus";
     case "chapter_not_found":
       return "Chapter not found";
     case "download_failed":

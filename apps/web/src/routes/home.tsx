@@ -4,8 +4,8 @@ import { useNavigate } from "react-router-dom";
 import { ErrorCard } from "@/components/error-card";
 import { HelpPanel } from "@/components/help-panel";
 import { JobStatusCard } from "@/components/job-status-card";
+import { MangaSearch } from "@/components/manga-search";
 import { RecentChapters } from "@/components/recent-chapters";
-import { UrlForm } from "@/components/url-form";
 import { ApiError, submitChapter } from "@/lib/api";
 import type { JobError } from "@/types/api";
 
@@ -22,6 +22,8 @@ export function HomePage() {
 
   const submit = useCallback(
     async (url: string) => {
+      // `url` comes from a chapter row's `viewer_url`, so it is already
+      // in the shape POST /chapters validates.
       setInlineError(null);
       setPhase({ kind: "submitting" });
       try {
@@ -69,11 +71,13 @@ export function HomePage() {
       <main className="grid flex-1 place-items-center px-4">
         <div className="w-full max-w-2xl space-y-8">
           <Hero />
-          <UrlForm
+          <MangaSearch
             disabled={phase.kind === "submitting" || phase.kind === "running"}
-            error={inlineError}
-            onSubmit={submit}
+            onSelectChapter={submit}
           />
+          {inlineError && (
+            <p className="text-sm text-destructive">{inlineError}</p>
+          )}
           {phase.kind === "running" && (
             <JobStatusCard
               jobId={phase.jobId}
@@ -113,7 +117,7 @@ function Hero() {
   return (
     <div className="space-y-3 text-center">
       <div className="flex items-center justify-center gap-3 text-3xl font-bold tracking-tight sm:text-4xl">
-        <span>Paste</span>
+        <span>Search</span>
         <MangaArrow />
         <span>Breathe</span>
         <MangaArrow />
@@ -163,7 +167,7 @@ function MangaArrow() {
 function Footer() {
   return (
     <footer className="px-6 py-4 text-center text-xs text-muted-foreground/70">
-      Reader supports mangakatana.com chapter URLs only.
+      Series and chapters from MANGA Plus by SHUEISHA.
     </footer>
   );
 }

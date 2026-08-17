@@ -25,6 +25,12 @@ export type TextBox = S["TextBox"];
 export type Box = S["Box"];
 export type CreateChapterRequest = S["CreateChapterRequest"];
 
+/* Browsing MangaPlus: search → chapter list → submit. */
+export type TitleSummary = S["TitleSummary"];
+export type SearchResponse = S["SearchResponse"];
+export type ChapterSummary = S["ChapterSummary"];
+export type TitleChaptersResponse = S["TitleChaptersResponse"];
+
 /** ErrorCode is a Literal union in schemas.py — extract it for JobError. */
 export type ErrorCode = JobError["code"];
 
