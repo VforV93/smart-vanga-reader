@@ -1,0 +1,491 @@
+"""Tests for the MangaPlus connector.
+
+Two kinds of coverage here:
+
+* **Frozen real responses.** ``tests/fixtures/mangaplus_*.bin`` are raw
+  protobuf bodies captured from the live API — metadata only, no page
+  artwork. They pin the decoder against the wire format as it actually
+  is, which is the part most likely to drift.
+* **Synthetic messages.** Error handling, device rotation and the
+  catalogue are driven with hand-built protobuf so a test can produce a
+  ``GEOIP_BLOCKING`` or ``UNAUTHORIZED`` response on demand — neither is
+  reproducible against the live service.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from svr.download.base import InvalidUrlError, SourceUnreachableError
+from svr.download.mangaplus import client as client_mod
+from svr.download.mangaplus import proto
+from svr.download.mangaplus.catalogue import TitleCatalogue
+from svr.download.mangaplus.client import (
+    MangaPlusApiError,
+    MangaPlusClient,
+    RegionBlockedError,
+    TitleRef,
+)
+from svr.download.mangaplus.download import (
+    decrypt_image,
+    normalize_chapter_name,
+    parse_viewer_url,
+    viewer_url,
+)
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _fixture(name: str) -> bytes:
+    return (_FIXTURES / f"mangaplus_{name}.bin").read_bytes()
+
+
+# ── a minimal protobuf encoder, for building synthetic responses ─────────
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _tag(field: int, wire: int) -> bytes:
+    return _varint(field << 3 | wire)
+
+
+def enc_msg(field: int, payload: bytes) -> bytes:
+    return _tag(field, 2) + _varint(len(payload)) + payload
+
+
+def enc_str(field: int, value: str) -> bytes:
+    return enc_msg(field, value.encode())
+
+
+def enc_int(field: int, value: int) -> bytes:
+    return _tag(field, 0) + _varint(value)
+
+
+def error_response(action: int, subject: str = "Nope", body: str = "no") -> bytes:
+    popup = enc_str(1, subject) + enc_str(2, body)
+    err = enc_int(1, action) + enc_msg(2, popup)
+    return enc_msg(2, err)
+
+
+def register_response(secret: str) -> bytes:
+    return enc_msg(1, enc_msg(2, enc_str(1, secret)))
+
+
+# ── decoder ──────────────────────────────────────────────────────────────
+
+
+class TestProtoDecode:
+    def test_reads_scalars_and_nesting(self):
+        schema = {
+            1: proto.F("n", "int"),
+            2: proto.F("s", "str"),
+            3: proto.F("flag", "bool"),
+            4: proto.F("inner", "msg", {1: proto.F("x", "int")}),
+        }
+        data = enc_int(1, 300) + enc_str(2, "hi") + enc_int(3, 1) + enc_msg(
+            4, enc_int(1, 7)
+        )
+        assert proto.decode(data, schema) == {
+            "n": 300,
+            "s": "hi",
+            "flag": True,
+            "inner": {"x": 7},
+        }
+
+    def test_repeated_fields_collect_in_order(self):
+        schema = {1: proto.F("items", "msg", {1: proto.F("v", "int")}, repeated=True)}
+        data = b"".join(enc_msg(1, enc_int(1, v)) for v in (1, 2, 3))
+        assert proto.decode(data, schema) == {"items": [{"v": 1}, {"v": 2}, {"v": 3}]}
+
+    def test_repeated_field_is_empty_list_when_absent(self):
+        schema = {1: proto.F("items", "msg", {1: proto.F("v", "int")}, repeated=True)}
+        assert proto.decode(b"", schema) == {"items": []}
+
+    def test_unknown_fields_are_skipped(self):
+        schema = {1: proto.F("keep", "int")}
+        data = enc_int(1, 5) + enc_str(9, "ignored") + enc_int(7, 99)
+        assert proto.decode(data, schema) == {"keep": 5}
+
+    def test_absent_scalar_is_absent_not_defaulted(self):
+        # protobuf omits default values; callers must supply their own.
+        schema = {1: proto.F("n", "int"), 2: proto.F("s", "str")}
+        assert proto.decode(enc_int(1, 4), schema) == {"n": 4}
+
+    def test_truncated_payload_raises(self):
+        with pytest.raises(proto.ProtoError):
+            proto.decode(_tag(1, 2) + _varint(50) + b"short", {1: proto.F("s", "str")})
+
+    def test_packed_repeated_scalar_is_rejected_loudly(self):
+        # We read no packed field; silently dropping one would be worse.
+        schema = {1: proto.F("nums", "int", repeated=True)}
+        with pytest.raises(proto.ProtoError, match="packed"):
+            proto.decode(enc_msg(1, _varint(1) + _varint(2)), schema)
+
+    def test_message_field_needs_a_schema(self):
+        with pytest.raises(ValueError):
+            proto.F("bad", "msg")
+
+
+class TestFrozenResponses:
+    """Decode real captured API bodies."""
+
+    def test_register(self):
+        msg = proto.decode(_fixture("register"), proto.RESPONSE)
+        secret = msg["success"]["registration_data"]["device_secret"]
+        assert len(secret) == 32 and secret.isalnum()
+
+    def test_title_detail(self):
+        msg = proto.decode(_fixture("title_detail"), proto.RESPONSE)
+        view = msg["success"]["title_detail_view"]
+        assert view["title"]["name"] == "Apple to Orange"
+        # A one-shot: exactly one chapter.
+        assert len(view["chapters"]) == 1
+        chapter = view["chapters"][0]
+        assert chapter["chapter_id"] > 0
+        assert chapter["title_id"] == view["title"]["title_id"]
+
+    def test_title_detail_english_has_no_language_field(self):
+        # ENGLISH is enum 0, which protobuf omits. This is the single
+        # easiest thing to get wrong when filtering by language.
+        view = proto.decode(_fixture("title_detail"), proto.RESPONSE)["success"][
+            "title_detail_view"
+        ]
+        assert "language" not in view["title"]
+        assert client_mod._language_of(view["title"]) == "eng"
+
+    def test_manga_viewer_pages(self):
+        msg = proto.decode(_fixture("manga_viewer"), proto.RESPONSE)
+        viewer = msg["success"]["manga_viewer"]
+        pages = [p["manga_page"] for p in viewer["pages"] if "manga_page" in p]
+        assert len(pages) > 10
+        assert all(p["image_url"].startswith("https://") for p in pages)
+        assert all(p["width"] > 0 and p["height"] > 0 for p in pages)
+
+    def test_manga_viewer_pages_are_not_encrypted(self):
+        # Documented as always-encrypted by older write-ups; measured as
+        # never-encrypted. If this ever fails, the XOR path goes live.
+        viewer = proto.decode(_fixture("manga_viewer"), proto.RESPONSE)["success"][
+            "manga_viewer"
+        ]
+        keys = [
+            p["manga_page"].get("encryption_key")
+            for p in viewer["pages"]
+            if "manga_page" in p
+        ]
+        assert not any(keys)
+
+    def test_error_response_decodes_popup(self):
+        msg = proto.decode(_fixture("error"), proto.RESPONSE)
+        assert "success" not in msg
+        popup = msg["error"]["english_popup"]
+        # The unregistered-client response. Alarming text, mundane cause.
+        assert popup["subject"]
+        assert popup["body"]
+
+
+# ── URL handling ─────────────────────────────────────────────────────────
+
+
+class TestViewerUrl:
+    def test_parses_chapter_id(self):
+        assert parse_viewer_url("https://mangaplus.shueisha.co.jp/viewer/1011210") == 1011210
+
+    def test_trailing_slash_and_www(self):
+        assert parse_viewer_url("https://www.mangaplus.shueisha.co.jp/viewer/12/") == 12
+
+    def test_round_trips(self):
+        assert parse_viewer_url(viewer_url(99)) == 99
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "not a url",
+            "ftp://mangaplus.shueisha.co.jp/viewer/1",
+            "https://example.com/viewer/1",
+            "https://mangaplus.shueisha.co.jp/titles/100020",
+            "https://mangaplus.shueisha.co.jp/viewer/",
+            "https://mangaplus.shueisha.co.jp/viewer/abc",
+        ],
+    )
+    def test_rejects(self, url: str):
+        with pytest.raises(InvalidUrlError):
+            parse_viewer_url(url)
+
+
+class TestNormalizeChapterName:
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [("#001", "1"), ("#600", "600"), ("#1190", "1190"), ("  #7 ", "7")],
+    )
+    def test_strips_hash_and_padding(self, raw: str, expected: str):
+        assert normalize_chapter_name(raw) == expected
+
+    @pytest.mark.parametrize("raw", ["One-Shot", "Ex", "#Special"])
+    def test_passes_through_non_numeric(self, raw: str):
+        assert normalize_chapter_name(raw) == raw.strip()
+
+
+class TestDecryptImage:
+    def test_xor_round_trips(self):
+        data = bytes(range(256))
+        key = "0badc0de"
+        assert decrypt_image(decrypt_image(data, key), key) == data
+
+    def test_known_vector(self):
+        assert decrypt_image(b"\x00\x01\x02", "ff") == b"\xff\xfe\xfd"
+
+    def test_empty_key_is_a_no_op(self):
+        assert decrypt_image(b"abc", "") == b"abc"
+
+
+# ── client transport ─────────────────────────────────────────────────────
+
+
+class _FakeResponse:
+    def __init__(self, content: bytes) -> None:
+        self.content = content
+
+    def raise_for_status(self) -> None:
+        pass
+
+
+class _FakeSession:
+    """Replays queued protobuf bodies and records the requests made."""
+
+    def __init__(self, bodies: list[bytes]) -> None:
+        self._bodies = list(bodies)
+        self.calls: list[tuple[str, str, dict]] = []
+        self.closed = False
+
+    def request(self, method: str, url: str, params=None, timeout=None):
+        self.calls.append((method, url, dict(params or {})))
+        if not self._bodies:
+            raise AssertionError(f"unexpected extra request to {url}")
+        return _FakeResponse(self._bodies.pop(0))
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def fake_transport(monkeypatch):
+    """Install a fake session; returns a setter for the queued bodies."""
+    holder: dict[str, _FakeSession] = {}
+
+    def install(bodies: list[bytes]) -> _FakeSession:
+        session = _FakeSession(bodies)
+        holder["session"] = session
+        monkeypatch.setattr(client_mod, "new_session", lambda *a, **k: session)
+        return session
+
+    return install
+
+
+class TestClientAuth:
+    def test_registers_once_and_reuses_the_secret(self, fake_transport):
+        session = fake_transport(
+            [register_response("secret-a"), _fixture("title_detail"),
+             _fixture("title_detail")]
+        )
+        client = MangaPlusClient()
+        client.title_detail(100237)
+        client.title_detail(100237)
+
+        methods = [c[0] for c in session.calls]
+        assert methods == ["PUT", "GET", "GET"]  # one registration only
+        assert all(c[2]["secret"] == "secret-a" for c in session.calls[1:])
+
+    def test_rotates_device_on_unauthorized_and_retries(self, fake_transport):
+        session = fake_transport(
+            [
+                register_response("stale"),
+                error_response(client_mod._ACTION_UNAUTHORIZED),
+                register_response("fresh"),
+                _fixture("title_detail"),
+            ]
+        )
+        client = MangaPlusClient()
+        detail = client.title_detail(100237)
+
+        assert detail.title.name == "Apple to Orange"
+        # Last call carried the new secret, not the rejected one.
+        assert session.calls[-1][2]["secret"] == "fresh"
+
+    def test_gives_up_after_one_rotation(self, fake_transport):
+        fake_transport(
+            [
+                register_response("a"),
+                error_response(client_mod._ACTION_UNAUTHORIZED),
+                register_response("b"),
+                error_response(client_mod._ACTION_UNAUTHORIZED),
+            ]
+        )
+        client = MangaPlusClient()
+        with pytest.raises(MangaPlusApiError):
+            client.title_detail(100237)
+
+    def test_manual_rotation_mints_a_new_identity(self, fake_transport):
+        session = fake_transport([register_response("one"), register_response("two")])
+        client = MangaPlusClient()
+        first = client._ensure_secret()
+        second = client.rotate_device()
+        assert (first, second) == ("one", "two")
+        assert len(session.calls) == 2
+
+    def test_geoip_block_is_a_missing_chapter(self, fake_transport):
+        fake_transport(
+            [register_response("a"), error_response(client_mod._ACTION_GEOIP_BLOCKING)]
+        )
+        client = MangaPlusClient()
+        with pytest.raises(RegionBlockedError):
+            client.chapter_pages(1)
+
+    def test_maintenance_is_unreachable_not_missing(self, fake_transport):
+        fake_transport(
+            [register_response("a"), error_response(client_mod._ACTION_MAINTENANCE)]
+        )
+        client = MangaPlusClient()
+        with pytest.raises(SourceUnreachableError):
+            client.chapter_pages(1)
+
+
+class TestClientEndpoints:
+    def test_chapter_pages_drops_banners_and_ads(self, fake_transport):
+        fake_transport([register_response("a"), _fixture("manga_viewer")])
+        chapter = MangaPlusClient().chapter_pages(1)
+
+        assert chapter.pages
+        assert [p.index for p in chapter.pages] == list(
+            range(1, len(chapter.pages) + 1)
+        )
+        assert all(p.url.startswith("https://") for p in chapter.pages)
+
+    def test_title_detail_exposes_chapters(self, fake_transport):
+        fake_transport([register_response("a"), _fixture("title_detail")])
+        detail = MangaPlusClient().title_detail(100237)
+        assert len(detail.chapters) == 1
+        assert detail.title.language == "eng"
+
+
+# ── catalogue ────────────────────────────────────────────────────────────
+
+
+def _title(title_id: int, name: str, author: str = "A", language: str = "eng"):
+    return TitleRef(title_id, name, author, language, None)
+
+
+class _StubClient:
+    def __init__(self, titles, fail: bool = False) -> None:
+        self._titles = titles
+        self._fail = fail
+        self.fetches = 0
+        self.closed = False
+
+    def fetch_catalogue(self):
+        self.fetches += 1
+        if self._fail:
+            raise SourceUnreachableError("boom")
+        return self._titles
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class TestCatalogue:
+    def _catalogue(self, titles, ttl=3600.0):
+        stub = _StubClient(titles)
+        return TitleCatalogue(lambda: stub, ttl_seconds=ttl), stub
+
+    def test_fetches_once_while_fresh(self):
+        cat, stub = self._catalogue([_title(1, "One Piece")])
+        cat.search("one")
+        cat.search("piece")
+        assert stub.fetches == 1
+
+    def test_refreshes_after_ttl_on_access(self):
+        cat, stub = self._catalogue([_title(1, "One Piece")], ttl=0.0)
+        cat.search("one")
+        time.sleep(0.01)
+        cat.search("one")
+        assert stub.fetches == 2
+
+    def test_idle_deployment_does_no_work(self):
+        # Staleness is only ever evaluated on access — nothing wakes up.
+        cat, stub = self._catalogue([_title(1, "One Piece")], ttl=0.0)
+        cat.warm()
+        time.sleep(0.01)
+        assert stub.fetches == 1
+
+    def test_closes_the_client_it_opened(self):
+        cat, stub = self._catalogue([_title(1, "One Piece")])
+        cat.search("one")
+        assert stub.closed
+
+    def test_serves_stale_copy_when_refresh_fails(self):
+        stub = _StubClient([_title(1, "One Piece")])
+        cat = TitleCatalogue(lambda: stub, ttl_seconds=0.0)
+        cat.search("one")
+
+        stub._fail = True
+        time.sleep(0.01)
+        # Still answers from the previous copy rather than erroring.
+        assert [t.name for t in cat.search("one")] == ["One Piece"]
+        assert cat.stats().last_error is not None
+
+    def test_first_load_failure_propagates(self):
+        cat = TitleCatalogue(lambda: _StubClient([], fail=True))
+        with pytest.raises(SourceUnreachableError):
+            cat.search("anything")
+
+    def test_ranks_exact_then_prefix_then_substring(self):
+        cat, _ = self._catalogue(
+            [
+                _title(1, "The One Piece Companion"),
+                _title(2, "One Piece Party"),
+                _title(3, "One Piece"),
+            ]
+        )
+        assert [t.title_id for t in cat.search("one piece")] == [3, 2, 1]
+
+    def test_matches_author(self):
+        cat, _ = self._catalogue([_title(1, "One Piece", author="Eiichiro Oda")])
+        assert len(cat.search("oda")) == 1
+
+    def test_folds_accents_and_case(self):
+        cat, _ = self._catalogue([_title(1, "Jūjutsu Kaisen")])
+        assert len(cat.search("jujutsu")) == 1
+        assert len(cat.search("JUJUTSU")) == 1
+
+    def test_filters_by_language(self):
+        cat, _ = self._catalogue(
+            [_title(1, "One Piece"), _title(2, "One Piece", language="esp")]
+        )
+        assert [t.title_id for t in cat.search("one piece")] == [1]
+        assert [t.title_id for t in cat.search("one piece", language="esp")] == [2]
+
+    def test_blank_query_matches_nothing(self):
+        cat, _ = self._catalogue([_title(1, "One Piece")])
+        assert cat.search("   ") == []
+
+    def test_honours_limit(self):
+        cat, _ = self._catalogue([_title(i, f"Title {i}") for i in range(20)])
+        assert len(cat.search("title", limit=5)) == 5
+
+    def test_stats_report_age_and_count(self):
+        cat, _ = self._catalogue([_title(1, "One Piece")])
+        assert cat.stats().age_seconds is None
+        cat.search("one")
+        stats = cat.stats()
+        assert stats.title_count == 1
+        assert stats.age_seconds is not None
