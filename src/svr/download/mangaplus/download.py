@@ -55,10 +55,10 @@ def parse_viewer_url(url: str) -> int:
     if u.scheme not in {"http", "https"}:
         raise InvalidUrlError(f"URL scheme must be http(s): {url!r}")
     if (u.hostname or "").lower() not in VIEWER_HOSTS:
-        raise InvalidUrlError(f"Host is not mangaplus.shueisha.co.jp: {url!r}")
+        raise InvalidUrlError(f"Host is not a supported chapter source: {url!r}")
     m = _VIEWER_PATH_RE.match(u.path)
     if not m:
-        raise InvalidUrlError(f"Not a MangaPlus viewer path: {u.path!r}")
+        raise InvalidUrlError(f"Not a chapter link we recognise: {u.path!r}")
     return int(m["chapter_id"])
 
 
@@ -144,7 +144,7 @@ def download_chapter(
         sessions.close_all()
 
     if not entries:
-        raise ChapterNotFoundError(f"MangaPlus chapter {chapter_id} produced no pages")
+        raise ChapterNotFoundError(f"Chapter {chapter_id} produced no pages")
 
     manifest = {
         "source": url,

@@ -39,7 +39,7 @@ function friendlyTitle(code: JobError["code"]): string {
     case "invalid_url":
       return "That isn't a chapter link we recognise";
     case "source_unreachable":
-      return "Couldn't reach MANGA Plus";
+      return "Couldn't reach the chapter source";
     case "chapter_not_found":
       return "Chapter not found";
     case "download_failed":

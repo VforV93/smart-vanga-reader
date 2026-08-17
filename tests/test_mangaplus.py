@@ -19,7 +19,11 @@ from pathlib import Path
 
 import pytest
 
-from svr.download.base import InvalidUrlError, SourceUnreachableError
+from svr.download.base import (
+    ChapterNotFoundError,
+    InvalidUrlError,
+    SourceUnreachableError,
+)
 from svr.download.mangaplus import client as client_mod
 from svr.download.mangaplus import proto
 from svr.download.mangaplus.catalogue import TitleCatalogue
@@ -358,6 +362,69 @@ class TestClientAuth:
         client = MangaPlusClient()
         with pytest.raises(SourceUnreachableError):
             client.chapter_pages(1)
+
+
+class TestErrorMessagesStaySourceNeutral:
+    """No error a user can see may name the upstream service.
+
+    The worker copies ``str(e)`` straight into ``JobError.message`` and
+    the search route into a 404 detail, both of which the reader
+    renders. Naming the source there would put it on the site.
+    """
+
+    @staticmethod
+    def _clean(text: str) -> bool:
+        lowered = text.lower().replace(" ", "")
+        return "mangaplus" not in lowered and "shueisha" not in lowered
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://example.com/viewer/1",
+            "https://mangaplus.shueisha.co.jp/titles/100020",
+            "ftp://mangaplus.shueisha.co.jp/viewer/1",
+        ],
+    )
+    def test_invalid_url_errors_do_not_name_the_source(self, url: str):
+        with pytest.raises(InvalidUrlError) as excinfo:
+            parse_viewer_url(url)
+        # The submitted URL is echoed back, which is the user's own text;
+        # the *prose* around it must stay neutral.
+        prose = str(excinfo.value).replace(url, "")
+        assert self._clean(prose), prose
+
+    def test_api_error_hides_the_upstream_popup(self, fake_transport):
+        branded = "You have been banned from MANGA Plus by SHUEISHA."
+        fake_transport(
+            [register_response("a"), error_response(0, "Account Banned", branded)]
+        )
+        with pytest.raises(MangaPlusApiError) as excinfo:
+            MangaPlusClient().title_detail(1)
+
+        assert self._clean(str(excinfo.value)), str(excinfo.value)
+        # ...but the real text is still available for the log.
+        assert branded in excinfo.value.detail()
+
+    def test_region_and_maintenance_messages_are_neutral(self, fake_transport):
+        fake_transport(
+            [register_response("a"), error_response(client_mod._ACTION_GEOIP_BLOCKING)]
+        )
+        with pytest.raises(RegionBlockedError) as excinfo:
+            MangaPlusClient().chapter_pages(1)
+        assert self._clean(str(excinfo.value)), str(excinfo.value)
+
+        fake_transport(
+            [register_response("b"), error_response(client_mod._ACTION_MAINTENANCE)]
+        )
+        with pytest.raises(SourceUnreachableError) as excinfo2:
+            MangaPlusClient().chapter_pages(1)
+        assert self._clean(str(excinfo2.value)), str(excinfo2.value)
+
+    def test_missing_title_and_chapter_messages_are_neutral(self, fake_transport):
+        fake_transport([register_response("a"), enc_msg(1, b"")])
+        with pytest.raises(ChapterNotFoundError) as excinfo:
+            MangaPlusClient().title_detail(777)
+        assert self._clean(str(excinfo.value)), str(excinfo.value)
 
 
 class TestClientEndpoints:

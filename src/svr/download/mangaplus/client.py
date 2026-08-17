@@ -61,13 +61,23 @@ _ACTION_GEOIP_BLOCKING = 3
 
 
 class MangaPlusApiError(SourceError):
-    """The API answered with an error popup instead of a payload."""
+    """The API answered with an error popup instead of a payload.
+
+    ``str(e)`` is deliberately generic: the worker forwards it verbatim
+    into ``JobError.message``, which the reader shows to the user, and
+    the upstream popup is branded prose written by the source. The real
+    text stays on :attr:`subject` / :attr:`body` for logs.
+    """
 
     def __init__(self, subject: str, body: str, action: int) -> None:
-        super().__init__(f"{subject}: {body}" if subject else body)
+        super().__init__("The chapter source refused the request.")
         self.subject = subject
         self.body = body
         self.action = action
+
+    def detail(self) -> str:
+        """The upstream text, for logging — never for display."""
+        return f"{self.subject}: {self.body}" if self.subject else self.body
 
 
 class RegionBlockedError(ChapterNotFoundError):
@@ -232,7 +242,7 @@ class MangaPlusClient:
                 )
                 resp.raise_for_status()
             except Exception as e:
-                raise SourceUnreachableError(f"MangaPlus {path} failed: {e}") from e
+                raise SourceUnreachableError(f"Chapter source unreachable ({path}): {e}") from e
 
             message = proto.decode(resp.content, proto.RESPONSE)
             error = message.get("error")
@@ -240,7 +250,7 @@ class MangaPlusClient:
                 success = message.get("success")
                 if success is None:
                     raise ChapterNotFoundError(
-                        f"MangaPlus {path} returned neither success nor error"
+                        f"Chapter source returned an unreadable response ({path})"
                     )
                 return success
 
@@ -251,15 +261,26 @@ class MangaPlusClient:
 
             if action == _ACTION_GEOIP_BLOCKING:
                 raise RegionBlockedError(
-                    f"MangaPlus does not serve this content to this region: {body}"
+                    "This chapter is not available in this region."
                 )
             if action == _ACTION_UNAUTHORIZED and _authenticate and attempt == 1:
                 logger.warning("mangaplus.unauthorized path=%s — rotating device", path)
                 self.rotate_device()
                 continue
             if action == _ACTION_MAINTENANCE:
-                raise SourceUnreachableError(f"MangaPlus is in maintenance: {body}")
-            raise MangaPlusApiError(subject, body, action)
+                raise SourceUnreachableError(
+                    "The chapter source is temporarily unavailable."
+                )
+            failure = MangaPlusApiError(subject, body, action)
+            # The only place the upstream wording is recorded: it never
+            # reaches the user, so without this it would be lost entirely.
+            logger.warning(
+                "mangaplus.api_error path=%s action=%s detail=%s",
+                path,
+                action,
+                failure.detail(),
+            )
+            raise failure
 
         raise MangaPlusApiError("unauthorized", "device rotation did not help", 1)
 
@@ -295,7 +316,7 @@ class MangaPlusClient:
         )
         view = payload.get("title_detail_view")
         if not view:
-            raise ChapterNotFoundError(f"MangaPlus title {title_id} not found")
+            raise ChapterNotFoundError(f"Series {title_id} not found")
         return TitleDetail(
             title=_title_ref(view.get("title", {})),
             overview=view.get("overview"),
@@ -325,7 +346,7 @@ class MangaPlusClient:
         )
         viewer = payload.get("manga_viewer")
         if not viewer:
-            raise ChapterNotFoundError(f"MangaPlus chapter {chapter_id} not found")
+            raise ChapterNotFoundError(f"Chapter {chapter_id} not found")
 
         pages: list[ViewerPage] = []
         sub_title: str | None = None
@@ -349,7 +370,7 @@ class MangaPlusClient:
             )
         if not pages:
             raise ChapterNotFoundError(
-                f"MangaPlus chapter {chapter_id} returned no page images — it may be "
+                f"Chapter {chapter_id} returned no page images — it may be "
                 f"withheld from this region or no longer published"
             )
         return ChapterPages(

@@ -163,7 +163,7 @@ async def _do_download(
         job_id,
         JobStatusUpdate(
             state=JobState.downloading,
-            message="Fetching chapter from MangaPlus…",
+            message="Fetching chapter…",
             progress=None,
         ),
     )
