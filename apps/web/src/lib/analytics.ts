@@ -13,7 +13,7 @@ import type { PostHog } from "posthog-js";
  * the project API key from PostHog → Settings → Project once the project
  * exists; until then every function here is inert.
  */
-const POSTHOG_KEY = "";
+const POSTHOG_KEY = "phc_ARUDiLT95MZ5fG4WcwEYVSKTY6seWKNCuACdjf9HLkUt";
 const POSTHOG_HOST = "https://eu.i.posthog.com";
 
 /**
