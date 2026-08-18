@@ -20,7 +20,6 @@ This file stays lean — its job is orchestration, not endpoint logic.
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
@@ -35,6 +34,7 @@ from svr_api import catalog
 from svr_api.config import Settings, get_settings
 from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
+from svr_api.logging import configure_logging
 from svr_api.ratelimit import RateLimiter
 from svr_api.routes import chapters as chapters_routes
 from svr_api.routes import internal as internal_routes
@@ -43,28 +43,6 @@ from svr_api.routes import search as search_routes
 from svr_api.storage import build_storage
 
 logger = structlog.get_logger(__name__)
-
-
-def _configure_logging() -> None:
-    """Route stdlib + structlog through a JSON renderer so log output is
-    grep-friendly. Called once at import."""
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    structlog.configure(
-        processors=[
-            structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.processors.JSONRenderer(),
-        ],
-        wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
-        logger_factory=structlog.PrintLoggerFactory(),
-        cache_logger_on_first_use=True,
-    )
-
-
-_configure_logging()
 
 
 @asynccontextmanager
@@ -168,13 +146,17 @@ async def _reap_loop(registry: JobRegistry, settings: Settings) -> None:
 
 
 def create_app() -> FastAPI:
+    settings = get_settings()
+    # Before the app object exists, so nothing this process logs — ours,
+    # uvicorn's or a library's — escapes in a second format.
+    configure_logging(settings.log_level, settings.log_format)
+
     app = FastAPI(
         title="Smart Vanga Reader API",
         version="0.0.1",
         lifespan=lifespan,
     )
 
-    settings = get_settings()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

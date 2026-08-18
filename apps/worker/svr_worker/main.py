@@ -14,11 +14,11 @@ cheaper than one that crash-loops.
 from __future__ import annotations
 
 import asyncio
-import logging
 import signal
 
 import httpx
 import structlog
+from svr_api.logging import configure_logging
 from svr_api.schemas import JobStatusUpdate, ModelInfo, QueuedJob
 from svr_api.storage import Storage, build_storage
 
@@ -29,24 +29,6 @@ from svr_worker.config import WorkerSettings, get_worker_settings
 from svr_worker.pipeline import run_job
 
 logger = structlog.get_logger(__name__)
-
-
-def _configure_logging() -> None:
-    """JSON logs, matching the API's format so both streams grep alike."""
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    structlog.configure(
-        processors=[
-            structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.processors.JSONRenderer(),
-        ],
-        wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
-        logger_factory=structlog.PrintLoggerFactory(),
-        cache_logger_on_first_use=True,
-    )
 
 
 async def run_forever(
@@ -176,7 +158,8 @@ async def _amain() -> None:
 
 
 def main() -> None:
-    _configure_logging()
+    settings = get_worker_settings()
+    configure_logging(settings.log_level, settings.log_format)
     asyncio.run(_amain())
 
 
