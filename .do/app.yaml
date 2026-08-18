@@ -38,6 +38,12 @@
 # `doctl apps update`) as encrypted values. The placeholders below exist
 # so the shape is visible; a deploy with them unset will fail at boot,
 # which is the intended behaviour — see svr_api/main.py.
+#
+# LOG FORWARDING IS NOT IN THIS FILE EITHER. api and ml-worker forward
+# to Better Stack, configured on the live app via the control panel
+# (its token is a credential; see "Observability" in
+# docs/deployment.md). Recreating the app from this spec silently drops
+# it — re-add by hand.
 
 name: smart-vanga-reader
 region: ams   # same region as the Spaces bucket, so artifact I/O stays local
