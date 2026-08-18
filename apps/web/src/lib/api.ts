@@ -1,3 +1,4 @@
+import { track } from "@/lib/analytics";
 import type {
   JobStatus,
   KatanaSearchResponse,
@@ -24,13 +25,53 @@ export class ApiError extends Error {
 }
 
 /**
+ * Route shapes, in match order, for paths carrying an id or a slug.
+ *
+ * The katana entry has to come first — otherwise `/titles/:id` claims
+ * the literal "katana" segment and the slug survives into the event.
+ */
+const ROUTE_TEMPLATES: [RegExp, string][] = [
+  [/^\/titles\/katana\/[^/]+/, "/titles/katana/:slug"],
+  [/^\/titles\/[^/]+/, "/titles/:id"],
+  [/^\/jobs\/[^/]+/, "/jobs/:id"],
+  [/^\/chapters\/[^/]+/, "/chapters/:id"],
+];
+
+/**
+ * Collapse a request URL to the route it hit — no query, no ids.
+ *
+ * Both halves of the URL name what the user was looking for: the search
+ * term lives in the query string and a series slug in the path. Which
+ * endpoint failed is the part worth reporting, and it is all that is
+ * left after this.
+ */
+function routeTemplate(url: string): string {
+  const path = new URL(url, window.location.origin).pathname;
+  for (const [pattern, template] of ROUTE_TEMPLATES) {
+    if (pattern.test(path)) return path.replace(pattern, template);
+  }
+  return path;
+}
+
+/**
  * Turn a failed response into an {@link ApiError}, preferring the API's
  * structured `{detail: {code, message}}` body over the bare status line.
+ *
+ * Every non-2xx response funnels through here, which makes it the one
+ * place worth reporting API failures from. The response body itself
+ * never leaves the browser — only the route, the status, and the API's
+ * own error code.
  */
 async function throwApiError(r: Response, fallback: string): Promise<never> {
   const body = await r.json().catch(() => null);
   const detail = body?.detail;
-  if (detail && typeof detail === "object") {
+  const structured = detail && typeof detail === "object";
+  track("api_error", {
+    path: routeTemplate(r.url),
+    status: r.status,
+    code: structured ? detail.code : null,
+  });
+  if (structured) {
     throw new ApiError(r.status, detail.code, detail.message ?? r.statusText);
   }
   throw new ApiError(r.status, undefined, fallback);
@@ -122,7 +163,7 @@ export async function getKatanaTitleChapters(
 export async function getJob(jobId: string): Promise<JobStatus> {
   const r = await fetch(`/jobs/${jobId}`);
   if (!r.ok) {
-    throw new ApiError(r.status, undefined, `GET /jobs/${jobId} failed`);
+    await throwApiError(r, `GET /jobs/${jobId} failed`);
   }
   return (await r.json()) as JobStatus;
 }

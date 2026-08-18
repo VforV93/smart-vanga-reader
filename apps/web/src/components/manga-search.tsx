@@ -45,6 +45,8 @@ const RANGE_MIN_CHAPTERS = 50;
  * that source split from leaking into the job flow.
  */
 export interface ChapterSelection {
+  /** Which backend produced the row. Reported, never displayed. */
+  source: "mangaplus" | "mangakatana";
   seriesName: string;
   coverUrl: string | null;
   chapterName: string;
@@ -426,6 +428,7 @@ function MangaPlusChapters({
       onBack={onBack}
       onSelect={(row) =>
         onSelectChapter({
+          source: "mangaplus",
           seriesName: title.name,
           coverUrl: title.portrait_image_url ?? null,
           chapterName: row.name,
@@ -478,6 +481,7 @@ function KatanaChapters({
       onBack={onBack}
       onSelect={(row) =>
         onSelectChapter({
+          source: "mangakatana",
           seriesName: title.name,
           coverUrl: title.cover_url ?? null,
           chapterName: row.name,

@@ -2,7 +2,13 @@ import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 
-import { recordChapterView, useRecentChapters } from "@/hooks/use-recent-chapters";
+import {
+  recordChapterView,
+  useReaderProgress,
+  useRecentChapters,
+  type ReaderProgress,
+} from "@/hooks/use-recent-chapters";
+import { track } from "@/lib/analytics";
 
 /**
  * Reader page. The panel-aware viewer lives at
@@ -21,10 +27,39 @@ export function ReaderPage() {
   const { add } = useRecentChapters();
   const frame = useRef<HTMLIFrameElement>(null);
 
+  // The reader writes its position to localStorage on every state change
+  // and this hook picks it up through the `storage` event, so the ref
+  // always holds the last position the iframe reported.
+  const progress = useReaderProgress(jobId ?? "");
+  const lastProgress = useRef<ReaderProgress | null>(null);
+  useEffect(() => {
+    lastProgress.current = progress;
+  }, [progress]);
+
   useEffect(() => {
     if (!jobId) return;
     void recordChapterView(jobId, add);
   }, [jobId, add]);
+
+  // How far a reader gets is only knowable once they leave, and there
+  // are two ways out: back into the app, which unmounts this, and out of
+  // the site altogether, which unmounts nothing. Reporting only the
+  // first would measure the people who came back and no one else.
+  useEffect(() => {
+    if (!jobId) return;
+    track("reader_opened");
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      track("reader_closed", { progress_pct: percentRead(lastProgress.current) });
+    };
+    window.addEventListener("pagehide", close);
+    return () => {
+      window.removeEventListener("pagehide", close);
+      close();
+    };
+  }, [jobId]);
 
   if (!jobId) return null;
 
@@ -55,4 +90,14 @@ export function ReaderPage() {
       </button>
     </div>
   );
+}
+
+/**
+ * Reading position as a percentage, or `null` if the reader never
+ * reported one — a manifest that failed to load looks the same as a
+ * chapter closed on page one otherwise.
+ */
+function percentRead(progress: ReaderProgress | null): number | null {
+  if (!progress || progress.total_pages <= 0) return null;
+  return Math.round(((progress.page_idx + 1) / progress.total_pages) * 100);
 }

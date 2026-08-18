@@ -2,18 +2,32 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { RouterProvider, createBrowserRouter } from "react-router-dom";
 
+import { ErrorBoundary, RouteErrorBoundary } from "@/components/error-boundary";
+import { initAnalytics } from "@/lib/analytics";
 import { HomePage } from "@/routes/home";
 import { ReaderPage } from "@/routes/read";
 
 import "./index.css";
 
 const router = createBrowserRouter([
-  { path: "/", element: <HomePage /> },
-  { path: "/read/:jobId", element: <ReaderPage /> },
+  {
+    path: "/",
+    element: <HomePage />,
+    errorElement: <RouteErrorBoundary />,
+  },
+  {
+    path: "/read/:jobId",
+    element: <ReaderPage />,
+    errorElement: <RouteErrorBoundary />,
+  },
 ]);
+
+initAnalytics();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <RouterProvider router={router} />
+    <ErrorBoundary>
+      <RouterProvider router={router} />
+    </ErrorBoundary>
   </React.StrictMode>
 );

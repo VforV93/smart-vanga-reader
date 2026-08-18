@@ -9,5 +9,5 @@ export type TitleSearchState = SearchState<TitleSummary>;
 
 /** Debounced MangaPlus search — the local catalogue first, then upstream. */
 export function useTitleSearch(query: string): TitleSearchState {
-  return useDebouncedSearch(query, searchTitles, "Search failed");
+  return useDebouncedSearch(query, searchTitles, "Search failed", "mangaplus");
 }
