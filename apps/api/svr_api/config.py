@@ -23,6 +23,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from svr.core.paths import anchor_to_repo
+from svr_api.logging import LogFormat
 
 
 class StorageSettings(BaseSettings):
@@ -82,7 +83,7 @@ class StorageSettings(BaseSettings):
         default="INFO",
         description="Root log level (DEBUG/INFO/WARNING/ERROR).",
     )
-    log_format: Literal["json", "console"] = Field(
+    log_format: LogFormat = Field(
         default="json",
         description=(
             "`json` — one object per line, what the log collector parses. "
