@@ -17,13 +17,13 @@ defaults to true — pay it at boot, not on a user's first chapter.
 
 from __future__ import annotations
 
-import logging
 import shutil
 from pathlib import Path
 
+import structlog
 from svr_api.storage import Storage
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 MODELS_ROOT = "models/"
 
@@ -52,7 +52,7 @@ def ensure_local_weights(
     """
     dest = cache_root / name / revision
     if dest.is_dir() and any(dest.iterdir()):
-        logger.info("weights.cache_hit path=%s", dest)
+        logger.info("weights.cache_hit", path=str(dest))
         return dest
 
     prefix = weights_prefix(name, revision)
@@ -68,7 +68,7 @@ def ensure_local_weights(
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
 
-    logger.info("weights.download prefix=%s files=%d", prefix, len(keys))
+    logger.info("weights.download", prefix=prefix, files=len(keys))
     try:
         for key in keys:
             relative = key[len(prefix) :]
@@ -81,5 +81,5 @@ def ensure_local_weights(
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
-    logger.info("weights.ready path=%s", dest)
+    logger.info("weights.ready", path=str(dest))
     return dest

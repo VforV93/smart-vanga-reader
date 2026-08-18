@@ -50,6 +50,11 @@ async def run_forever(
     running: set[asyncio.Task[None]] = set()
 
     async def _process(job: QueuedJob) -> None:
+        # Every line emitted while this job runs — from the pipeline,
+        # httpx, botocore, anything — carries the job it belongs to.
+        # Isolation between concurrent jobs comes from the task context
+        # copy each one gets; the clear below is belt-and-braces.
+        structlog.contextvars.bind_contextvars(job_id=job.job_id)
         try:
             # Claiming is the first moment anything knows which model will
             # run this job — the API creates it with model unset.
@@ -71,6 +76,7 @@ async def run_forever(
             # only as an asyncio warning and take the job's slot with it.
             logger.exception("worker.job.unhandled", job_id=job.job_id)
         finally:
+            structlog.contextvars.clear_contextvars()
             slots.release()
 
     while not stop.is_set():

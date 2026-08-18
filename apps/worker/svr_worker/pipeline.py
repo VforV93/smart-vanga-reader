@@ -42,13 +42,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 import shutil
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import structlog
 from svr_api import catalog
 from svr_api.jobs import keys
 from svr_api.schemas import (
@@ -66,7 +66,7 @@ from svr.download import mangakatana, mangaplus
 from svr.reader.manifest import PAGE_SUFFIXES
 from svr_worker.client import ApiClient
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 # What every connector's entry point looks like, as far as this module
 # cares: (url, out_dir, *, concurrency, on_progress) -> ChapterMeta.
@@ -130,10 +130,10 @@ async def run_job(
         # Without this it would fall through to `internal` and be
         # reported as "Unexpected error" — which is how a chapter the
         # source simply refuses to serve ended up looking like a crash.
-        logger.warning("pipeline.source_error job_id=%s %s", job_id, e)
+        logger.warning("pipeline.source_error", job_id=job_id, error=str(e))
         await _fail(client, storage, job_id, "chapter_not_found", str(e), e)
     except Exception as e:
-        logger.exception("pipeline.crash job_id=%s", job_id)
+        logger.exception("pipeline.crash", job_id=job_id)
         await _fail(
             client, storage, job_id, "internal", "Unexpected error — see error.log.", e
         )
@@ -152,7 +152,7 @@ async def run_job(
         try:
             await asyncio.to_thread(shutil.rmtree, scratch, True)
         except Exception:  # pragma: no cover — best-effort
-            logger.warning("pipeline.scratch_cleanup_failed job_id=%s", job_id)
+            logger.warning("pipeline.scratch_cleanup_failed", job_id=job_id)
 
 
 # ── Stage helpers ────────────────────────────────────────────────────────
@@ -187,7 +187,7 @@ async def _fetch_from_catalog(
     if meta is None:
         return None
 
-    logger.info("pipeline.catalog_hit job_id=%s chapter_id=%s", job_id, chapter_id)
+    logger.info("pipeline.catalog_hit", job_id=job_id, chapter_id=chapter_id)
     await client.report(
         job_id,
         JobStatusUpdate(message="Loading chapter from catalog…", progress=None),
@@ -482,7 +482,7 @@ async def _fail(
             "text/plain; charset=utf-8",
         )
     except Exception:  # pragma: no cover — the status report matters more
-        logger.warning("pipeline.error_log_upload_failed job_id=%s", job_id)
+        logger.warning("pipeline.error_log_upload_failed", job_id=job_id)
 
     await client.report(
         job_id,

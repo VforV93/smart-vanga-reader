@@ -13,12 +13,12 @@ one strands the job until the API restarts.
 from __future__ import annotations
 
 import asyncio
-import logging
 
 import httpx
+import structlog
 from svr_api.schemas import JobStatusUpdate, QueuedJob
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 _TERMINAL_REPORT_ATTEMPTS = 5
 
@@ -73,10 +73,10 @@ class ApiClient:
             except Exception as e:
                 if attempt == attempts:
                     logger.warning(
-                        "worker.report.dropped job_id=%s terminal=%s err=%s",
-                        job_id,
-                        terminal,
-                        e,
+                        "worker.report.dropped",
+                        job_id=job_id,
+                        terminal=terminal,
+                        error=str(e),
                     )
                     return
                 await asyncio.sleep(min(2**attempt, 10))

@@ -17,9 +17,9 @@ shape into ``api.generated.ts`` would imply they are.
 
 from __future__ import annotations
 
-import logging
 import secrets
 
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -27,7 +27,7 @@ from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
 from svr_api.schemas import JobStatus, JobStatusUpdate, QueuedJob
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/internal", tags=["internal"], include_in_schema=False)
 
@@ -73,7 +73,7 @@ async def next_job(request: Request, wait: float = 25.0):
     job = await queue.claim(timeout=wait)
     if job is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
-    logger.info("internal.claim job_id=%s depth=%d", job.job_id, queue.depth())
+    logger.info("internal.claim", job_id=job.job_id, depth=queue.depth())
     return job
 
 
