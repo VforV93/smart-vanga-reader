@@ -2,8 +2,24 @@ import { useEffect, useState } from "react";
 
 import { track } from "@/lib/analytics";
 
-/** Wait this long after the last keystroke before asking the API. */
-const DEBOUNCE_MS = 250;
+/**
+ * Wait this long after the last keystroke before asking the API.
+ *
+ * Set by MangaKatana, the slowest thing behind this box. That source
+ * answers a request it considers too soon after the last one with an
+ * empty body — measured at roughly 4s spacing, see the module docstring
+ * in `svr/download/mangakatana/browse.py` — and each *distinct* query is
+ * a cache miss, so a short debounce turns one word typed at ordinary
+ * speed into several upstream scrapes in under a second. Observed in
+ * production at 250ms: two searches 0.71s apart, the second answered
+ * with a 503. Longer would throttle better still; this is the most that
+ * stays invisible while typing.
+ *
+ * MangaPlus search reads an in-memory catalogue and pays none of that
+ * cost, but shares the constant rather than parameterising a hook for
+ * one number.
+ */
+const DEBOUNCE_MS = 600;
 
 /** Below this, results are too broad to be useful. */
 const MIN_QUERY_LENGTH = 2;
