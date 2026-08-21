@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { ErrorCard } from "@/components/error-card";
@@ -6,6 +6,7 @@ import { HelpPanel } from "@/components/help-panel";
 import { JobStatusCard } from "@/components/job-status-card";
 import { MangaSearch, type ChapterSelection } from "@/components/manga-search";
 import { RecentChapters } from "@/components/recent-chapters";
+import { track } from "@/lib/analytics";
 import { ApiError, submitChapter } from "@/lib/api";
 import type { JobError } from "@/types/api";
 
@@ -21,6 +22,9 @@ export function HomePage() {
   const [inlineError, setInlineError] = useState<string | null>(null);
   // What the user picked, kept so the collapsed view can name it.
   const [selection, setSelection] = useState<ChapterSelection | null>(null);
+  // When the chapter in flight was submitted, so the completion events
+  // can say how long the user actually waited.
+  const submittedAt = useRef(0);
 
   const submit = useCallback(
     async (chapter: ChapterSelection) => {
@@ -30,14 +34,26 @@ export function HomePage() {
       setInlineError(null);
       setSelection(chapter);
       setPhase({ kind: "submitting" });
+      submittedAt.current = Date.now();
+      track("chapter_submitted", { source: chapter.source });
       try {
         const status = await submitChapter(chapter.viewerUrl);
         if (status.state === "ready") {
-          // Cache-hit fast path — skip the status card entirely.
+          // Cache-hit fast path — skip the status card entirely. Flagged
+          // as cached so these near-zero waits don't pull the timing of
+          // real pipeline runs down with them.
+          track("job_completed", {
+            duration_ms: Date.now() - submittedAt.current,
+            cached: true,
+          });
           navigate(`/read/${status.job_id}`);
           return;
         }
         if (status.state === "failed" && status.error) {
+          track("job_failed", {
+            duration_ms: Date.now() - submittedAt.current,
+            code: status.error.code,
+          });
           setPhase({ kind: "error", err: status.error, jobId: status.job_id });
           return;
         }
@@ -57,16 +73,26 @@ export function HomePage() {
   );
 
   // Fires on the first completed detection batch, not on `ready` — the
-  // reader opens on what is panelled so far and fills in the rest.
+  // reader opens on what is panelled so far and fills in the rest. That
+  // moment is what `job_completed` times, because it is the end of the
+  // wait as the user experiences it.
   const onOpenable = useCallback(
-    (jobId: string) => navigate(`/read/${jobId}`),
+    (jobId: string) => {
+      track("job_completed", {
+        duration_ms: Date.now() - submittedAt.current,
+        cached: false,
+      });
+      navigate(`/read/${jobId}`);
+    },
     [navigate]
   );
-  const onFailed = useCallback(
-    (err: JobError, jobId: string) =>
-      setPhase({ kind: "error", err, jobId }),
-    []
-  );
+  const onFailed = useCallback((err: JobError, jobId: string) => {
+    track("job_failed", {
+      duration_ms: Date.now() - submittedAt.current,
+      code: err.code,
+    });
+    setPhase({ kind: "error", err, jobId });
+  }, []);
 
   return (
     <div className="flex min-h-full flex-col">

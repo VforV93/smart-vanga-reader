@@ -73,7 +73,8 @@ export function useKatanaSearch(query: string): KatanaSearchState {
   const base = useDebouncedSearch(
     query,
     searchThroughThrottle,
-    "MangaKatana search failed"
+    "MangaKatana search failed",
+    "mangakatana"
   );
 
   // Tied to the exact array it enriches, so one search's results can

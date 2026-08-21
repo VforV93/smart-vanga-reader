@@ -29,8 +29,8 @@ Every route here shares one rate-limit budget — see
 from __future__ import annotations
 
 import asyncio
-import logging
 
+import structlog
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 
 from svr.download.base import ChapterNotFoundError, SourceError
@@ -57,7 +57,7 @@ from svr_api.schemas import (
     TitleSummary,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(tags=["search"])
 
@@ -103,7 +103,7 @@ async def search_titles(
 
     titles: list[TitleSummary] = []
     if isinstance(local, BaseException):
-        logger.warning("search.catalog_failed %s", local)
+        logger.warning("search.catalog_failed", error=str(local))
     else:
         titles += [_catalog_title_summary(e, settings.mangaplus_language) for e in local]
 
@@ -111,7 +111,7 @@ async def search_titles(
     if isinstance(upstream, BaseException):
         # Only reachable while the upstream catalogue has never loaded —
         # after that a failed refresh serves its previous copy.
-        logger.warning("search.catalogue_unavailable %s", upstream)
+        logger.warning("search.catalogue_unavailable", error=str(upstream))
         if not titles:
             raise HTTPException(
                 status_code=503,
@@ -148,7 +148,7 @@ async def search_katana(
     try:
         titles = await asyncio.to_thread(browser.search, q)
     except SourceError as e:
-        logger.warning("search.katana_failed q=%s %s", q, e)
+        logger.warning("search.katana_failed", q=q, error=str(e))
         raise _katana_unreachable() from e
 
     limit = request.app.state.settings.search_limit
@@ -178,13 +178,13 @@ async def list_katana_chapters(
     try:
         detail = await asyncio.to_thread(browser.title_detail, slug)
     except ChapterNotFoundError as e:
-        logger.warning("chapters.katana_not_found slug=%s %s", slug, e)
+        logger.warning("chapters.katana_not_found", slug=slug, error=str(e))
         raise HTTPException(
             status_code=404,
             detail={"code": "chapter_not_found", "message": str(e)},
         ) from e
     except SourceError as e:
-        logger.warning("chapters.katana_failed slug=%s %s", slug, e)
+        logger.warning("chapters.katana_failed", slug=slug, error=str(e))
         raise _katana_unreachable() from e
 
     return KatanaTitleChaptersResponse(
@@ -226,7 +226,7 @@ async def list_chapters(title_id: int, request: Request) -> TitleChaptersRespons
     try:
         detail = await asyncio.to_thread(client.title_detail, title_id)
     except SourceError as e:
-        logger.warning("chapters.lookup_failed title_id=%d %s", title_id, e)
+        logger.warning("chapters.lookup_failed", title_id=title_id, error=str(e))
         raise HTTPException(
             status_code=404,
             detail={"code": "chapter_not_found", "message": str(e)},
@@ -281,7 +281,7 @@ def _enforce_rate_limit(request: Request) -> None:
     limiter: RateLimiter = request.app.state.search_limiter
     caller = client_ip(request, settings.trusted_proxy_hops)
     if not limiter.allow(caller):
-        logger.warning("search.rate_limited client=%s", caller)
+        logger.warning("search.rate_limited", client=caller)
         raise HTTPException(
             status_code=429,
             detail={

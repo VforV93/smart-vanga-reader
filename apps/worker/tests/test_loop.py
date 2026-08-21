@@ -11,6 +11,7 @@ import asyncio
 
 import httpx
 import pytest
+import structlog
 from svr_api.schemas import QueuedJob
 from svr_worker import main as worker_main
 from svr_worker.config import WorkerSettings
@@ -236,3 +237,40 @@ class TestModelRevision:
 
         s = _settings(detector="magi_v2", device="cpu")
         assert models.describe(Bare(), s) == ("unknown", "cpu")
+
+
+class TestJobLogContext:
+    """A worker log line is useless if it doesn't say which job it is about.
+
+    The pipeline runs stages across `svr.download`, the detectors and
+    httpx, none of which take a job id — binding it for the life of the
+    task is what makes their output attributable.
+    """
+
+    async def test_job_id_is_bound_for_the_duration(self, stop: asyncio.Event):
+        client = FakeClient([QueuedJob(job_id="a", source_url="https://mk/1")])
+        bound: list[dict] = []
+
+        async def fake_run_job(**_kw) -> None:
+            bound.append(structlog.contextvars.get_contextvars())
+
+        await _run(client, _settings(), stop, fake_run_job)
+        assert bound == [{"job_id": "a"}]
+
+    async def test_context_is_cleared_after_a_job_fails(self, stop: asyncio.Event):
+        """A crashed job must not leave its id labelling the next one."""
+        client = FakeClient(
+            [
+                QueuedJob(job_id="bad", source_url="https://mk/1"),
+                QueuedJob(job_id="good", source_url="https://mk/2"),
+            ]
+        )
+        bound: list[dict] = []
+
+        async def fake_run_job(*, job_id: str, **_kw) -> None:
+            bound.append(structlog.contextvars.get_contextvars())
+            if job_id == "bad":
+                raise RuntimeError("boom")
+
+        await _run(client, _settings(), stop, fake_run_job)
+        assert bound == [{"job_id": "bad"}, {"job_id": "good"}]

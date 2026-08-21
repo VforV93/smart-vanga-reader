@@ -8,17 +8,17 @@ selecting one detector never pays the import cost of the others.
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 from pathlib import Path
 
+import structlog
 from svr_api.storage import Storage
 
 from svr.detect.base import Predictor
 from svr_worker.config import WorkerSettings
 from svr_worker.weights import ensure_local_weights
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 def apply_thread_budget(settings: WorkerSettings) -> None:
@@ -38,9 +38,9 @@ def apply_thread_budget(settings: WorkerSettings) -> None:
 
     torch.set_num_threads(settings.model_threads)
     logger.info(
-        "worker.threads concurrency=%d model_threads=%d",
-        settings.worker_concurrency,
-        settings.model_threads,
+        "worker.threads",
+        concurrency=settings.worker_concurrency,
+        model_threads=settings.model_threads,
     )
 
 
@@ -118,14 +118,14 @@ async def warm(predictor: Predictor, settings: WorkerSettings) -> None:
     block the claim loop.
     """
     if not settings.warm_model:
-        logger.info("worker.warmup.skipped detector=%s", settings.detector)
+        logger.info("worker.warmup.skipped", detector=settings.detector)
         return
-    logger.info("worker.warmup.start detector=%s", settings.detector)
+    logger.info("worker.warmup.start", detector=settings.detector)
     await asyncio.to_thread(predictor._ensure_loaded)
     logger.info(
-        "worker.warmup.done detector=%s device=%s",
-        settings.detector,
-        predictor._device,
+        "worker.warmup.done",
+        detector=settings.detector,
+        device=str(predictor._device),
     )
 
 

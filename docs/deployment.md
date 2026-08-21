@@ -331,12 +331,41 @@ per-request edge address, giving each its own bucket and silently
 disabling the limit. The `chapters.submit` log line prints both the raw
 chain and the resolved client, so this is checkable rather than assumed:
 
-```
-chapters.submit client=79.34.13.174 xff='79.34.13.174,172.69.68.176' …
+```json
+{"event": "chapters.submit", "client": "79.34.13.174", "xff": "79.34.13.174,172.69.68.176", …}
 ```
 
 Verify after any platform change with 11 rapid submissions — the 11th
 should be 429.
+
+## Observability
+
+**Logs.** Both Python components emit one JSON object per line on stdout
+(`svr_api/logging.py`, shared by the worker). `SVR_LOG_LEVEL` defaults to
+`INFO`; `SVR_LOG_FORMAT` defaults to `json` — set `console` in a local
+`.env` for readable `make dev` output. `/healthz` request lines log at
+DEBUG so the platform's 10-second probe does not dominate the forwarded
+volume. Worker lines carry `job_id` for the life of a job; API lines
+carry `request_id`.
+
+**Forwarding.** App Platform forwards container logs to Better Stack
+(free tier: 3 GB/mo, 3-day retention, alerts + dashboards). This is
+configured **on the live app via the control panel** — Apps →
+smart-vanga-reader → Settings → Log Forwarding → Better Stack (Logtail),
+using the Source token from Better Stack (Telemetry → Sources, platform
+"Digital Ocean"). It is deliberately **not** in `.do/app.yaml`: the spec
+is create-time only (see above), and the token is a credential. Forward
+the `api` and `ml-worker` components; `web` is nginx noise. If the app is
+ever recreated from the spec, log forwarding must be re-added by hand —
+alerting going quiet after a recreate is this, not health.
+
+**Alerting.** Lives in Better Stack, on the parsed JSON fields — the
+baseline rule is `level=error` (catches `api.unhandled` and worker
+failures) with more than 0 matches in 5 minutes.
+
+**Product analytics.** PostHog Cloud EU, browser-side only. The public
+project key is hardcoded in `apps/web/src/lib/analytics.ts` (empty key =
+no-op, and dev builds never send). No backend involvement.
 
 ## Known gaps
 - **No retention sweep.** Not needed at current capacity (see above), but

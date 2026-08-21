@@ -37,19 +37,20 @@ from __future__ import annotations
 
 import io
 import json
-import logging
 import threading
 import time
 import zipfile
 from pathlib import Path
 from typing import Any
 
+import structlog
+
 from svr.download.base import ChapterMeta
 from svr.download.mangaplus.catalogue import fold
 from svr.reader.manifest import PAGE_SUFFIXES
 from svr_api.storage import Storage
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 CATALOG_ROOT = "catalog/mangaplus/"
 INDEX_KEY = f"{CATALOG_ROOT}index.json"
@@ -242,7 +243,7 @@ class CatalogIndex:
                 # An unreadable index must not take search down — the
                 # upstream half still works, and a previously-loaded copy
                 # is still serviceable.
-                logger.warning("catalog.index_refresh_failed %s", e)
+                logger.warning("catalog.index_refresh_failed", error=str(e))
 
     def search(self, query: str, *, limit: int = 40) -> list[dict[str, Any]]:
         """Catalogued series matching ``query``, best match first."""

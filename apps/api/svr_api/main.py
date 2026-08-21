@@ -20,12 +20,13 @@ This file stays lean — its job is orchestration, not endpoint logic.
 from __future__ import annotations
 
 import asyncio
-import logging
+import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -35,6 +36,7 @@ from svr_api import catalog
 from svr_api.config import Settings, get_settings
 from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
+from svr_api.logging import configure_logging
 from svr_api.ratelimit import RateLimiter
 from svr_api.routes import chapters as chapters_routes
 from svr_api.routes import internal as internal_routes
@@ -43,28 +45,6 @@ from svr_api.routes import search as search_routes
 from svr_api.storage import build_storage
 
 logger = structlog.get_logger(__name__)
-
-
-def _configure_logging() -> None:
-    """Route stdlib + structlog through a JSON renderer so log output is
-    grep-friendly. Called once at import."""
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    structlog.configure(
-        processors=[
-            structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso"),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            structlog.processors.JSONRenderer(),
-        ],
-        wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
-        logger_factory=structlog.PrintLoggerFactory(),
-        cache_logger_on_first_use=True,
-    )
-
-
-_configure_logging()
 
 
 @asynccontextmanager
@@ -168,13 +148,17 @@ async def _reap_loop(registry: JobRegistry, settings: Settings) -> None:
 
 
 def create_app() -> FastAPI:
+    settings = get_settings()
+    # Before the app object exists, so nothing this process logs — ours,
+    # uvicorn's or a library's — escapes in a second format.
+    configure_logging(settings.log_level, settings.log_format)
+
     app = FastAPI(
         title="Smart Vanga Reader API",
         version="0.0.1",
         lifespan=lifespan,
     )
 
-    settings = get_settings()
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -203,6 +187,84 @@ def create_app() -> FastAPI:
                 },
             )
         return await call_next(request)
+
+    @app.middleware("http")
+    async def _request_context(request: Request, call_next):
+        """Bind request identity for the duration, then log one line.
+
+        Added last, so it wraps every other middleware and sees the
+        request the way the client did. The bound context is what makes
+        a log line attributable: without it, a warning from deep inside
+        the registry names no request.
+
+        ``duration_ms`` is time-to-response-start, which for the SSE
+        stream means time to the first byte, not the life of the stream.
+
+        Deliberately not logged: request bodies and client IPs. The
+        submission route already logs the forwarding chain it rate-limits
+        on, and that is the only place the IP is load-bearing.
+        """
+        request_id = uuid.uuid4().hex[:8]
+        request.state.request_id = request_id
+        structlog.contextvars.clear_contextvars()
+        structlog.contextvars.bind_contextvars(
+            request_id=request_id,
+            method=request.method,
+            path=request.url.path,
+        )
+        # App Platform probes /healthz every few seconds. At INFO those
+        # probes would be most of the stream and none of the signal, so
+        # they drop to DEBUG — still there when a probe starts failing
+        # and someone turns SVR_LOG_LEVEL down.
+        emit = logger.debug if request.url.path == "/healthz" else logger.info
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            # Logged here rather than left to the handler below so the
+            # request line exists for failures too; the traceback is the
+            # handler's job.
+            logger.warning(
+                "http.request",
+                status_code=500,
+                duration_ms=round((time.perf_counter() - started) * 1000, 1),
+            )
+            raise
+        else:
+            emit(
+                "http.request",
+                status_code=response.status_code,
+                duration_ms=round((time.perf_counter() - started) * 1000, 1),
+            )
+            return response
+        finally:
+            structlog.contextvars.clear_contextvars()
+
+    @app.exception_handler(Exception)
+    async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
+        """Turn an unattributed 500 into one traceback plus a typed body.
+
+        Starlette's default renders a plain-text traceback that no log
+        collector can parse, and hands the client a bare 500 the front
+        end cannot read. ``request_id`` is passed explicitly: this runs
+        outside the middleware above, whose context is already cleared.
+        """
+        logger.error(
+            "api.unhandled",
+            request_id=getattr(request.state, "request_id", None),
+            method=request.method,
+            path=request.url.path,
+            exc_info=exc,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": {
+                    "code": "internal",
+                    "message": "Something went wrong. Try again.",
+                }
+            },
+        )
 
     @app.get("/healthz", tags=["meta"])
     async def healthz() -> dict[str, str]:

@@ -23,12 +23,13 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any
+
+import structlog
 
 from svr_api.jobs import keys
 from svr_api.schemas import (
@@ -40,7 +41,7 @@ from svr_api.schemas import (
 )
 from svr_api.storage import Storage
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class JobAlreadyExistsError(Exception):
@@ -201,9 +202,9 @@ class JobRegistry:
         ]
         for job_id in stale:
             logger.warning(
-                "registry.reap job_id=%s silent_for=%.0fs",
-                job_id,
-                (now - self._jobs[job_id].updated_at).total_seconds(),
+                "registry.reap",
+                job_id=job_id,
+                silent_for_s=round((now - self._jobs[job_id].updated_at).total_seconds()),
             )
             await self.update(
                 job_id,
@@ -346,12 +347,12 @@ class JobRegistry:
         except KeyError:
             return None
         except Exception as e:
-            logger.warning("registry.read.error job_id=%s err=%s", job_id, e)
+            logger.warning("registry.read.error", job_id=job_id, error=str(e))
             return None
         try:
             return JobStatus.model_validate_json(raw)
         except Exception as e:
-            logger.warning("registry.load.parse_error job_id=%s err=%s", job_id, e)
+            logger.warning("registry.load.parse_error", job_id=job_id, error=str(e))
             return None
 
     def _write_status(self, status: JobStatus) -> None:

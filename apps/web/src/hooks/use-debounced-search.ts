@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { track } from "@/lib/analytics";
+
 /** Wait this long after the last keystroke before asking the API. */
 const DEBOUNCE_MS = 250;
 
@@ -30,11 +32,16 @@ type SearchFetcher<T> = (
  *
  * One call per source, each with its own state, so a source that is slow
  * or down neither blocks nor blanks the other's results.
+ *
+ * `source` names the backend for the `search_performed` event, which is
+ * reported once per debounced query — the keystrokes that never became a
+ * request are not searches.
  */
 export function useDebouncedSearch<T>(
   query: string,
   fetcher: SearchFetcher<T>,
-  errorFallback: string
+  errorFallback: string,
+  source: string
 ): SearchState<T> {
   const [state, setState] = useState<SearchState<T>>({
     titles: [],
@@ -54,6 +61,9 @@ export function useDebouncedSearch<T>(
     setState((s) => ({ ...s, loading: true, error: null, idle: false }));
 
     const timer = window.setTimeout(() => {
+      // Length only — the query itself is what the user is reading, and
+      // it is not ours to ship off.
+      track("search_performed", { query_length: trimmed.length, source });
       fetcher(trimmed, controller.signal)
         .then((res) =>
           setState({
@@ -79,7 +89,7 @@ export function useDebouncedSearch<T>(
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, fetcher, errorFallback]);
+  }, [query, fetcher, errorFallback, source]);
 
   return state;
 }

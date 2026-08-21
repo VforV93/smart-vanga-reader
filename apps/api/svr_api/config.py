@@ -6,8 +6,9 @@ package root) is honoured; see ``.env.example`` for the full list of
 knobs.
 
 :class:`StorageSettings` holds the fields both deployables need — the
-API serves artifacts, the worker writes them — so ``svr_worker`` can
-inherit it rather than restating the bucket wiring and drifting from it.
+API serves artifacts, the worker writes them, and both log into the same
+collected stream — so ``svr_worker`` can inherit it rather than restating
+that wiring and drifting from it.
 Detector configuration lives in the worker, not here: the API process no
 longer loads a model.
 """
@@ -22,10 +23,11 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from svr.core.paths import anchor_to_repo
+from svr_api.logging import LogFormat
 
 
 class StorageSettings(BaseSettings):
-    """Artifact-storage wiring, shared by the API and the worker."""
+    """What both deployables need: artifact-storage wiring and logging."""
 
     # ── Data on disk ─────────────────────────────────────────────
     data_dir: Path = Field(
@@ -71,6 +73,22 @@ class StorageSettings(BaseSettings):
     spaces_secret: str | None = Field(
         default=None,
         description="Spaces secret access key. Secret — never commit.",
+    )
+
+    # ── Logging ──────────────────────────────────────────────────
+    # Shared, because the deployed log stream is one stream: App
+    # Platform forwards both components' stdout to the same collector,
+    # so they have to agree on the format.
+    log_level: str = Field(
+        default="INFO",
+        description="Root log level (DEBUG/INFO/WARNING/ERROR).",
+    )
+    log_format: LogFormat = Field(
+        default="json",
+        description=(
+            "`json` — one object per line, what the log collector parses. "
+            "`console` — colourised human output for `make dev`."
+        ),
     )
 
     model_config = SettingsConfigDict(

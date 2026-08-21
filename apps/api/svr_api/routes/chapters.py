@@ -9,10 +9,10 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 import json
-import logging
 import mimetypes
 from pathlib import PurePosixPath
 
+import structlog
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
@@ -30,7 +30,7 @@ from svr_api.schemas import (
     QueuedJob,
 )
 
-logger = logging.getLogger(__name__)
+logger = structlog.get_logger(__name__)
 
 router = APIRouter(tags=["chapters"])
 
@@ -51,14 +51,14 @@ async def create_chapter(
     # chain is the input the limiter keys on, and getting it wrong fails
     # *open* — silently, with every request looking fine.
     logger.info(
-        "chapters.submit client=%s xff=%r real_ip=%r peer=%s",
-        caller,
-        request.headers.get("x-forwarded-for"),
-        request.headers.get("x-real-ip"),
-        request.client.host if request.client else None,
+        "chapters.submit",
+        client=caller,
+        xff=request.headers.get("x-forwarded-for"),
+        real_ip=request.headers.get("x-real-ip"),
+        peer=request.client.host if request.client else None,
     )
     if not limiter.allow(caller):
-        logger.warning("chapters.rate_limited client=%s", caller)
+        logger.warning("chapters.rate_limited", client=caller)
         raise HTTPException(
             status_code=429,
             detail={
@@ -71,7 +71,7 @@ async def create_chapter(
     # Depth is checked before the job is created so a rejected submission
     # leaves nothing behind — no status.json for a job that never queued.
     if queue.depth() >= settings.max_queue_depth:
-        logger.warning("chapters.queue_full depth=%d", queue.depth())
+        logger.warning("chapters.queue_full", depth=queue.depth())
         raise HTTPException(
             status_code=503,
             detail={
@@ -99,7 +99,7 @@ async def create_chapter(
             # Either the artifacts are gone, or the job was interrupted
             # without ever reaching a verdict. Both would otherwise be
             # served forever as a cache hit nobody can escape.
-            logger.warning("chapters.stale_cache job_id=%s — rebuilding", job_id)
+            logger.warning("chapters.stale_cache", job_id=job_id, action="rebuilding")
             await _discard_job(registry, job_id)
             existing = None
         if existing is not None:
@@ -215,7 +215,7 @@ async def get_manifest(job_id: str, request: Request):
         # The job says ready but its artifacts are gone — swept, or
         # deleted by hand. Forget it rather than serving a 500 forever:
         # 404 is the truth, and eviction lets a re-submit rebuild it.
-        logger.warning("manifest.missing job_id=%s — discarding", job_id)
+        logger.warning("manifest.missing", job_id=job_id, action="discarding")
         await _discard_job(registry, job_id)
         raise HTTPException(status_code=404, detail="job not found") from e
 
