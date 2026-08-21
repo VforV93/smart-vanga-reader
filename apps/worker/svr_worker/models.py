@@ -44,6 +44,38 @@ def apply_thread_budget(settings: WorkerSettings) -> None:
     )
 
 
+def disable_unavailable_nnpack() -> None:
+    """Stop torch re-probing a convolution backend this CPU lacks.
+
+    NNPACK is one of the CPU convolution backends torch will try. App
+    Platform's shared vCPUs do not expose what it needs, so on the
+    deployed hardware every convolution probes it, fails, and writes
+
+        [W...] Could not initialize NNPACK! Reason: Unsupported hardware.
+
+    Measured in production at roughly five lines a second for the length
+    of a chapter — thousands per job, burying the pipeline's own output.
+    None of it is reachable from :mod:`svr_api.logging`: it is written to
+    stderr from C++, so it carries no ``message_json`` and no log level
+    suppresses it.
+
+    Switching the backend off costs nothing where the warning appears,
+    because there it was never usable in the first place.
+    :func:`is_available` reports what the *hardware* supports rather than
+    whether the backend is enabled, so this only ever disables something
+    already reported unusable — a machine whose CPU does support NNPACK
+    keeps it, and local runs are unaffected.
+    """
+    import torch  # heavy import; deliberately inside the function
+
+    if torch.backends.nnpack.is_available():
+        return
+    torch.backends.nnpack.set_flags(False)
+    # One line a boot, and the only evidence the switch engaged: the
+    # thing it suppresses is the absence of thousands of others.
+    logger.info("worker.nnpack_disabled")
+
+
 def resolve_weights(settings: WorkerSettings, storage: Storage) -> Path | None:
     """Local directory the detector should load fine-tuned weights from.
 

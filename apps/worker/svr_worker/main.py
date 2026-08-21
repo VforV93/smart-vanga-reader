@@ -125,6 +125,7 @@ async def _amain() -> None:
 
     settings.scratch_dir.mkdir(parents=True, exist_ok=True)
     models.apply_thread_budget(settings)
+    models.disable_unavailable_nnpack()
 
     storage = build_storage(settings)
     # Checkpoints are shared across environments, so they are fetched
