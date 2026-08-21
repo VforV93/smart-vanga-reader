@@ -140,7 +140,12 @@ def build_predictor(settings: WorkerSettings, weights: Path | None = None) -> Pr
 
     from svr.detect.magi_v2 import MagiV2Predictor  # heavy import; keep lazy
 
-    return MagiV2Predictor(device=settings.device, upsample=settings.upsample)
+    return MagiV2Predictor(
+        device=settings.device,
+        upsample=settings.upsample,
+        text_nms_iou=settings.magi_v2_text_nms_iou,
+        text_containment_suppression=settings.magi_v2_text_containment,
+    )
 
 
 async def warm(predictor: Predictor, settings: WorkerSettings) -> None:
