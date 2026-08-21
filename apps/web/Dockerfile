@@ -21,6 +21,10 @@ COPY apps/web/package.json apps/web/package-lock.json ./
 RUN npm ci
 
 COPY apps/web/ ./
+# Debug boxes in the reader ("D") are off in deployed builds; pass
+# --build-arg VITE_READER_DEBUG=1 to re-enable them for a debug image.
+ARG VITE_READER_DEBUG
+ENV VITE_READER_DEBUG=$VITE_READER_DEBUG
 # api.generated.ts is committed, so no codegen step here — the image must
 # not need a running API to build.
 RUN npm run build
