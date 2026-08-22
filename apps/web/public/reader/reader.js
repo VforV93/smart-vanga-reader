@@ -519,10 +519,15 @@ function render() {
 /** Static outlines for boxes with no reading position. */
 function renderOverlays() {
   els.canvas.querySelectorAll(".overlay").forEach(n => n.remove());
+  // In the panel view reveal units are represented by their covers, so
+  // outlining them too would double up. But every view that drops the
+  // covers (debug, full page, filler/pending pages) would otherwise show
+  // *nothing* for an enabled reveal class — its checkbox would be dead
+  // while every other layer draws. Outline them there.
+  const coversShown =
+    !state.debugBoxes && !state.fullPage && !isSequenceless(currentPage());
   for (const b of currentPage().boxes || []) {
-    // Reveal units are drawn as covers, not outlines — except in debug
-    // mode, where the covers are off and we want to see every raw box.
-    if (b.reveal && !state.debugBoxes) continue;
+    if (b.reveal && coversShown) continue;
     if (!classEnabled(b.cls)) continue;
     const el = document.createElement("div");
     el.className = `overlay cls-${b.cls}`;
@@ -956,6 +961,7 @@ function toggleFullPage() {
   state.fullPage = !state.fullPage;
   state.bridgeTo = -1;
   renderCovers();
+  renderOverlays(); // reveal classes switch between covers and outlines
   updateTransform();
   updateHUD();
 }
