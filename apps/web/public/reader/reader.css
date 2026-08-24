@@ -1,3 +1,9 @@
+/* The HUD's content height. Everything anchored to the bottom of the
+   screen (viewport inset, HUD, batch bar, settings) adds the iOS home-
+   indicator safe area on top of it, so the controls stay tappable when
+   the page runs edge-to-edge under viewport-fit=cover. */
+:root { --hud-h: 44px; }
+
 html, body {
   margin: 0;
   padding: 0;
@@ -10,7 +16,7 @@ html, body {
 
 #viewport {
   position: absolute;
-  inset: 0 0 44px 0;
+  inset: 0 0 calc(var(--hud-h) + env(safe-area-inset-bottom, 0px)) 0;
   overflow: hidden;
 }
 
@@ -105,19 +111,25 @@ html, body {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 44px;
+  height: calc(var(--hud-h) + env(safe-area-inset-bottom, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 0 20px;
+  padding: 0 20px env(safe-area-inset-bottom, 0px);
   background: #050506;
   border-top: 1px solid #1a1a1c;
   font-size: 13px;
   color: #9a9aa2;
 }
 
-#progress { font-variant-numeric: tabular-nums; }
+#progress {
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 #hint { opacity: .6; }
 
 #progress-block, #hud-right {
@@ -132,8 +144,9 @@ html, body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#settings-open { flex-shrink: 0; }
-#settings-open[data-open="true"] { color: #e5e5e7; background: #1a1a1c; }
+#settings-open, #fullpage-toggle { flex-shrink: 0; }
+#settings-open[data-open="true"],
+#fullpage-toggle[data-on="true"] { color: #e5e5e7; background: #1a1a1c; }
 
 .hud-nav {
   background: transparent;
@@ -152,7 +165,7 @@ html, body {
 #settings {
   position: absolute;
   right: 12px;
-  bottom: 56px;
+  bottom: calc(var(--hud-h) + env(safe-area-inset-bottom, 0px) + 12px);
   z-index: 20;
   width: 268px;
   max-height: calc(100% - 80px);
@@ -283,7 +296,7 @@ html, body {
   opacity: 1;
   background: rgba(20, 20, 22, .85);
 }
-.page-nav:disabled { opacity: .15 !important; cursor: default; }
+.page-nav[data-visible="true"]:disabled { opacity: .15; cursor: default; }
 #page-nav-prev { left: 12px; }
 #page-nav-next { right: 12px; }
 
@@ -353,7 +366,7 @@ html, body {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 44px;
+  bottom: calc(var(--hud-h) + env(safe-area-inset-bottom, 0px));
   display: flex;
   align-items: center;
   gap: 12px;
@@ -398,4 +411,44 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation-duration: 2.4s; }
   .batch-cell.is-active { animation: none; }
+}
+
+/* ── Touch / narrow screens ─────────────────────────────────────────────
+   Portrait phones have no letterbox at the sides, so the desktop-sized
+   page-nav slabs would sit on top of the artwork. Slim them down to bare
+   chevrons that mark the tap zones without covering the page — the whole
+   outer third is still clickable, and a horizontal swipe turns the page
+   too (see the touch handlers in reader.js). The keyboard hint is
+   replaced by buttons for the same actions. */
+@media (pointer: coarse), (max-width: 640px) {
+  #hint { display: none; }
+  .hud-nav { font-size: 14px; padding: 8px 10px; }
+
+  .page-nav {
+    width: 44px;
+    height: 30%;
+    min-height: 96px;
+    background: none;
+    font-size: 34px;
+    color: #fff;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, .9);
+  }
+  .page-nav[data-visible="true"] { opacity: .45; }
+  .page-nav[data-visible="true"]:hover:not(:disabled) { background: none; }
+  #page-nav-prev { left: 0; }
+  #page-nav-next { right: 0; }
+}
+
+@media (max-width: 640px) {
+  #hud { gap: 8px; padding-left: 8px; padding-right: 8px; font-size: 12px; }
+  /* Icon-only buttons: the words don't fit next to the counters. */
+  .hud-btn-word { display: none; }
+  #batches { padding: 8px 12px; }
+  /* The settings popover becomes a bottom sheet spanning the screen. */
+  #settings {
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: 60vh;
+  }
 }

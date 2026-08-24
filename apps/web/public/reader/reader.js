@@ -58,6 +58,7 @@ const els = {
   pageNavPrev: document.getElementById("page-nav-prev"),
   pageNavNext: document.getElementById("page-nav-next"),
   settings: document.getElementById("settings"),
+  fullpageToggle: document.getElementById("fullpage-toggle"),
   settingsOpen: document.getElementById("settings-open"),
   settingsClose: document.getElementById("settings-close"),
   settingsClasses: document.getElementById("settings-classes"),
@@ -73,6 +74,13 @@ const els = {
 // arrows sit inside them so the affordance matches the behaviour.
 const PAGE_TURN_EDGE_LEFT = 0.35;
 const PAGE_TURN_EDGE_RIGHT = 0.65;
+
+// Coarse pointer ≈ touch device. Swipes turn pages, the left edge of the
+// panel view taps back (there is no ← key), and the HUD's keyboard hint
+// gives way to buttons (see the matching media queries in reader.css).
+const touchUI = window.matchMedia("(pointer: coarse)");
+// Narrow screens get the compact HUD text — same breakpoint as the CSS.
+const narrowUI = window.matchMedia("(max-width: 640px)");
 
 const CLASS_ORDER = [
   "panel",
@@ -385,13 +393,18 @@ async function boot() {
     emit("ready", { pages: state.manifest.pages.length });
     schedulePoll();
     window.addEventListener("resize", updateTransform);
+    narrowUI.addEventListener("change", updateHUD);
     document.addEventListener("keydown", onKey);
     els.viewport.addEventListener("click", onViewportClick);
+    els.viewport.addEventListener("touchstart", onTouchStart, { passive: true });
+    els.viewport.addEventListener("touchend", onTouchEnd, { passive: true });
+    els.viewport.addEventListener("touchcancel", onTouchCancel, { passive: true });
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
     els.hudPrev.addEventListener("click", stop(prevPage));
     els.hudNext.addEventListener("click", stop(nextPage));
     els.pageNavPrev.addEventListener("click", stop(prevPage));
     els.pageNavNext.addEventListener("click", stop(nextPage));
+    els.fullpageToggle.addEventListener("click", stop(toggleFullPage));
     els.settingsOpen.addEventListener("click", stop(() => toggleSettings()));
     els.settingsClose.addEventListener("click", stop(() => toggleSettings(false)));
     els.settingsReset.addEventListener("click", stop(resetLayers));
@@ -737,26 +750,31 @@ function updateHUD() {
   const p = state.pageIdx + 1;
   const P = state.manifest.pages.length;
   const page = currentPage();
+  // Narrow screens: drop the "page" word and the full-page suffix (the ⛶
+  // button lights up instead) so the counters survive a phone-width HUD.
+  const compact = narrowUI.matches;
+  const pageLabel = compact ? `${p}/${P}` : `page ${p}/${P}`;
   const debugSuffix = state.debugBoxes ? `  ·  debug (${(page.boxes || []).length})` : "";
   if (isPendingPage(page)) {
     els.progress.textContent =
-      `page ${p}/${P}  ·  ${state.stalled ? "not panelled" : "panelling…"}`;
+      `${pageLabel}  ·  ${state.stalled ? "not panelled" : "panelling…"}`;
   } else if (isSkipPage(page)) {
-    els.progress.textContent = `page ${p}/${P}  ·  filler${debugSuffix}`;
+    els.progress.textContent = `${pageLabel}  ·  filler${debugSuffix}`;
   } else {
     const panel = state.panelIdx + 1;
     const nPanels = page.panels.length;
     const nTexts = panelTexts().length;
     const shown = state.textIdx + 1;
     els.progress.textContent =
-      `page ${p}/${P}  ·  panel ${panel}/${nPanels}` +
+      `${pageLabel}  ·  panel ${panel}/${nPanels}` +
       (nTexts ? `  ·  bubble ${shown}/${nTexts}` : "  ·  (no text)") +
-      (state.fullPage ? "  ·  full page" : "") +
+      (state.fullPage && !compact ? "  ·  full page" : "") +
       (state.bridgeTo >= 0 ? `  ·  bridge → panel ${state.bridgeTo + 1}` : "") +
       debugSuffix;
   }
   els.hudPrev.disabled = state.pageIdx === 0;
   els.hudNext.disabled = state.pageIdx === P - 1;
+  els.fullpageToggle.dataset.on = state.fullPage ? "true" : "false";
   const showSideNav = state.fullPage || isSequenceless(page);
   els.pageNavPrev.dataset.visible = showSideNav ? "true" : "false";
   els.pageNavNext.dataset.visible = showSideNav ? "true" : "false";
@@ -844,16 +862,52 @@ function pageTurnMode() {
   return state.fullPage || isSequenceless(currentPage());
 }
 
+// ── Touch navigation ─────────────────────────────────────────────────────
+// A horizontal one-finger swipe turns the page in every mode — the touch
+// analogue of Shift+←/→. Swiping left goes forward, matching the way a
+// left-to-right page physically flips. Taps keep their click behaviour.
+const SWIPE_MIN_PX = 48;    // below this it's a sloppy tap, not a swipe
+const SWIPE_MAX_MS = 600;   // slower than this is a hesitation, not a flick
+const TAP_BACK_EDGE = 0.2;  // panel view: left strip that steps back
+let swipeStart = null;      // {x, y, t} while a one-finger touch is down
+let swipedAt = 0;           // suppresses the click a swipe may still fire
+
+function onTouchStart(e) {
+  swipeStart = e.touches.length === 1
+    ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() }
+    : null; // a second finger means pinch/scroll territory — stand down
+}
+
+function onTouchCancel() { swipeStart = null; }
+
+function onTouchEnd(e) {
+  if (!swipeStart || e.touches.length > 0) return;
+  const dx = e.changedTouches[0].clientX - swipeStart.x;
+  const dy = e.changedTouches[0].clientY - swipeStart.y;
+  const dt = Date.now() - swipeStart.t;
+  swipeStart = null;
+  if (dt > SWIPE_MAX_MS) return;
+  if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+  swipedAt = Date.now();
+  (dx < 0 ? nextPage : prevPage)();
+}
+
 /** Viewport clicks turn the page in full-page mode — right edge forward,
- *  left edge back — and step the reveal sequence otherwise. */
+ *  left edge back — and step the reveal sequence otherwise. On touch
+ *  devices the panel view also gives the left edge to back(), because
+ *  there is no ← key to retreat with. */
 function onViewportClick(e) {
-  if (!pageTurnMode()) {
-    advance();
-    return;
-  }
+  // Browsers don't promise a big swipe won't also deliver a click; a
+  // page turn that instantly advances a bubble on the new page is jarring.
+  if (Date.now() - swipedAt < 500) return;
   const rect = els.viewport.getBoundingClientRect();
   if (rect.width <= 0) return;
   const x = (e.clientX - rect.left) / rect.width;
+  if (!pageTurnMode()) {
+    if (touchUI.matches && x <= TAP_BACK_EDGE) back();
+    else advance();
+    return;
+  }
   if (x >= PAGE_TURN_EDGE_RIGHT) nextPage();
   else if (x <= PAGE_TURN_EDGE_LEFT) prevPage();
   // Between the two edges nothing happens, by design — see the constants.

@@ -72,7 +72,10 @@ export function ReaderPage() {
   const src = `/reader/reader.html?manifest=${manifest}${debugAllowed ? "" : "&debug=0"}`;
 
   return (
-    <div className="fixed inset-0">
+    // h-dvh, not inset-0: on mobile the layout viewport extends under the
+    // browser's collapsing toolbars, which would push the reader's bottom
+    // HUD off screen. The dynamic viewport height tracks what's visible.
+    <div className="fixed inset-x-0 top-0 h-dvh">
       <iframe
         ref={frame}
         src={src}
@@ -88,7 +91,7 @@ export function ReaderPage() {
         type="button"
         onClick={() => navigate("/")}
         aria-label="Return to home"
-        className="absolute left-3 top-3 z-10 flex items-center gap-1.5 rounded-md bg-black/60 px-3 py-1.5 text-xs font-medium text-white/85 ring-1 ring-white/10 backdrop-blur-sm transition-colors hover:bg-black/85 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className="absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-10 flex items-center gap-1.5 rounded-md bg-black/60 px-3 py-1.5 text-xs font-medium text-white/85 ring-1 ring-white/10 backdrop-blur-sm transition-colors hover:bg-black/85 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
         Home

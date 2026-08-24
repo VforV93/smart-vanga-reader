@@ -210,7 +210,7 @@ function Brand({ tourActive }: { tourActive: boolean }) {
 function Hero() {
   return (
     <div className="space-y-3 text-center">
-      <div className="flex items-center justify-center gap-3 text-3xl font-bold tracking-tight sm:text-4xl">
+      <div className="flex flex-wrap items-center justify-center gap-2 text-2xl font-bold tracking-tight sm:gap-3 sm:text-4xl">
         <span>Search</span>
         <MangaArrow />
         <span>Breathe</span>

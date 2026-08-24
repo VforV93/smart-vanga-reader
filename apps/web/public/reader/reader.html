@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Smart Vanga Reader</title>
-  <link rel="stylesheet" href="reader.css?v=16">
+  <link rel="stylesheet" href="reader.css?v=17">
 </head>
 <body>
   <div id="viewport">
@@ -52,10 +52,11 @@
     </span>
     <span id="hud-right">
       <span id="hint">→ / Space: next · ← : back · Shift+←/→: page · F: full page · R: restart panel · D: debug · S: layers</span>
-      <button id="settings-open" class="hud-nav" type="button" aria-label="Layer settings">⚙ layers</button>
+      <button id="fullpage-toggle" class="hud-nav" type="button" aria-label="Toggle full page view">⛶<span class="hud-btn-word"> page</span></button>
+      <button id="settings-open" class="hud-nav" type="button" aria-label="Layer settings">⚙<span class="hud-btn-word"> layers</span></button>
     </span>
   </div>
   <div id="error" hidden></div>
-  <script src="reader.js?v=17" type="module"></script>
+  <script src="reader.js?v=18" type="module"></script>
 </body>
 </html>
