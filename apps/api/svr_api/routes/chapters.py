@@ -256,7 +256,18 @@ async def get_page_image(job_id: str, filename: str, request: Request):
         storage.presigned_url, key, settings.presigned_ttl_seconds
     )
     if url is not None:
-        return RedirectResponse(url, status_code=307)
+        # Without an explicit lifetime every request re-resolves to a
+        # *fresh* signed URL, which defeats the browser cache — the reader
+        # preloads neighbouring pages, and each page turn would refetch
+        # the image it just warmed. Half the signature TTL keeps any
+        # cached redirect pointing at a URL with plenty of life left.
+        return RedirectResponse(
+            url,
+            status_code=307,
+            headers={
+                "Cache-Control": f"private, max-age={settings.presigned_ttl_seconds // 2}"
+            },
+        )
 
     try:
         data = await asyncio.to_thread(storage.get_bytes, key)

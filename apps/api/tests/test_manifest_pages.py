@@ -214,6 +214,11 @@ class TestPageImage:
         r = api_client.get(f"/chapters/{job_id}/pages/001.webp", follow_redirects=False)
         assert r.status_code == 307
         assert r.headers["location"] == signed
+        # The redirect must be cacheable (for less than the signature's
+        # lifetime), or the reader's page preloading is defeated: every
+        # request would mint a fresh signed URL and thus a cache miss.
+        ttl = api_client.app.state.settings.presigned_ttl_seconds
+        assert r.headers["cache-control"] == f"private, max-age={ttl // 2}"
 
     def test_presign_is_scoped_to_the_requested_job(
         self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch

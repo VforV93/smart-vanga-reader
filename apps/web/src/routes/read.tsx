@@ -64,7 +64,12 @@ export function ReaderPage() {
   if (!jobId) return null;
 
   const manifest = encodeURIComponent(`/chapters/${jobId}/manifest`);
-  const src = `/reader/reader.html?manifest=${manifest}`;
+  // Debug boxes ("D") are a dev inspection tool. Deployed builds switch
+  // them off unless the image was built with VITE_READER_DEBUG=1; the
+  // reader treats debug=0 as a hard disable of the toggle.
+  const debugAllowed =
+    import.meta.env.DEV || import.meta.env.VITE_READER_DEBUG === "1";
+  const src = `/reader/reader.html?manifest=${manifest}${debugAllowed ? "" : "&debug=0"}`;
 
   return (
     <div className="fixed inset-0">

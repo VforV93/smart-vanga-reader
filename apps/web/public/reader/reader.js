@@ -31,6 +31,8 @@ const state = {
                            // bubbles stay revealed once consumed.
   debugBoxes: false,       // when true, drop the covers and label every
                            // box with its class + score. Toggle with "D".
+  debugAllowed: true,      // false when the embedding page passed debug=0
+                           // (deployed builds) — the toggle goes dead.
   classes: [],             // every class present in this manifest, in
                            // display order, with counts + reveal flag.
   defaultOn: new Set(),    // classes shown unless the user says otherwise.
@@ -340,7 +342,12 @@ async function fetchManifest(url) {
 async function boot() {
   const qs = new URLSearchParams(location.search);
   const url = qs.get("manifest") || "./manifest.json";
-  if (qs.get("debug") === "1") state.debugBoxes = true;
+  if (qs.get("debug") === "0") {
+    state.debugAllowed = false;
+    const hint = document.getElementById("hint");
+    if (hint) hint.textContent = hint.textContent.replace(" · D: debug", "");
+  }
+  if (state.debugAllowed && qs.get("debug") === "1") state.debugBoxes = true;
   progressStorageKey = `svr:reader-progress:${url}`;
   state.manifestUrl = url;
   try {
@@ -454,6 +461,42 @@ function isBridgeRevealed(ownerIdx, bubble) {
   );
 }
 
+// ── Page preloading ──────────────────────────────────────────────────────
+// Turning a page swaps the <img> src, and without this the fetch+decode
+// happens right on the transition — a visible stall, especially online
+// where each page is a redirect to object storage. Warm the neighbours
+// instead: nearest pages first, both directions, and hold a reference so
+// the browser keeps them cached and decoded.
+const PRELOAD_RADIUS = 4;
+const preloadedPages = new Map(); // src -> Image, kept alive while in window
+
+function preloadNeighbours() {
+  const pages = state.manifest.pages;
+  const wanted = [];
+  for (let d = 1; d <= PRELOAD_RADIUS; d++) {
+    for (const i of [state.pageIdx + d, state.pageIdx - d]) {
+      if (i >= 0 && i < pages.length) {
+        wanted.push(`${state.manifest.pages_base}/${pages[i].image}`);
+      }
+    }
+  }
+  const keep = new Set(wanted);
+  for (const src of preloadedPages.keys()) {
+    if (!keep.has(src)) preloadedPages.delete(src);
+  }
+  for (const src of wanted) {
+    if (preloadedPages.has(src)) continue;
+    const img = new Image();
+    img.decoding = "async";
+    img.src = src;
+    // decode() pre-rasterizes so the eventual swap doesn't pay it either;
+    // failures (still-downloading page, eviction) are the render path's
+    // problem, not the preloader's.
+    if (img.decode) img.decode().catch(() => {});
+    preloadedPages.set(src, img);
+  }
+}
+
 function render() {
   const page = currentPage();
   const src = `${state.manifest.pages_base}/${page.image}`;
@@ -461,6 +504,7 @@ function render() {
     els.image.setAttribute("src", src);
     els.image.onload = () => updateTransform();
   }
+  preloadNeighbours();
   els.canvas.style.width = page.width + "px";
   els.canvas.style.height = page.height + "px";
   const pending = isPendingPage(page);
@@ -475,10 +519,15 @@ function render() {
 /** Static outlines for boxes with no reading position. */
 function renderOverlays() {
   els.canvas.querySelectorAll(".overlay").forEach(n => n.remove());
+  // In the panel view reveal units are represented by their covers, so
+  // outlining them too would double up. But every view that drops the
+  // covers (debug, full page, filler/pending pages) would otherwise show
+  // *nothing* for an enabled reveal class — its checkbox would be dead
+  // while every other layer draws. Outline them there.
+  const coversShown =
+    !state.debugBoxes && !state.fullPage && !isSequenceless(currentPage());
   for (const b of currentPage().boxes || []) {
-    // Reveal units are drawn as covers, not outlines — except in debug
-    // mode, where the covers are off and we want to see every raw box.
-    if (b.reveal && !state.debugBoxes) continue;
+    if (b.reveal && coversShown) continue;
     if (!classEnabled(b.cls)) continue;
     const el = document.createElement("div");
     el.className = `overlay cls-${b.cls}`;
@@ -549,6 +598,40 @@ function makeCover(t, revealed) {
     height: (y2 - y1) + "px",
   });
   return b;
+}
+
+function nextBridgeTarget() {
+  // Which panel to show a bridge view with when leaving the current one.
+  //
+  // The common case first: a bridge across the border we're about to
+  // cross. This one pauses on every pass — re-reading a panel re-shows
+  // its bridge, mirroring how back()/advance() replay ordinary bubbles.
+  //
+  // Bridges to a *non-adjacent* panel (a bubble straddling two panels
+  // that aren't consecutive in reading order — column layouts do this)
+  // have no border-crossing moment, so without a fallback their covers
+  // would never lift: the reveal loop skips bridge bubbles, and the old
+  // adjacent-only check never fired for them. Show those once, the first
+  // time their earlier panel is read out; `shownBridges` keeps them from
+  // re-triggering on every later panel.
+  const here = state.panelIdx;
+  const panels = currentPage().panels;
+  const nextIdx = here + 1;
+  if (nextIdx < panels.length && findBridgeBubble(here, nextIdx)) return nextIdx;
+  for (const t of panelTexts()) {
+    if (isBridge(t) && !state.shownBridges.has(bridgeKey(here, t.bridge_to))) {
+      return t.bridge_to;
+    }
+  }
+  for (let idx = 0; idx < panels.length; idx++) {
+    if (idx === here) continue;
+    for (const t of panelTexts(idx)) {
+      if (t.bridge_to === here && !state.shownBridges.has(bridgeKey(here, idx))) {
+        return idx;
+      }
+    }
+  }
+  return -1;
 }
 
 function findBridgeBubble(fromIdx, toIdx) {
@@ -770,17 +853,14 @@ function advance() {
     updateHUD();
     return;
   }
-  // All non-bridge bubbles in this panel revealed. If a bridge connects
-  // us to the next panel (in either direction), pause on the bridge view
-  // so the user can read the straddling balloon.
+  // All non-bridge bubbles in this panel revealed. If a bridge involves
+  // this panel, pause on the bridge view so the user can read the
+  // straddling balloon before moving on.
   if (state.bridgeTo < 0) {
-    const nextIdx = state.panelIdx + 1;
-    if (
-      nextIdx < currentPage().panels.length &&
-      findBridgeBubble(state.panelIdx, nextIdx)
-    ) {
-      state.bridgeTo = nextIdx;
-      state.shownBridges.add(bridgeKey(state.panelIdx, nextIdx));
+    const target = nextBridgeTarget();
+    if (target >= 0) {
+      state.bridgeTo = target;
+      state.shownBridges.add(bridgeKey(state.panelIdx, target));
       renderCovers();
       updateTransform();
       updateHUD();
@@ -881,6 +961,7 @@ function toggleFullPage() {
   state.fullPage = !state.fullPage;
   state.bridgeTo = -1;
   renderCovers();
+  renderOverlays(); // reveal classes switch between covers and outlines
   updateTransform();
   updateHUD();
 }
@@ -914,7 +995,8 @@ function onKey(e) {
     case "r": case "R":
       restartPanel(); break;
     case "d": case "D":
-      toggleDebug(); break;
+      if (state.debugAllowed) toggleDebug();
+      break;
     case "s": case "S":
       toggleSettings(); break;
   }

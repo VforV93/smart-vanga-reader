@@ -94,6 +94,32 @@ class WorkerSettings(StorageSettings):
         le=4.0,
         description="MagiV2Predictor upsample factor (ignored for v3/ultra).",
     )
+    # Raw Magi occasionally emits the same bubble twice with slightly
+    # different boxes, which the reader renders as two near-identical
+    # covers. These feed MagiV2Predictor's postprocess; the library keeps
+    # them off by default for a fair raw baseline, so the worker is where
+    # the production values live. None disables a pass.
+    magi_v2_text_nms_iou: float | None = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Per-class NMS IoU for magi_v2 text-family boxes. Duplicate "
+            "detections of one bubble overlap far above this; distinct "
+            "neighbouring bubbles stay below it."
+        ),
+    )
+    magi_v2_text_containment: float | None = Field(
+        default=0.8,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Nested-duplicate suppression for magi_v2 text-family boxes: "
+            "drop the smaller box when this fraction of it lies inside a "
+            "larger one. Catches shifted duplicates whose IoU is too low "
+            "for NMS."
+        ),
+    )
     detect_batch_size: int = Field(
         default=5,
         ge=1,

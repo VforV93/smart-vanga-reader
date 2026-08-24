@@ -45,3 +45,16 @@ def test_disables_nnpack_when_the_cpu_cannot_run_it(
     models.disable_unavailable_nnpack()
 
     assert calls == [False]
+
+
+def test_magi_v2_predictor_carries_the_production_dedup_knobs() -> None:
+    """The library defaults every postprocess pass to off (fair raw
+    baseline for eval); production bubbles come from here, so this is
+    where duplicate suppression must be switched on."""
+    from svr_worker.config import WorkerSettings
+
+    settings = WorkerSettings(internal_token="tok", storage="local")
+    predictor = models.build_predictor(settings)
+
+    assert predictor.text_nms_iou == 0.5
+    assert predictor.text_containment_suppression == 0.8

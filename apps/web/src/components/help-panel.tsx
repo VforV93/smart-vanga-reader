@@ -27,6 +27,15 @@ export function HelpPanel() {
     if (closeTimer.current) window.clearTimeout(closeTimer.current);
     closeTimer.current = window.setTimeout(() => setHovering(false), 150);
   };
+  // An explicit close must clear BOTH states. Dropping only `pinned`
+  // leaves `hovering` latched — the cursor is inside the panel when the
+  // X is clicked, and on touch devices the synthetic mouseenter never
+  // gets a matching mouseleave at all — so the panel would linger.
+  const close = () => {
+    if (closeTimer.current) window.clearTimeout(closeTimer.current);
+    setPinned(false);
+    setHovering(false);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -45,7 +54,7 @@ export function HelpPanel() {
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
       if (btnRef.current?.contains(t) || panelRef.current?.contains(t)) return;
-      setPinned(false);
+      close();
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
@@ -56,7 +65,7 @@ export function HelpPanel() {
       <button
         ref={btnRef}
         type="button"
-        onClick={() => setPinned((p) => !p)}
+        onClick={() => (pinned ? close() : setPinned(true))}
         onMouseEnter={startHover}
         onMouseLeave={endHover}
         aria-label="How it works"
@@ -94,7 +103,7 @@ export function HelpPanel() {
             {pinned && (
               <button
                 type="button"
-                onClick={() => setPinned(false)}
+                onClick={close}
                 aria-label="Close"
                 className="absolute right-3 top-3 rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
