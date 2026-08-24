@@ -133,6 +133,17 @@
     width: 6rem;
     height: 6rem;
   }
+  /* The home-page logo: same living mask, sized like the old <img>. */
+  .tour-mask--brand {
+    width: 9rem;
+    height: 9rem;
+  }
+  .greeting-balloon {
+    padding: 0.8rem 1.05rem;
+  }
+  .greeting-balloon .tour-balloon-text {
+    font-size: 0.85rem;
+  }
   /* The reader HUD wraps to several lines on phones — keep the narrator
      small enough to stay out of it. */
   @media (max-width: 640px) {

@@ -28,8 +28,8 @@ const STEPS: Step[] = [
   {
     text:
       "Ah, a new reader. I am the Mask of Vanga. I look at a manga page " +
-      "and see what others miss: every panel, every speech balloon, and " +
-      "the order they want to be read in. Come, let me show you my parlour.",
+      "and see what others miss: every panel, every speech balloon. " +
+      "Come, let me show you around.",
     next: "Show me",
   },
   {

@@ -1,0 +1,135 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { SpeechBalloon } from "@/components/tutorial/balloon";
+import { TutorialMask } from "@/components/tutorial/mask";
+
+/**
+ * The home-page logo as a living mascot: the same 3D pointer-tracking
+ * mask as the tour, and it talks. Clicking it answers with a random
+ * greeting in a thought-cloud; on landing (when the tour isn't running,
+ * i.e. returning visitors) it greets on its own after a 1-5 s beat.
+ * Greetings fade out on their own so the hero never stays covered.
+ */
+
+const GREETINGS = [
+  "Yo. Ready for today's chapter?",
+  "I foresee... you reading manga. Bold prediction, I know.",
+  "Welcome back. The panels missed you.",
+  "Ah, my favorite reader returns.",
+  "Plot twist: it was you all along.",
+  "I've been floating here all day. Worth it.",
+  "The mask sees all. Mostly speech balloons.",
+  "Senpai noticed you first this time.",
+  "New chapter energy. I can feel it.",
+  "You again? Excellent taste.",
+  "I read 10,000 panels before breakfast.",
+  "Beware of cliffhangers today. I sense one.",
+  "Tsundere mode: it's not like I waited for you.",
+  "Another day, another dramatic page turn.",
+  "My fortune: big reveal in three panels.",
+  "You bring honor to this home page.",
+  "I polished the panels just for you.",
+  "Sound effect: DOOM. Just kidding. Hi.",
+  "The prophecy said you'd click me.",
+  "Nani?! Oh, it's just you. Welcome.",
+  "Filler arc? Not on my watch.",
+  "I only spoil covers, never stories.",
+  "Today's lucky item: a good chapter.",
+  "Keep clicking. I'm full of wisdom. Sort of.",
+  "A wild reader appeared!",
+  "My third eye is for reading ahead.",
+  "Shhh. The balloons are sleeping.",
+  "Power level: over 9000 panels read.",
+  "You may pet the mask. Once.",
+  "Destiny called. It wants you to read.",
+  "I would cry, but I'm made of paper.",
+  "Protagonist aura detected. It's you.",
+  "Panel by panel, we ride at dawn.",
+  "This is my final form. Probably.",
+  "I sense a binge session coming.",
+  "Don't worry, I already checked for spoilers.",
+  "The gutter between panels? I live there.",
+  "Believe it. Or don't. I'm a mask.",
+  "Your reading order is safe with me.",
+  "Chapter 508 was a good one, wasn't it?",
+  "I blinked. You missed it. Masks don't blink.",
+  "Fortune favors the well-read.",
+  "Some see faces. I see reading order.",
+  "Onomatopoeia is my love language.",
+  "KA-BOOM! Sorry, practicing my sound effects.",
+  "I guard this page like a final boss.",
+  "Speedlines follow you everywhere. Impressive.",
+  "One more chapter. You know you want to.",
+  "I'd wink, but the kanji gets in the way.",
+  "Great masks think alike. Hello.",
+];
+
+let lastPick = -1;
+function pickGreeting(): string {
+  let i = Math.floor(Math.random() * GREETINGS.length);
+  if (i === lastPick) i = (i + 1) % GREETINGS.length;
+  lastPick = i;
+  return GREETINGS[i];
+}
+
+const GREETING_VISIBLE_MS = 7000;
+
+export function GreetingMask({ enabled }: { enabled: boolean }) {
+  // `id` changes on every roll so an identical line still re-types.
+  const [greeting, setGreeting] = useState<{ text: string; id: number } | null>(
+    null
+  );
+  const [speaking, setSpeaking] = useState(false);
+  const greeted = useRef(false);
+
+  const greet = useCallback(() => {
+    greeted.current = true;
+    setGreeting({ text: pickGreeting(), id: Date.now() });
+  }, []);
+
+  // Landing greeting after a short beat; skipped while the tour runs
+  // (the tour's own mask is talking) and once the user beat us to it.
+  useEffect(() => {
+    if (!enabled) {
+      setGreeting(null);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      if (!greeted.current) greet();
+    }, 1000 + Math.random() * 4000);
+    return () => window.clearTimeout(t);
+  }, [enabled, greet]);
+
+  useEffect(() => {
+    if (!greeting) return;
+    const t = window.setTimeout(
+      () => setGreeting(null),
+      GREETING_VISIBLE_MS
+    );
+    return () => window.clearTimeout(t);
+  }, [greeting]);
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => enabled && greet()}
+        aria-label="Say hello to the mask"
+        className="block cursor-pointer focus-visible:outline-none"
+      >
+        <TutorialMask className="tour-mask--brand" speaking={speaking} />
+      </button>
+      {greeting && (
+        <div className="absolute left-1/2 top-full z-20 w-max max-w-xs -translate-x-1/2 pt-5">
+          <SpeechBalloon
+            key={greeting.id}
+            text={greeting.text}
+            tail="top"
+            className="greeting-balloon"
+            onSpeakingChange={setSpeaking}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
