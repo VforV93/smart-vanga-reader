@@ -25,40 +25,40 @@ type Step = {
 const STEPS: Step[] = [
   {
     text:
-      "A real page — and you're zoomed straight into its first panel. " +
+      "A real page, and you're zoomed straight into its first panel. " +
       "The dialogue sleeps under my paper covers. Click the panel, or " +
       "press →, to wake the first balloon.",
     waitFor: "reveal",
   },
   {
     text:
-      "See? Only the text was hidden — never the art. That is my one " +
+      "See? Only the text was hidden, never the art. That is my one " +
       "rule: you set the pace, and the page cannot spoil itself. Keep " +
       "clicking to walk panel by panel through the whole chapter.",
   },
   {
     text:
       "Some pages deserve to be seen whole. Press F to switch to the " +
-      "full page — or let me do it for you.",
+      "full page, or let me do it for you.",
     waitFor: "fullpage",
   },
   {
     text:
       "The full page: covers off, arrows at the sides to turn it, F to " +
-      "dive back into the panels. One more secret — open my Layers " +
+      "dive back into the panels. One more secret: open my Layers " +
       "panel with the ⚙ button below, or S.",
     waitFor: "settings",
   },
   {
     text:
       "Everything my eye caught, in rows: panels, text, characters, " +
-      "faces… Tick a row to show or hide it — drop the covers to scroll " +
+      "faces… Tick a row to show or hide it. Drop the covers to scroll " +
       "clean pages, or keep them for the reveal. Rows marked “reveal” " +
       "are the ones I uncover in reading order.",
   },
   {
     text:
-      "That's the whole trick. This chapter is yours now — finish it, " +
+      "That's the whole trick. This chapter is yours now. Finish it, " +
       "then go summon your own. I'll be waiting on the home page.",
   },
 ];
@@ -71,6 +71,7 @@ export function ReaderTour({
   const navigate = useNavigate();
   const [idx, setIdx] = useState(0);
   const [closed, setClosed] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const step = STEPS[idx];
   const last = idx === STEPS.length - 1;
 
@@ -98,12 +99,13 @@ export function ReaderTour({
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-20 z-10 flex items-end gap-1 px-3 sm:bottom-12">
-      <TutorialMask className="tour-mask--sm shrink-0" />
+      <TutorialMask className="tour-mask--sm shrink-0" speaking={speaking} />
       <SpeechBalloon
         text={step.text}
         tail="bottom-left"
         className="pointer-events-auto mb-16 max-w-sm"
         key={idx}
+        onSpeakingChange={setSpeaking}
       >
         {step.waitFor === "fullpage" && (
           <button

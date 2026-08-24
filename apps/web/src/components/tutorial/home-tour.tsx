@@ -27,7 +27,7 @@ type Step = {
 const STEPS: Step[] = [
   {
     text:
-      "Ah — a new reader. I am the Mask of Vanga. I look at a manga page " +
+      "Ah, a new reader. I am the Mask of Vanga. I look at a manga page " +
       "and see what others miss: every panel, every speech balloon, and " +
       "the order they want to be read in. Come, let me show you my parlour.",
     next: "Show me",
@@ -43,14 +43,14 @@ const STEPS: Step[] = [
     target: '[data-tour="search"]',
     text:
       "Here you summon your manga. Type a title, pick a chapter, and I " +
-      "fetch its pages and read them — panels and balloons found on my " +
-      "own, no help needed.",
+      "fetch its pages and read them, finding panels and balloons all on " +
+      "my own. No help needed.",
     next: "And then?",
   },
   {
     text:
-      "Enough talk — a demonstration. I've brought a Dragon Ball Z " +
-      "chapter, already read by my eye. Let me show you how it feels.",
+      "Enough talk. Time for a demonstration! I've brought a Dragon " +
+      "Ball Z chapter, already read by my eye. Let me show you how it feels.",
     next: "Open the chapter",
   },
 ];
@@ -113,6 +113,7 @@ function Scene({
   onNext: () => void;
   onSkip: () => void;
 }) {
+  const [speaking, setSpeaking] = useState(false);
   const skipLink = (
     <button type="button" className="tour-btn tour-btn--ghost" onClick={onSkip}>
       Skip the tour
@@ -145,8 +146,13 @@ function Scene({
             : { left: Math.max(16, Math.min(rect.left, window.innerWidth - 480)), top }
         }
       >
-        <TutorialMask className="tour-mask--sm shrink-0" />
-        <SpeechBalloon text={step.text} tail={tail} className="mt-4 max-w-xs">
+        <TutorialMask className="tour-mask--sm shrink-0" speaking={speaking} />
+        <SpeechBalloon
+          text={step.text}
+          tail={tail}
+          className="mt-4 max-w-xs"
+          onSpeakingChange={setSpeaking}
+        >
           {nextBtn}
           {skipLink}
         </SpeechBalloon>
@@ -157,8 +163,13 @@ function Scene({
   return (
     <div className="absolute inset-0 grid place-items-center p-4">
       <div className="flex max-w-md flex-col items-center">
-        <TutorialMask className="tour-mask--lg" />
-        <SpeechBalloon text={step.text} tail="top" className="mt-6">
+        <TutorialMask className="tour-mask--lg" speaking={speaking} />
+        <SpeechBalloon
+          text={step.text}
+          tail="top"
+          className="mt-6"
+          onSpeakingChange={setSpeaking}
+        >
           {nextBtn}
           {skipLink}
         </SpeechBalloon>

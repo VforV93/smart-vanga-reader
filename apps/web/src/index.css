@@ -93,10 +93,29 @@
   }
 
   .tour-mask {
+    position: relative;
     perspective: 700px;
     animation: tour-float 3.2s ease-in-out infinite;
     filter: drop-shadow(0 14px 22px hsl(240 8% 4% / 0.6))
       drop-shadow(0 0 26px hsl(var(--primary) / 0.28));
+  }
+  /* Emphasis lines that flare around the mask while it speaks — a
+     stepped rotate/scale jitter, like redrawn frames in a manga panel. */
+  .tour-mask-burst {
+    position: absolute;
+    inset: -16%;
+    width: 132%;
+    height: 132%;
+    opacity: 0;
+    transition: opacity 250ms;
+    pointer-events: none;
+    stroke: hsl(var(--primary));
+    stroke-width: 3.5;
+    stroke-linecap: round;
+  }
+  .tour-mask-burst[data-on] {
+    opacity: 1;
+    animation: tour-burst 0.5s steps(1) infinite;
   }
   .tour-mask img {
     width: 100%;
@@ -128,8 +147,10 @@
     background: #f7f2e4;
     color: #17171a;
     border: 3px solid #17171a;
-    border-radius: 1.4rem 1.1rem 1.3rem 1.2rem;
-    padding: 1rem 1.15rem;
+    /* Uneven, oversized radii read as a hand-drawn cloud rather than a
+       UI card; the floating tail dots complete the thought-bubble look. */
+    border-radius: 2.4rem 2.9rem 2.5rem 3rem / 2.9rem 2.4rem 3rem 2.5rem;
+    padding: 1.15rem 1.5rem;
     box-shadow: 5px 6px 0 hsl(240 8% 4% / 0.55);
     animation: tour-pop 180ms ease-out;
   }
@@ -139,40 +160,66 @@
     font-weight: 600;
     letter-spacing: 0.01em;
   }
+  /* Thought-bubble tail: three circles drifting toward the speaker. */
   .tour-balloon-tail {
     position: absolute;
-    width: 2.4rem;
-    height: 2.4rem;
+    width: 3.4rem;
+    height: 3.4rem;
+    pointer-events: none;
   }
-  .tour-balloon-tail .tail-fill {
-    fill: #f7f2e4;
+  .tail-dot {
+    position: absolute;
+    background: #f7f2e4;
+    border: 3px solid #17171a;
+    border-radius: 50%;
+    box-shadow: 2px 3px 0 hsl(240 8% 4% / 0.45);
+    animation: tour-dot-float 2.6s ease-in-out infinite;
   }
-  .tour-balloon-tail .tail-stroke {
-    fill: none;
-    stroke: #17171a;
-    stroke-width: 3;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+  .tail-dot--lg {
+    width: 1.15rem;
+    height: 1.15rem;
   }
-  /* Each tail overlaps the balloon border by a few px so its fill hides
-     the border segment beneath and the wedge merges into the body. */
+  .tail-dot--md {
+    width: 0.75rem;
+    height: 0.75rem;
+    border-width: 2px;
+    animation-delay: 0.3s;
+  }
+  .tail-dot--sm {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-width: 2px;
+    animation-delay: 0.6s;
+  }
+  .tour-balloon-tail--bottom-left {
+    bottom: -3.3rem;
+    left: 1.1rem;
+  }
+  .tour-balloon-tail--bottom-left .tail-dot--lg { top: 0.1rem; left: 1.7rem; }
+  .tour-balloon-tail--bottom-left .tail-dot--md { top: 1.5rem; left: 0.9rem; }
+  .tour-balloon-tail--bottom-left .tail-dot--sm { top: 2.6rem; left: 0.2rem; }
   .tour-balloon-tail--top {
-    top: -2.1rem;
+    top: -3.3rem;
     left: 50%;
     transform: translateX(-50%);
   }
+  .tour-balloon-tail--top .tail-dot--lg { bottom: 0.1rem; left: 1.1rem; }
+  .tour-balloon-tail--top .tail-dot--md { bottom: 1.5rem; left: 1.4rem; }
+  .tour-balloon-tail--top .tail-dot--sm { bottom: 2.6rem; left: 1.6rem; }
   .tour-balloon-tail--left {
-    left: -2.1rem;
-    top: 1.4rem;
+    left: -3.3rem;
+    top: 1rem;
   }
+  .tour-balloon-tail--left .tail-dot--lg { right: 0.1rem; top: 0.7rem; }
+  .tour-balloon-tail--left .tail-dot--md { right: 1.5rem; top: 1.3rem; }
+  .tour-balloon-tail--left .tail-dot--sm { right: 2.6rem; top: 1.8rem; }
   .tour-balloon-tail--right {
-    right: -2.1rem;
-    top: 1.4rem;
+    right: -3.3rem;
+    top: 1rem;
   }
-  .tour-balloon-tail--bottom-left {
-    bottom: -2.2rem;
-    left: 1.6rem;
-  }
+  .tour-balloon-tail--right .tail-dot--lg { left: 0.1rem; top: 0.7rem; }
+  .tour-balloon-tail--right .tail-dot--md { left: 1.5rem; top: 1.3rem; }
+  .tour-balloon-tail--right .tail-dot--sm { left: 2.6rem; top: 1.8rem; }
 
   .tour-btn {
     border: 2px solid #17171a;
@@ -241,6 +288,26 @@
       opacity: 0.15;
     }
   }
+  @keyframes tour-dot-float {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-4px);
+    }
+  }
+  @keyframes tour-burst {
+    0% {
+      transform: rotate(0deg) scale(1);
+    }
+    50% {
+      transform: rotate(12deg) scale(1.06);
+    }
+    100% {
+      transform: rotate(0deg) scale(1);
+    }
+  }
 
   @media (prefers-reduced-motion: reduce) {
     .tour-mask {
@@ -249,7 +316,11 @@
     .tour-mask img {
       transition: none;
     }
-    .tour-balloon {
+    .tour-mask-burst[data-on] {
+      animation: none;
+    }
+    .tour-balloon,
+    .tail-dot {
       animation: none;
     }
   }
