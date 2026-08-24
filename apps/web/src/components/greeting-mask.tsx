@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { SpeechBalloon } from "@/components/tutorial/balloon";
 import { TutorialMask } from "@/components/tutorial/mask";
@@ -84,6 +84,20 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
   } | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const greeted = useRef(false);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+
+  // The balloon floats above the mask, but on views where the mask sits
+  // near the top of the page (e.g. a drilled-down chapter list) that
+  // space may not exist and the balloon would be clipped by the document
+  // edge. Measure after render and push it down just enough to fit —
+  // worst case it briefly rests on the mask's brow instead of vanishing.
+  useLayoutEffect(() => {
+    const el = bubbleRef.current;
+    if (!el) return;
+    el.style.transform = "";
+    const top = el.getBoundingClientRect().top + window.scrollY;
+    if (top < 8) el.style.transform = `translateY(${8 - top}px)`;
+  }, [greeting]);
 
   const greet = useCallback(() => {
     greeted.current = true;
@@ -133,6 +147,7 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
         // z-20 overlay, above the unpositioned hero/search content. The
         // min() cap keeps the off-center balloon on-screen on phones.
         <div
+          ref={bubbleRef}
           className={
             greeting.side === "right"
               ? "absolute bottom-[78%] left-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:left-[90%]"
