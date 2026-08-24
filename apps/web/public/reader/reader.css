@@ -18,17 +18,33 @@ html, body {
   position: absolute;
   inset: 0 0 calc(var(--hud-h) + env(safe-area-inset-bottom, 0px)) 0;
   overflow: hidden;
-  /* Depth for the page-turn rotation on #flip. */
-  perspective: 1400px;
 }
 
 /* The page-turn stage. Fills the viewport so #page-canvas keeps its own
-   coordinate space; the turn animation (reader.js) rotates this element
-   around the screen edge that acts as the book's spine. */
+   coordinate space; the slide (reader.js) translates this element
+   sideways, with the finger during a drag and on its own after a
+   button/key turn. */
 #flip {
   position: absolute;
   inset: 0;
-  backface-visibility: hidden;
+}
+
+/* Stand-in for the neighbouring page while it slides in or out: just
+   the fitted page image, positioned by makeGhost() to match what
+   updateTransform will render once the slide lands. Below the side
+   arrows (z 5), above nothing else that matters. */
+.page-ghost {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  will-change: transform;
+}
+.page-ghost img { position: absolute; }
+/* A not-yet-panelled neighbour previews with the same "not ready" look
+   the real render will have. */
+.page-ghost.is-pending img {
+  filter: blur(14px) grayscale(.4) brightness(.62);
 }
 
 #page-canvas {

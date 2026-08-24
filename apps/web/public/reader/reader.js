@@ -398,6 +398,9 @@ async function boot() {
     document.addEventListener("keydown", onKey);
     els.viewport.addEventListener("click", onViewportClick);
     els.viewport.addEventListener("touchstart", onTouchStart, { passive: true });
+    // Not passive: an active page drag preventDefaults the browser's own
+    // overscroll/refresh gestures so the page tracks the finger cleanly.
+    els.viewport.addEventListener("touchmove", onTouchMove, { passive: false });
     els.viewport.addEventListener("touchend", onTouchEnd, { passive: true });
     els.viewport.addEventListener("touchcancel", onTouchCancel, { passive: true });
     const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
@@ -864,35 +867,150 @@ function pageTurnMode() {
 }
 
 // ── Touch navigation ─────────────────────────────────────────────────────
-// A horizontal one-finger swipe turns the page in every mode — the touch
-// analogue of Shift+←/→. Swiping left goes forward, matching the way a
-// left-to-right page physically flips. Taps keep their click behaviour.
+// Two gestures share the touch handlers:
+//
+//   * Page-turn mode (full page, filler, pending): a horizontal drag
+//     moves the whole page with the finger, shorts-style — the
+//     neighbouring page rides in alongside as a ghost preview, and
+//     releasing either commits the turn or glides everything back.
+//   * Panel mode: the view is a zoomed crop, so dragging it sideways
+//     would fight the zoom. A quick horizontal flick turns the page
+//     instead, and taps keep their click behaviour.
 const SWIPE_MIN_PX = 48;    // below this it's a sloppy tap, not a swipe
 const SWIPE_MAX_MS = 600;   // slower than this is a hesitation, not a flick
 // Panel view on touch: left third steps back, the rest advances — wide
 // enough that "tap left to go back" is true wherever on the left you tap.
 const TAP_BACK_EDGE = 1 / 3;
-let swipeStart = null;      // {x, y, t} while a one-finger touch is down
-let swipedAt = 0;           // suppresses the click a swipe may still fire
+const DRAG_START_PX = 8;           // horizontal intent before tracking starts
+const DRAG_COMMIT_FRACTION = 0.25; // dragged this far → the turn commits
+const DRAG_FLICK_PX = 40;          // a short-but-fast throw also commits
+const DRAG_FLICK_MS = 250;
+// Resistance when dragging past the first or last page — the page
+// follows a little, so the end of the chapter feels like an edge
+// rather than a dead screen.
+const DRAG_RUBBER_BAND = 0.35;
 
-function onTouchStart(e) {
-  swipeStart = e.touches.length === 1
-    ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() }
-    : null; // a second finger means pinch/scroll territory — stand down
+let gesture = null;  // one-finger gesture in flight; .drag set once tracking
+let swipedAt = 0;    // suppresses the click a swipe may still fire
+
+function reducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-function onTouchCancel() { swipeStart = null; }
+function onTouchStart(e) {
+  if (e.touches.length !== 1) {
+    // A second finger means pinch/scroll territory — stand down, and
+    // glide any half-dragged page back where it was.
+    if (gesture?.drag) settleDrag(gesture.drag, false);
+    gesture = null;
+    return;
+  }
+  landPendingTurn();
+  gesture = {
+    x: e.touches[0].clientX,
+    y: e.touches[0].clientY,
+    t: Date.now(),
+    drag: null,
+  };
+}
+
+function onTouchMove(e) {
+  if (!gesture || e.touches.length !== 1) return;
+  const dx = e.touches[0].clientX - gesture.x;
+  const dy = e.touches[0].clientY - gesture.y;
+  if (!gesture.drag) {
+    if (!pageTurnMode() || reducedMotion()) return;
+    if (Math.abs(dx) < DRAG_START_PX || Math.abs(dx) < Math.abs(dy) * 1.2) {
+      return;
+    }
+    gesture.drag = startDrag();
+  }
+  // The drag owns this touch — no browser overscroll/refresh gestures.
+  e.preventDefault();
+  moveDrag(gesture.drag, dx);
+}
+
+function onTouchCancel() {
+  if (gesture?.drag) settleDrag(gesture.drag, false);
+  gesture = null;
+}
 
 function onTouchEnd(e) {
-  if (!swipeStart || e.touches.length > 0) return;
-  const dx = e.changedTouches[0].clientX - swipeStart.x;
-  const dy = e.changedTouches[0].clientY - swipeStart.y;
-  const dt = Date.now() - swipeStart.t;
-  swipeStart = null;
+  if (!gesture || e.touches.length > 0) return;
+  const g = gesture;
+  gesture = null;
+  const dx = e.changedTouches[0].clientX - g.x;
+  const dy = e.changedTouches[0].clientY - g.y;
+  const dt = Date.now() - g.t;
+  if (g.drag) {
+    swipedAt = Date.now();
+    const pulled = g.drag.dx;
+    const commit =
+      Math.abs(pulled) > g.drag.vpw * DRAG_COMMIT_FRACTION ||
+      (Math.abs(pulled) > DRAG_FLICK_PX && dt < DRAG_FLICK_MS);
+    settleDrag(g.drag, commit);
+    return;
+  }
+  // No drag started (panel mode, vertical noise, reduced motion): the
+  // quick-flick page turn.
   if (dt > SWIPE_MAX_MS) return;
   if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dx) < Math.abs(dy) * 1.5) return;
   swipedAt = Date.now();
   (dx < 0 ? nextPage : prevPage)();
+}
+
+function startDrag() {
+  cleanupSlide();
+  const vpw = els.viewport.clientWidth;
+  const pages = state.manifest.pages;
+  return {
+    vpw,
+    dx: 0,
+    prev: state.pageIdx > 0 ? makeGhost(state.pageIdx - 1, -vpw) : null,
+    next:
+      state.pageIdx < pages.length - 1
+        ? makeGhost(state.pageIdx + 1, vpw)
+        : null,
+  };
+}
+
+function moveDrag(drag, dx) {
+  if ((dx > 0 && !drag.prev) || (dx < 0 && !drag.next)) {
+    dx *= DRAG_RUBBER_BAND;
+  }
+  drag.dx = dx;
+  els.flip.style.transform = `translateX(${dx}px)`;
+  if (drag.prev) drag.prev.style.transform = `translateX(${dx - drag.vpw}px)`;
+  if (drag.next) drag.next.style.transform = `translateX(${dx + drag.vpw}px)`;
+}
+
+/** Finish a drag: slide on to the neighbouring page, or glide back. */
+function settleDrag(drag, commit) {
+  const dir = drag.dx < 0 ? 1 : -1;
+  const ghostIn = dir > 0 ? drag.next : drag.prev;
+  const ghostOut = dir > 0 ? drag.prev : drag.next;
+  if (ghostOut) ghostOut.remove();
+  if (commit && ghostIn) {
+    const target = state.pageIdx + dir;
+    const swap = () => applyPage(target);
+    pendingTurnSwap = swap;
+    slideAnim(ghostIn, drag.dx + dir * drag.vpw, 0);
+    slideAnim(els.flip, drag.dx, -dir * drag.vpw, () => {
+      if (pendingTurnSwap !== swap) return; // landed early by a newer turn
+      pendingTurnSwap = null;
+      swap();
+    });
+    return;
+  }
+  slideAnim(els.flip, drag.dx, 0, () => {
+    for (const a of els.flip.getAnimations()) a.cancel();
+    els.flip.style.transform = "";
+  });
+  if (ghostIn) {
+    slideAnim(ghostIn, drag.dx + dir * drag.vpw, dir * drag.vpw, () =>
+      ghostIn.remove()
+    );
+  }
 }
 
 /** Viewport clicks turn the page in full-page mode — right edge forward,
@@ -1021,79 +1139,121 @@ function back() {
   }
 }
 
-// ── Page-turn animation ──────────────────────────────────────────────────
-// In full-page mode (and on filler/pending pages) a page turn reads as
-// browsing a book: the current page folds away around the screen edge
-// that acts as the spine, then the new one folds in from the opposite
-// edge. Runs on #flip so it composes with the canvas's own transform.
-// The state swap sits between the two halves, which is why the swap is
-// a callback: preloading has already decoded the neighbours, so nothing
-// stalls at the midpoint.
-const TURN_OUT_MS = 150;
-const TURN_IN_MS = 210;
-const TURN_ANGLE = 80;
+// ── Page-turn slide ──────────────────────────────────────────────────────
+// In full-page mode (and on filler/pending pages) a page turn slides the
+// whole screen sideways, shorts-style: the current page rides out and
+// the neighbour rides in beside it. The moving pieces are #flip (which
+// wraps the canvas, so this composes with the canvas's own fit/zoom
+// transform) and a "ghost" — a plain fitted <img> of the neighbouring
+// page, cheap to stamp out because the preloader has already decoded it.
+const SLIDE_MS = 260;
+const SLIDE_EASING = "cubic-bezier(.25,.8,.35,1)";
 
-// The swap of the turn currently animating. Kept so a second turn that
-// arrives mid-flight can land it immediately — rapid taps must advance
-// two pages, not eat one.
+// The state swap of the turn currently animating. Kept so a second turn
+// that arrives mid-flight can land it immediately — rapid taps must
+// advance two pages, not eat one.
 let pendingTurnSwap = null;
 
-function animatePageTurn(dir, swap) {
-  if (
-    typeof els.flip.animate !== "function" ||
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  ) {
+function landPendingTurn() {
+  if (!pendingTurnSwap) return;
+  const land = pendingTurnSwap;
+  pendingTurnSwap = null;
+  land();
+}
+
+function slideAnim(el, fromX, toX, done) {
+  const a = el.animate(
+    [
+      { transform: `translateX(${fromX}px)` },
+      { transform: `translateX(${toX}px)` },
+    ],
+    { duration: SLIDE_MS, easing: SLIDE_EASING, fill: "forwards" }
+  );
+  if (done) a.onfinish = done;
+  return a;
+}
+
+/** Drop any in-flight slide: transforms reset, ghosts gone. */
+function cleanupSlide() {
+  if (els.flip.getAnimations) {
+    for (const a of els.flip.getAnimations()) a.cancel();
+  }
+  els.flip.style.transform = "";
+  els.viewport.querySelectorAll(".page-ghost").forEach((n) => n.remove());
+}
+
+/**
+ * A stand-in for a neighbouring page while it slides: just the page
+ * image, laid out exactly as updateTransform would fit the full page,
+ * parked at `offsetX`. Overlays and covers appear when the real render
+ * lands at the end of the slide.
+ */
+function makeGhost(idx, offsetX) {
+  const page = state.manifest.pages[idx];
+  const wrap = document.createElement("div");
+  wrap.className = "page-ghost";
+  if (isPendingPage(page)) wrap.classList.add("is-pending");
+  wrap.style.transform = `translateX(${offsetX}px)`;
+  const margin = 24;
+  const availW = els.viewport.clientWidth - margin * 2;
+  const availH = els.viewport.clientHeight - margin * 2;
+  const scale = Math.min(availW / page.width, availH / page.height);
+  const w = page.width * scale;
+  const h = page.height * scale;
+  const img = document.createElement("img");
+  img.src = `${state.manifest.pages_base}/${page.image}`;
+  img.draggable = false;
+  Object.assign(img.style, {
+    left: (els.viewport.clientWidth - w) / 2 + "px",
+    top: (els.viewport.clientHeight - h) / 2 + "px",
+    width: w + "px",
+    height: h + "px",
+  });
+  wrap.appendChild(img);
+  els.viewport.appendChild(wrap);
+  return wrap;
+}
+
+/** Land on `target` and clear whatever slide got us there. */
+function applyPage(target) {
+  state.pageIdx = target;
+  state.panelIdx = 0;
+  state.textIdx = -1;
+  state.bridgeTo = -1;
+  state.shownBridges = new Set();
+  render();
+  cleanupSlide();
+}
+
+/** Button/key/tap-edge page turns: the same slide, without the finger. */
+function animatePageTurn(dir, target, swap) {
+  if (typeof els.flip.animate !== "function" || reducedMotion()) {
     swap();
     return;
   }
-  for (const a of els.flip.getAnimations()) a.cancel();
-  const angle = dir > 0 ? -TURN_ANGLE : TURN_ANGLE;
-  els.flip.style.transformOrigin = dir > 0 ? "left center" : "right center";
+  cleanupSlide();
+  const vpw = els.viewport.clientWidth;
+  const ghost = makeGhost(target, dir * vpw);
   pendingTurnSwap = swap;
-  const out = els.flip.animate(
-    [
-      { transform: "rotateY(0deg)", opacity: 1 },
-      { transform: `rotateY(${angle}deg)`, opacity: 0.55 },
-    ],
-    { duration: TURN_OUT_MS, easing: "ease-in" }
-  );
-  out.onfinish = () => {
+  slideAnim(ghost, dir * vpw, 0);
+  slideAnim(els.flip, 0, -dir * vpw, () => {
     if (pendingTurnSwap !== swap) return; // landed early by a newer turn
     pendingTurnSwap = null;
     swap();
-    els.flip.style.transformOrigin = dir > 0 ? "right center" : "left center";
-    els.flip.animate(
-      [
-        { transform: `rotateY(${-angle}deg)`, opacity: 0.55 },
-        { transform: "rotateY(0deg)", opacity: 1 },
-      ],
-      { duration: TURN_IN_MS, easing: "ease-out" }
-    );
-  };
+  });
 }
 
 function turnPage(dir) {
   // Land any turn still animating BEFORE reading pageIdx — otherwise a
   // rapid second tap computes its target against a page that is about
   // to be swapped out from under it.
-  if (pendingTurnSwap) {
-    const land = pendingTurnSwap;
-    pendingTurnSwap = null;
-    land();
-  }
+  landPendingTurn();
   const target = state.pageIdx + dir;
   if (target < 0 || target >= state.manifest.pages.length) return;
-  const swap = () => {
-    state.pageIdx = target;
-    state.panelIdx = 0;
-    state.textIdx = -1;
-    state.bridgeTo = -1;
-    state.shownBridges = new Set();
-    render();
-  };
+  const swap = () => applyPage(target);
   // Panel-mode page changes keep the existing zoom transition — the
-  // flip is the full-page (and filler/pending) browsing gesture.
-  if (pageTurnMode()) animatePageTurn(dir, swap);
+  // slide is the full-page (and filler/pending) browsing gesture.
+  if (pageTurnMode()) animatePageTurn(dir, target, swap);
   else swap();
 }
 
