@@ -683,8 +683,11 @@ function ChapterPicker({
               >
                 {/* Wide enough to keep MangaPlus's short "#1190" labels in
                     one aligned column, elastic enough for MangaKatana's
-                    full "Chapter 1: Romance Dawn" without wrapping. */}
-                <span className="min-w-[3.5rem] max-w-[60%] shrink-0 truncate text-sm font-medium tabular-nums">
+                    full "Chapter 1: Romance Dawn". Must stay shrinkable:
+                    with shrink-0 the percentage max-width can't resolve
+                    during the list's intrinsic sizing, and one long name
+                    widens the whole page past a phone screen. */}
+                <span className="min-w-[3.5rem] max-w-[60%] truncate text-sm font-medium tabular-nums">
                   {row.name}
                 </span>
                 <span className="truncate text-sm text-muted-foreground">

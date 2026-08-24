@@ -146,12 +146,14 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
         // the hero line below. z-10 on purpose: below the help panel's
         // z-20 overlay, above the unpositioned hero/search content. The
         // min() cap keeps the off-center balloon on-screen on phones.
+        // Click-through: it's decoration, and on phones it can drift
+        // over the help "?" button, which must stay tappable.
         <div
           ref={bubbleRef}
           className={
             greeting.side === "right"
-              ? "absolute bottom-[78%] left-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:left-[90%]"
-              : "absolute bottom-[78%] right-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:right-[90%]"
+              ? "pointer-events-none absolute bottom-[78%] left-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:left-[90%]"
+              : "pointer-events-none absolute bottom-[78%] right-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:right-[90%]"
           }
         >
           <SpeechBalloon

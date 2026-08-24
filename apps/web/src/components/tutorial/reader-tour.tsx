@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { SpeechBalloon } from "@/components/tutorial/balloon";
 import { TutorialMask } from "@/components/tutorial/mask";
 import { track } from "@/lib/analytics";
+import { useMedia } from "@/hooks/use-media";
 import { onReaderEvent, sendReaderCommand } from "@/lib/tutorial";
 import { cn } from "@/lib/utils";
 
@@ -220,19 +221,4 @@ export function ReaderTour({
       </SpeechBalloon>
     </div>
   );
-}
-
-/** Live media-query match — re-renders when it flips. */
-function useMedia(query: string) {
-  const [matches, setMatches] = useState(
-    () => window.matchMedia(query).matches
-  );
-  useEffect(() => {
-    const mq = window.matchMedia(query);
-    setMatches(mq.matches);
-    const onChange = () => setMatches(mq.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [query]);
-  return matches;
 }
