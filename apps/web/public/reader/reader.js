@@ -247,6 +247,7 @@ function setClassEnabled(cls, on) {
   else state.overrides[cls] = on;
   writeLayerCookie();
   onLayersChanged();
+  emit("layer", { cls, on });
 }
 
 function resetLayers() {
@@ -318,7 +319,31 @@ function toggleSettings(force) {
   const open = force === undefined ? els.settings.hidden : force;
   els.settings.hidden = !open;
   els.settingsOpen.dataset.open = open ? "true" : "false";
+  emit("settings", { open });
 }
+
+// ── Embedding bridge ─────────────────────────────────────────────────────
+// The tutorial overlay in the parent window narrates what happens in here,
+// so the interactions it reacts to are announced via postMessage. Commands
+// exist for the same reason in reverse: on touch devices the tutorial can't
+// tell the user to "press F", so its balloons need buttons that do it.
+// Standalone (no parent window) both directions are inert.
+
+function emit(event, detail) {
+  if (window.parent === window) return;
+  window.parent.postMessage(
+    { type: "svr-reader", event, ...detail },
+    window.location.origin
+  );
+}
+
+window.addEventListener("message", (e) => {
+  if (e.origin !== window.location.origin) return;
+  const d = e.data;
+  if (!d || d.type !== "svr-reader-cmd" || !state.manifest) return;
+  if (d.cmd === "fullpage") toggleFullPage();
+  else if (d.cmd === "settings") toggleSettings(d.open);
+});
 
 // ── Boot ─────────────────────────────────────────────────────────────────
 
@@ -357,6 +382,7 @@ async function boot() {
     loadProgress();
     render();
     saveProgress();
+    emit("ready", { pages: state.manifest.pages.length });
     schedulePoll();
     window.addEventListener("resize", updateTransform);
     document.addEventListener("keydown", onKey);
@@ -851,6 +877,7 @@ function advance() {
     state.textIdx = nextText;
     renderCovers();
     updateHUD();
+    emit("reveal", { page: state.pageIdx, panel: state.panelIdx, text: state.textIdx });
     return;
   }
   // All non-bridge bubbles in this panel revealed. If a bridge involves
@@ -964,6 +991,7 @@ function toggleFullPage() {
   renderOverlays(); // reveal classes switch between covers and outlines
   updateTransform();
   updateHUD();
+  emit("fullpage", { on: state.fullPage });
 }
 
 function restartPanel() {

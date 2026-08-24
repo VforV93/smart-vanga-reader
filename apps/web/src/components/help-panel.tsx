@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
  * the button and the panel lets the mouse travel to it without the
  * hover collapsing.
  */
-export function HelpPanel() {
+export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
   const [pinned, setPinned] = useState(false);
   const [hovering, setHovering] = useState(false);
   const open = pinned || hovering;
@@ -71,6 +71,7 @@ export function HelpPanel() {
         aria-label="How it works"
         aria-expanded={open}
         aria-haspopup="dialog"
+        data-tour="help"
         className={cn(
           "fixed right-4 top-4 z-30 inline-flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors",
           "hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
@@ -147,6 +148,19 @@ export function HelpPanel() {
                 <span className="text-muted-foreground">restart panel</span>
               </dl>
             </div>
+
+            {onReplayTour && (
+              <button
+                type="button"
+                onClick={() => {
+                  close();
+                  onReplayTour();
+                }}
+                className="mt-4 text-xs font-medium text-primary transition-colors hover:text-primary/80"
+              >
+                Replay the guided tour →
+              </button>
+            )}
           </div>
         </div>
       )}

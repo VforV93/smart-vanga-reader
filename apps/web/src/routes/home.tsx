@@ -2,12 +2,15 @@ import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { ErrorCard } from "@/components/error-card";
+import { GreetingMask } from "@/components/greeting-mask";
 import { HelpPanel } from "@/components/help-panel";
 import { JobStatusCard } from "@/components/job-status-card";
 import { MangaSearch, type ChapterSelection } from "@/components/manga-search";
 import { RecentChapters } from "@/components/recent-chapters";
+import { HomeTour } from "@/components/tutorial/home-tour";
 import { track } from "@/lib/analytics";
 import { ApiError, submitChapter } from "@/lib/api";
+import { hasSeenTutorial } from "@/lib/tutorial";
 import type { JobError } from "@/types/api";
 
 type Phase =
@@ -19,6 +22,8 @@ type Phase =
 export function HomePage() {
   const navigate = useNavigate();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  // First visit auto-starts the tour; the help panel can replay it.
+  const [tourActive, setTourActive] = useState(() => !hasSeenTutorial());
   const [inlineError, setInlineError] = useState<string | null>(null);
   // What the user picked, kept so the collapsed view can name it.
   const [selection, setSelection] = useState<ChapterSelection | null>(null);
@@ -96,10 +101,11 @@ export function HomePage() {
 
   return (
     <div className="flex min-h-full flex-col">
-      <HelpPanel />
+      <HelpPanel onReplayTour={() => setTourActive(true)} />
+      {tourActive && <HomeTour onClose={() => setTourActive(false)} />}
       <main className="grid flex-1 place-items-center px-4 py-8">
         <div className="w-full max-w-2xl space-y-8">
-          <Brand />
+          <Brand tourActive={tourActive} />
           <Hero />
           {/* Once a chapter is in flight the search has served its
               purpose, and a 1000-row list above a progress bar buries
@@ -183,18 +189,17 @@ function ActiveChapter({
 /**
  * Logo + wordmark. Lives inside the centered column rather than a page
  * header, so it stays grouped with the hero and search instead of being
- * pinned to the top with a viewport of dead space below it.
+ * pinned to the top with a viewport of dead space below it. The logo is
+ * the living mask (3D tilt + greetings); while the tour is on stage its
+ * own mask does the talking, so this one steps out of the frame instead
+ * of showing up doubled behind the dim layer.
  */
-function Brand() {
+function Brand({ tourActive }: { tourActive: boolean }) {
   return (
     <div className="flex flex-col items-center gap-2">
-      <img
-        src="/logo.png"
-        alt=""
-        className="h-36 w-36 drop-shadow-sm"
-        width={144}
-        height={144}
-      />
+      <div className={tourActive ? "invisible" : undefined}>
+        <GreetingMask enabled={!tourActive} />
+      </div>
       <span className="text-sm font-semibold tracking-tight text-muted-foreground">
         Vanga - eManga Reader
       </span>

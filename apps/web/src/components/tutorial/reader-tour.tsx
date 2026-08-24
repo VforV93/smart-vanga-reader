@@ -1,0 +1,185 @@
+import { X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+import { SpeechBalloon } from "@/components/tutorial/balloon";
+import { TutorialMask } from "@/components/tutorial/mask";
+import { track } from "@/lib/analytics";
+import { onReaderEvent, sendReaderCommand } from "@/lib/tutorial";
+
+/**
+ * Reader half of the tour. No backdrop — the whole point is that the
+ * user drives the real reader while the mask narrates from the corner.
+ * Steps that ask for an interaction advance on the matching event from
+ * the reader's embedding bridge; every balloon also carries a button
+ * that performs the action, so touch users are never stuck on a
+ * keyboard-only instruction.
+ */
+
+type Step = {
+  text: string;
+  /** Reader event that advances this step, when it's interaction-gated. */
+  waitFor?: "reveal" | "fullpage" | "settings";
+};
+
+const STEPS: Step[] = [
+  {
+    text:
+      "A real page, and you're zoomed straight into its first panel. " +
+      "The dialogue sleeps under my paper covers. Click the panel, or " +
+      "press →, to wake the first balloon.",
+    waitFor: "reveal",
+  },
+  {
+    text:
+      "See? Only the text was hidden, never the art. That is my one " +
+      "rule: you set the pace, and the page cannot spoil itself. Keep " +
+      "clicking to walk panel by panel through the whole chapter.",
+  },
+  {
+    text:
+      "Some pages deserve to be seen whole. Press F to switch to the " +
+      "full page, or let me do it for you.",
+    waitFor: "fullpage",
+  },
+  {
+    text:
+      "The full page: covers off, arrows at the sides to turn it, F to " +
+      "dive back into the panels. One more secret: open my Layers " +
+      "panel with the ⚙ button below, or S.",
+    waitFor: "settings",
+  },
+  {
+    text:
+      "Everything my eye caught, in rows: panels, text, characters, " +
+      "faces… Tick a row to show or hide it. Drop the covers to scroll " +
+      "clean pages, or keep them for the reveal. Rows marked “reveal” " +
+      "are the ones I uncover in reading order.",
+  },
+  {
+    text:
+      "That's the whole trick. This chapter is yours now. Finish it, " +
+      "then go summon your own. I'll be waiting on the home page.",
+  },
+];
+
+export function ReaderTour({
+  frame,
+}: {
+  frame: React.RefObject<HTMLIFrameElement>;
+}) {
+  const navigate = useNavigate();
+  const [idx, setIdx] = useState(0);
+  const [closed, setClosed] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const step = STEPS[idx];
+  const last = idx === STEPS.length - 1;
+
+  useEffect(() => {
+    if (closed) return;
+    return onReaderEvent((e) => {
+      if (step.waitFor && e.event === step.waitFor) {
+        // "fullpage" also fires on the way out and "settings" on close;
+        // either way the user has found the control, which is the lesson.
+        setIdx((i) => i + 1);
+      }
+    });
+  }, [step, closed]);
+
+  const focusReader = () => frame.current?.contentWindow?.focus();
+  const dismiss = (reason: "done" | "skipped") => {
+    track(reason === "done" ? "tutorial_completed" : "tutorial_skipped", {
+      step: idx,
+    });
+    setClosed(true);
+    focusReader();
+  };
+
+  if (closed) return null;
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-20 z-10 flex items-end gap-1 px-3 sm:bottom-12">
+      <TutorialMask className="tour-mask--sm shrink-0" speaking={speaking} />
+      <SpeechBalloon
+        text={step.text}
+        tail="bottom-left"
+        className="pointer-events-auto mb-16 max-w-sm"
+        key={idx}
+        onSpeakingChange={setSpeaking}
+      >
+        {step.waitFor === "fullpage" && (
+          <button
+            type="button"
+            className="tour-btn"
+            onClick={() => {
+              sendReaderCommand(frame.current, { cmd: "fullpage" });
+              focusReader();
+            }}
+          >
+            Do it for me
+          </button>
+        )}
+        {step.waitFor === "settings" && (
+          <button
+            type="button"
+            className="tour-btn"
+            onClick={() => {
+              sendReaderCommand(frame.current, { cmd: "settings", open: true });
+              focusReader();
+            }}
+          >
+            Open layers
+          </button>
+        )}
+        {!step.waitFor && !last && (
+          <button
+            type="button"
+            className="tour-btn"
+            onClick={() => {
+              setIdx(idx + 1);
+              focusReader();
+            }}
+          >
+            Next
+          </button>
+        )}
+        {last && (
+          <>
+            <button
+              type="button"
+              className="tour-btn"
+              onClick={() => dismiss("done")}
+            >
+              Keep reading
+            </button>
+            <button
+              type="button"
+              className="tour-btn tour-btn--ghost"
+              onClick={() => {
+                track("tutorial_completed", { step: idx });
+                navigate("/");
+              }}
+            >
+              Back home
+            </button>
+          </>
+        )}
+        {step.waitFor && (
+          <span className="tour-waiting" aria-hidden>
+            …
+          </span>
+        )}
+        {!last && (
+          <button
+            type="button"
+            aria-label="Dismiss the guide"
+            className="tour-balloon-close"
+            onClick={() => dismiss("skipped")}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </SpeechBalloon>
+    </div>
+  );
+}

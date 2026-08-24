@@ -6,6 +6,7 @@ import { ErrorBoundary, RouteErrorBoundary } from "@/components/error-boundary";
 import { initAnalytics } from "@/lib/analytics";
 import { HomePage } from "@/routes/home";
 import { ReaderPage } from "@/routes/read";
+import { TutorialPage } from "@/routes/tutorial";
 
 import "./index.css";
 
@@ -18,6 +19,11 @@ const router = createBrowserRouter([
   {
     path: "/read/:jobId",
     element: <ReaderPage />,
+    errorElement: <RouteErrorBoundary />,
+  },
+  {
+    path: "/tutorial",
+    element: <TutorialPage />,
     errorElement: <RouteErrorBoundary />,
   },
 ]);
