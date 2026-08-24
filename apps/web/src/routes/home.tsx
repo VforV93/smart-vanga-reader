@@ -104,7 +104,12 @@ export function HomePage() {
       <HelpPanel onReplayTour={() => setTourActive(true)} />
       {tourActive && <HomeTour onClose={() => setTourActive(false)} />}
       <main className="grid flex-1 place-items-center px-4 py-8">
-        <div className="w-full max-w-2xl space-y-8">
+        {/* min-w-0: as a grid item this div defaults to min-width:auto,
+            so one unwrappable line deep in the chapter list (truncated
+            text is nowrap, and nowrap reports its full width during
+            intrinsic sizing) would widen the whole page past a phone
+            screen instead of truncating. */}
+        <div className="w-full min-w-0 max-w-2xl space-y-8">
           <Brand tourActive={tourActive} />
           <Hero />
           {/* Once a chapter is in flight the search has served its

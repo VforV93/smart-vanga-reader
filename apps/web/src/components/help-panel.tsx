@@ -1,6 +1,7 @@
 import { HelpCircle, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useMedia } from "@/hooks/use-media";
 import { cn } from "@/lib/utils";
 
 /**
@@ -13,6 +14,9 @@ import { cn } from "@/lib/utils";
 export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
   const [pinned, setPinned] = useState(false);
   const [hovering, setHovering] = useState(false);
+  // Teach the input the device actually has — same media query the
+  // reader uses to switch on its touch behaviours.
+  const touch = useMedia("(pointer: coarse)");
   const open = pinned || hovering;
 
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -133,19 +137,48 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
 
             <div className="mt-5 border-t border-border pt-4">
               <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Keyboard
+                {touch ? "In the reader" : "Keyboard"}
               </p>
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-                <Key>→ · Space</Key>
-                <span className="text-muted-foreground">next bubble / panel</span>
-                <Key>←</Key>
-                <span className="text-muted-foreground">back</span>
-                <Key>Shift + ← / →</Key>
-                <span className="text-muted-foreground">previous / next page</span>
-                <Key>F</Key>
-                <span className="text-muted-foreground">toggle full-page view</span>
-                <Key>R</Key>
-                <span className="text-muted-foreground">restart panel</span>
+                {touch ? (
+                  <>
+                    <Key>Tap</Key>
+                    <span className="text-muted-foreground">
+                      next bubble / panel
+                    </span>
+                    <Key>Tap left edge</Key>
+                    <span className="text-muted-foreground">back</span>
+                    <Key>Swipe ← / →</Key>
+                    <span className="text-muted-foreground">
+                      next / previous page
+                    </span>
+                    <Key>⛶</Key>
+                    <span className="text-muted-foreground">
+                      toggle full-page view
+                    </span>
+                    <Key>⚙</Key>
+                    <span className="text-muted-foreground">layer settings</span>
+                  </>
+                ) : (
+                  <>
+                    <Key>→ · Space</Key>
+                    <span className="text-muted-foreground">
+                      next bubble / panel
+                    </span>
+                    <Key>←</Key>
+                    <span className="text-muted-foreground">back</span>
+                    <Key>Shift + ← / →</Key>
+                    <span className="text-muted-foreground">
+                      previous / next page
+                    </span>
+                    <Key>F</Key>
+                    <span className="text-muted-foreground">
+                      toggle full-page view
+                    </span>
+                    <Key>R</Key>
+                    <span className="text-muted-foreground">restart panel</span>
+                  </>
+                )}
               </dl>
             </div>
 
