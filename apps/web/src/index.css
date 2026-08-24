@@ -62,4 +62,195 @@
   .svr-scroll:hover::-webkit-scrollbar-thumb {
     background-color: hsl(var(--muted-foreground) / 0.6);
   }
+
+  /*
+   * ── First-visit tour ──────────────────────────────────────────────
+   * The mask narrator + manga speech balloons. Paper/ink tones echo the
+   * reader's paper covers so the tour looks like it stepped off a page.
+   */
+  .tour-backdrop {
+    /* Halftone print texture over the dim layer. Spotlight steps get
+       their dimming from the cutout's spread shadow instead, so the
+       backdrop itself only carries the dots there. */
+    background-image: radial-gradient(
+      hsl(0 0% 100% / 0.05) 1px,
+      transparent 1.4px
+    );
+    background-size: 9px 9px;
+  }
+  .tour-backdrop[data-plain="true"] {
+    background-color: hsl(240 8% 4% / 0.8);
+  }
+
+  .tour-spotlight {
+    position: absolute;
+    border-radius: 0.8rem;
+    box-shadow:
+      0 0 0 9999px hsl(240 8% 4% / 0.8),
+      0 0 0 2px hsl(var(--primary) / 0.9),
+      0 0 24px 4px hsl(var(--primary) / 0.35);
+    pointer-events: none;
+  }
+
+  .tour-mask {
+    perspective: 700px;
+    animation: tour-float 3.2s ease-in-out infinite;
+    filter: drop-shadow(0 14px 22px hsl(240 8% 4% / 0.6))
+      drop-shadow(0 0 26px hsl(var(--primary) / 0.28));
+  }
+  .tour-mask img {
+    width: 100%;
+    height: 100%;
+    transform: rotateX(var(--mask-rx, 0deg)) rotateY(var(--mask-ry, 0deg));
+    transition: transform 140ms ease-out;
+    will-change: transform;
+    user-select: none;
+  }
+  .tour-mask--lg {
+    width: 10rem;
+    height: 10rem;
+  }
+  .tour-mask--sm {
+    width: 6rem;
+    height: 6rem;
+  }
+  /* The reader HUD wraps to several lines on phones — keep the narrator
+     small enough to stay out of it. */
+  @media (max-width: 640px) {
+    .tour-mask--sm {
+      width: 4.25rem;
+      height: 4.25rem;
+    }
+  }
+
+  .tour-balloon {
+    position: relative;
+    background: #f7f2e4;
+    color: #17171a;
+    border: 3px solid #17171a;
+    border-radius: 1.4rem 1.1rem 1.3rem 1.2rem;
+    padding: 1rem 1.15rem;
+    box-shadow: 5px 6px 0 hsl(240 8% 4% / 0.55);
+    animation: tour-pop 180ms ease-out;
+  }
+  .tour-balloon-text {
+    font-size: 0.9rem;
+    line-height: 1.45;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+  .tour-balloon-tail {
+    position: absolute;
+    width: 2.4rem;
+    height: 2.4rem;
+  }
+  .tour-balloon-tail .tail-fill {
+    fill: #f7f2e4;
+  }
+  .tour-balloon-tail .tail-stroke {
+    fill: none;
+    stroke: #17171a;
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  /* Each tail overlaps the balloon border by a few px so its fill hides
+     the border segment beneath and the wedge merges into the body. */
+  .tour-balloon-tail--top {
+    top: -2.1rem;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .tour-balloon-tail--left {
+    left: -2.1rem;
+    top: 1.4rem;
+  }
+  .tour-balloon-tail--right {
+    right: -2.1rem;
+    top: 1.4rem;
+  }
+  .tour-balloon-tail--bottom-left {
+    bottom: -2.2rem;
+    left: 1.6rem;
+  }
+
+  .tour-btn {
+    border: 2px solid #17171a;
+    background: #17171a;
+    color: #f7f2e4;
+    border-radius: 0.5rem;
+    padding: 0.35rem 0.8rem;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    transition: background-color 120ms, color 120ms;
+  }
+  .tour-btn:hover {
+    background: hsl(var(--primary));
+    border-color: #17171a;
+    color: #17171a;
+  }
+  .tour-btn--ghost {
+    background: transparent;
+    color: #17171a;
+    border-color: hsl(240 6% 6% / 0.35);
+  }
+  .tour-btn--ghost:hover {
+    background: hsl(240 6% 6% / 0.08);
+    color: #17171a;
+  }
+
+  .tour-balloon-close {
+    position: absolute;
+    right: 0.45rem;
+    top: 0.45rem;
+    color: hsl(240 6% 6% / 0.45);
+    transition: color 120ms;
+  }
+  .tour-balloon-close:hover {
+    color: #17171a;
+  }
+
+  .tour-waiting {
+    font-weight: 800;
+    color: hsl(240 6% 6% / 0.5);
+    animation: tour-blink 1.1s steps(1) infinite;
+  }
+
+  @keyframes tour-float {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-7px);
+    }
+  }
+  @keyframes tour-pop {
+    from {
+      transform: scale(0.85);
+      opacity: 0;
+    }
+    to {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+  @keyframes tour-blink {
+    50% {
+      opacity: 0.15;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tour-mask {
+      animation: none;
+    }
+    .tour-mask img {
+      transition: none;
+    }
+    .tour-balloon {
+      animation: none;
+    }
+  }
 }

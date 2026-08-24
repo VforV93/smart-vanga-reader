@@ -6,8 +6,10 @@ import { HelpPanel } from "@/components/help-panel";
 import { JobStatusCard } from "@/components/job-status-card";
 import { MangaSearch, type ChapterSelection } from "@/components/manga-search";
 import { RecentChapters } from "@/components/recent-chapters";
+import { HomeTour } from "@/components/tutorial/home-tour";
 import { track } from "@/lib/analytics";
 import { ApiError, submitChapter } from "@/lib/api";
+import { hasSeenTutorial } from "@/lib/tutorial";
 import type { JobError } from "@/types/api";
 
 type Phase =
@@ -19,6 +21,8 @@ type Phase =
 export function HomePage() {
   const navigate = useNavigate();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  // First visit auto-starts the tour; the help panel can replay it.
+  const [tourActive, setTourActive] = useState(() => !hasSeenTutorial());
   const [inlineError, setInlineError] = useState<string | null>(null);
   // What the user picked, kept so the collapsed view can name it.
   const [selection, setSelection] = useState<ChapterSelection | null>(null);
@@ -96,7 +100,8 @@ export function HomePage() {
 
   return (
     <div className="flex min-h-full flex-col">
-      <HelpPanel />
+      <HelpPanel onReplayTour={() => setTourActive(true)} />
+      {tourActive && <HomeTour onClose={() => setTourActive(false)} />}
       <main className="grid flex-1 place-items-center px-4 py-8">
         <div className="w-full max-w-2xl space-y-8">
           <Brand />
