@@ -17,11 +17,6 @@ import { cn } from "@/lib/utils";
  * keyboard-only instruction.
  */
 
-// The narration speaks the input the user actually has: keys on desktop,
-// taps/swipes and the HUD buttons on touch devices. Same media query the
-// reader uses to pick its touch behaviours.
-const TOUCH = window.matchMedia("(pointer: coarse)").matches;
-
 type Step = {
   text: string;
   /** Touch-device phrasing; falls back to `text` when absent. */
@@ -100,7 +95,13 @@ export function ReaderTour({
   // sheet spans the full width right where the narrator stands, so the
   // mask and balloon step up to the top of the screen while it's out.
   const [sheetOpen, setSheetOpen] = useState(false);
-  const narrow = useNarrow();
+  const narrow = useMedia("(max-width: 640px)");
+  // The narration speaks the input the user actually has: keys on
+  // desktop, taps/swipes and the HUD buttons on touch devices. Same
+  // media query the reader uses to pick its touch behaviours — tracked
+  // live, not sampled at load, so toggling DevTools device emulation
+  // (or docking a tablet) flips the wording on the next step.
+  const touch = useMedia("(pointer: coarse)");
   const step = STEPS[idx];
   const last = idx === STEPS.length - 1;
 
@@ -138,7 +139,7 @@ export function ReaderTour({
     >
       <TutorialMask className="tour-mask--sm shrink-0" speaking={speaking} />
       <SpeechBalloon
-        text={TOUCH && step.touchText ? step.touchText : step.text}
+        text={touch && step.touchText ? step.touchText : step.text}
         tail={lifted ? "left" : "bottom-left"}
         className={cn("pointer-events-auto max-w-sm", !lifted && "mb-16")}
         key={idx}
@@ -221,16 +222,17 @@ export function ReaderTour({
   );
 }
 
-/** True below the reader CSS's mobile breakpoint; tracks rotation. */
-function useNarrow() {
-  const [narrow, setNarrow] = useState(
-    () => window.matchMedia("(max-width: 640px)").matches
+/** Live media-query match — re-renders when it flips. */
+function useMedia(query: string) {
+  const [matches, setMatches] = useState(
+    () => window.matchMedia(query).matches
   );
   useEffect(() => {
-    const mq = window.matchMedia("(max-width: 640px)");
-    const onChange = () => setNarrow(mq.matches);
+    const mq = window.matchMedia(query);
+    setMatches(mq.matches);
+    const onChange = () => setMatches(mq.matches);
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
-  }, []);
-  return narrow;
+  }, [query]);
+  return matches;
 }
