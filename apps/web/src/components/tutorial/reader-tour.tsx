@@ -34,8 +34,8 @@ const STEPS: Step[] = [
       "press →, to wake the first balloon.",
     touchText:
       "A real page, and you're zoomed straight into its first panel. " +
-      "The dialogue sleeps under my paper covers. Tap the middle of " +
-      "the panel to wake the first balloon.",
+      "The dialogue sleeps under my paper covers. Tap the right side " +
+      "of the screen to wake the first balloon.",
     waitFor: "reveal",
   },
   {
@@ -45,9 +45,9 @@ const STEPS: Step[] = [
       "clicking to walk panel by panel through the whole chapter.",
     touchText:
       "See? Only the text was hidden, never the art. That is my one " +
-      "rule: you set the pace, and the page cannot spoil itself. Keep " +
-      "tapping to walk the whole chapter; a tap on the left edge " +
-      "steps you back.",
+      "rule: you set the pace, and the page cannot spoil itself. Tap " +
+      "right to keep going, tap left to step back, and swipe left or " +
+      "right to flip between pages.",
   },
   {
     text:

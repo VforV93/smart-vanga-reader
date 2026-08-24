@@ -44,6 +44,7 @@ const state = {
 
 const els = {
   canvas: document.getElementById("page-canvas"),
+  flip: document.getElementById("flip"),
   image: document.getElementById("page-image"),
   viewport: document.getElementById("viewport"),
   progress: document.getElementById("progress"),
@@ -868,7 +869,9 @@ function pageTurnMode() {
 // left-to-right page physically flips. Taps keep their click behaviour.
 const SWIPE_MIN_PX = 48;    // below this it's a sloppy tap, not a swipe
 const SWIPE_MAX_MS = 600;   // slower than this is a hesitation, not a flick
-const TAP_BACK_EDGE = 0.2;  // panel view: left strip that steps back
+// Panel view on touch: left third steps back, the rest advances — wide
+// enough that "tap left to go back" is true wherever on the left you tap.
+const TAP_BACK_EDGE = 1 / 3;
 let swipeStart = null;      // {x, y, t} while a one-finger touch is down
 let swipedAt = 0;           // suppresses the click a swipe may still fire
 
@@ -1018,25 +1021,85 @@ function back() {
   }
 }
 
-function nextPage() {
-  if (state.pageIdx >= state.manifest.pages.length - 1) return;
-  state.pageIdx += 1;
-  state.panelIdx = 0;
-  state.textIdx = -1;
-  state.bridgeTo = -1;
-  state.shownBridges = new Set();
-  render();
+// ── Page-turn animation ──────────────────────────────────────────────────
+// In full-page mode (and on filler/pending pages) a page turn reads as
+// browsing a book: the current page folds away around the screen edge
+// that acts as the spine, then the new one folds in from the opposite
+// edge. Runs on #flip so it composes with the canvas's own transform.
+// The state swap sits between the two halves, which is why the swap is
+// a callback: preloading has already decoded the neighbours, so nothing
+// stalls at the midpoint.
+const TURN_OUT_MS = 150;
+const TURN_IN_MS = 210;
+const TURN_ANGLE = 80;
+
+// The swap of the turn currently animating. Kept so a second turn that
+// arrives mid-flight can land it immediately — rapid taps must advance
+// two pages, not eat one.
+let pendingTurnSwap = null;
+
+function animatePageTurn(dir, swap) {
+  if (
+    typeof els.flip.animate !== "function" ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    swap();
+    return;
+  }
+  for (const a of els.flip.getAnimations()) a.cancel();
+  const angle = dir > 0 ? -TURN_ANGLE : TURN_ANGLE;
+  els.flip.style.transformOrigin = dir > 0 ? "left center" : "right center";
+  pendingTurnSwap = swap;
+  const out = els.flip.animate(
+    [
+      { transform: "rotateY(0deg)", opacity: 1 },
+      { transform: `rotateY(${angle}deg)`, opacity: 0.55 },
+    ],
+    { duration: TURN_OUT_MS, easing: "ease-in" }
+  );
+  out.onfinish = () => {
+    if (pendingTurnSwap !== swap) return; // landed early by a newer turn
+    pendingTurnSwap = null;
+    swap();
+    els.flip.style.transformOrigin = dir > 0 ? "right center" : "left center";
+    els.flip.animate(
+      [
+        { transform: `rotateY(${-angle}deg)`, opacity: 0.55 },
+        { transform: "rotateY(0deg)", opacity: 1 },
+      ],
+      { duration: TURN_IN_MS, easing: "ease-out" }
+    );
+  };
 }
 
-function prevPage() {
-  if (state.pageIdx <= 0) return;
-  state.pageIdx -= 1;
-  state.panelIdx = 0;
-  state.textIdx = -1;
-  state.bridgeTo = -1;
-  state.shownBridges = new Set();
-  render();
+function turnPage(dir) {
+  // Land any turn still animating BEFORE reading pageIdx — otherwise a
+  // rapid second tap computes its target against a page that is about
+  // to be swapped out from under it.
+  if (pendingTurnSwap) {
+    const land = pendingTurnSwap;
+    pendingTurnSwap = null;
+    land();
+  }
+  const target = state.pageIdx + dir;
+  if (target < 0 || target >= state.manifest.pages.length) return;
+  const swap = () => {
+    state.pageIdx = target;
+    state.panelIdx = 0;
+    state.textIdx = -1;
+    state.bridgeTo = -1;
+    state.shownBridges = new Set();
+    render();
+  };
+  // Panel-mode page changes keep the existing zoom transition — the
+  // flip is the full-page (and filler/pending) browsing gesture.
+  if (pageTurnMode()) animatePageTurn(dir, swap);
+  else swap();
 }
+
+function nextPage() { turnPage(1); }
+
+function prevPage() { turnPage(-1); }
 
 function toggleFullPage() {
   state.fullPage = !state.fullPage;

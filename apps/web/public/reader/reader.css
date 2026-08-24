@@ -18,6 +18,17 @@ html, body {
   position: absolute;
   inset: 0 0 calc(var(--hud-h) + env(safe-area-inset-bottom, 0px)) 0;
   overflow: hidden;
+  /* Depth for the page-turn rotation on #flip. */
+  perspective: 1400px;
+}
+
+/* The page-turn stage. Fills the viewport so #page-canvas keeps its own
+   coordinate space; the turn animation (reader.js) rotates this element
+   around the screen edge that acts as the book's spine. */
+#flip {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
 }
 
 #page-canvas {

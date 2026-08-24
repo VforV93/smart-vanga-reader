@@ -142,11 +142,11 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
                 {touch ? (
                   <>
-                    <Key>Tap</Key>
+                    <Key>Tap right side</Key>
                     <span className="text-muted-foreground">
                       next bubble / panel
                     </span>
-                    <Key>Tap left edge</Key>
+                    <Key>Tap left side</Key>
                     <span className="text-muted-foreground">back</span>
                     <Key>Swipe ← / →</Key>
                     <span className="text-muted-foreground">
