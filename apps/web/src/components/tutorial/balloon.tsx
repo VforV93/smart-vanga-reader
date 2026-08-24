@@ -8,7 +8,8 @@ export type BalloonTail =
   | "top-right"
   | "left"
   | "right"
-  | "bottom-left";
+  | "bottom-left"
+  | "bottom-right";
 
 // Written out literally — the tail rules live in @layer components, and
 // Tailwind only emits a layered class whose full name appears somewhere
@@ -21,6 +22,7 @@ const TAIL_CLASS: Record<BalloonTail, string> = {
   left: "tour-balloon-tail--left",
   right: "tour-balloon-tail--right",
   "bottom-left": "tour-balloon-tail--bottom-left",
+  "bottom-right": "tour-balloon-tail--bottom-right",
 };
 
 /**

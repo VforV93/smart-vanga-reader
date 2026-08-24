@@ -127,20 +127,22 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
         <TutorialMask className="tour-mask--brand" speaking={speaking} />
       </button>
       {greeting && (
-        // z-10 on purpose: below the help panel's z-20 overlay, above the
-        // unpositioned hero/search content. The min() cap keeps the
-        // off-center balloon on-screen on phones.
+        // Floats diagonally ABOVE the mask, thought-bubble style — the
+        // space up there is empty, so it never covers the wordmark or
+        // the hero line below. z-10 on purpose: below the help panel's
+        // z-20 overlay, above the unpositioned hero/search content. The
+        // min() cap keeps the off-center balloon on-screen on phones.
         <div
           className={
             greeting.side === "right"
-              ? "absolute left-[60%] top-[80%] z-10 w-max max-w-[min(13rem,45vw)] pt-4"
-              : "absolute right-[60%] top-[80%] z-10 w-max max-w-[min(13rem,45vw)] pt-4"
+              ? "absolute bottom-[78%] left-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:left-[90%]"
+              : "absolute bottom-[78%] right-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:right-[90%]"
           }
         >
           <SpeechBalloon
             key={greeting.id}
             text={greeting.text}
-            tail={greeting.side === "right" ? "top-left" : "top-right"}
+            tail={greeting.side === "right" ? "bottom-left" : "bottom-right"}
             className="greeting-balloon"
             onSpeakingChange={setSpeaking}
           />
