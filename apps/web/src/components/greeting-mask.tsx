@@ -75,16 +75,23 @@ function pickGreeting(): string {
 const GREETING_VISIBLE_MS = 7000;
 
 export function GreetingMask({ enabled }: { enabled: boolean }) {
-  // `id` changes on every roll so an identical line still re-types.
-  const [greeting, setGreeting] = useState<{ text: string; id: number } | null>(
-    null
-  );
+  // `id` changes on every roll so an identical line still re-types; the
+  // balloon opens diagonally below the mask, on a random side each time.
+  const [greeting, setGreeting] = useState<{
+    text: string;
+    id: number;
+    side: "left" | "right";
+  } | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const greeted = useRef(false);
 
   const greet = useCallback(() => {
     greeted.current = true;
-    setGreeting({ text: pickGreeting(), id: Date.now() });
+    setGreeting({
+      text: pickGreeting(),
+      id: Date.now(),
+      side: Math.random() < 0.5 ? "left" : "right",
+    });
   }, []);
 
   // Landing greeting after a short beat; skipped while the tour runs
@@ -120,11 +127,20 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
         <TutorialMask className="tour-mask--brand" speaking={speaking} />
       </button>
       {greeting && (
-        <div className="absolute left-1/2 top-full z-20 w-max max-w-xs -translate-x-1/2 pt-5">
+        // z-10 on purpose: below the help panel's z-20 overlay, above the
+        // unpositioned hero/search content. The min() cap keeps the
+        // off-center balloon on-screen on phones.
+        <div
+          className={
+            greeting.side === "right"
+              ? "absolute left-[60%] top-[80%] z-10 w-max max-w-[min(13rem,45vw)] pt-4"
+              : "absolute right-[60%] top-[80%] z-10 w-max max-w-[min(13rem,45vw)] pt-4"
+          }
+        >
           <SpeechBalloon
             key={greeting.id}
             text={greeting.text}
-            tail="top"
+            tail={greeting.side === "right" ? "top-left" : "top-right"}
             className="greeting-balloon"
             onSpeakingChange={setSpeaking}
           />

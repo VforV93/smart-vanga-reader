@@ -139,7 +139,7 @@
     height: 9rem;
   }
   .greeting-balloon {
-    padding: 0.8rem 1.05rem;
+    padding: 1.1rem 1.3rem;
   }
   .greeting-balloon .tour-balloon-text {
     font-size: 0.85rem;
@@ -217,6 +217,20 @@
   .tour-balloon-tail--top .tail-dot--lg { bottom: 0.1rem; left: 1.1rem; }
   .tour-balloon-tail--top .tail-dot--md { bottom: 1.5rem; left: 1.4rem; }
   .tour-balloon-tail--top .tail-dot--sm { bottom: 2.6rem; left: 1.6rem; }
+  .tour-balloon-tail--top-left {
+    top: -3.3rem;
+    left: 0.3rem;
+  }
+  .tour-balloon-tail--top-left .tail-dot--lg { bottom: 0.1rem; right: 0.3rem; }
+  .tour-balloon-tail--top-left .tail-dot--md { bottom: 1.4rem; right: 1.6rem; }
+  .tour-balloon-tail--top-left .tail-dot--sm { bottom: 2.5rem; right: 2.7rem; }
+  .tour-balloon-tail--top-right {
+    top: -3.3rem;
+    right: 0.3rem;
+  }
+  .tour-balloon-tail--top-right .tail-dot--lg { bottom: 0.1rem; left: 0.3rem; }
+  .tour-balloon-tail--top-right .tail-dot--md { bottom: 1.4rem; left: 1.6rem; }
+  .tour-balloon-tail--top-right .tail-dot--sm { bottom: 2.5rem; left: 2.7rem; }
   .tour-balloon-tail--left {
     left: -3.3rem;
     top: 1rem;
