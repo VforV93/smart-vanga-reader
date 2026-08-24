@@ -18,6 +18,10 @@ cheaply (already-stored chapters are skipped).
 
 Storage and the entitled client are set up once and reused across every
 title, so there is no per-title startup cost over a long run.
+
+To pick up chapters added to titles *already* in the catalog, use
+``scripts/build_catalog.py --from-index`` instead — this list only names
+series that have not finished archiving yet.
 """
 
 from __future__ import annotations
@@ -109,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
                 record = build_catalog.build_title(
                     storage, client, tid,
                     limit=None, delay=args.delay, workers=args.workers,
+                    download=True,
                 )
             except Exception as e:  # keep going; a bad title must not stop the run
                 failed += 1

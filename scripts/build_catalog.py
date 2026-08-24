@@ -8,6 +8,15 @@ detection, which it caches anyway.
 
     .venv/bin/python scripts/build_catalog.py --title 100017 --title 100034
 
+To pick up chapters MangaPlus published after a title was archived, refresh
+from the catalog index — no title ids required. Completed and one-shot
+series are skipped (they do not grow); pass ``--all-statuses`` to include
+them. ``--check`` rewrites catalog metadata and lists the gaps, but does
+not download:
+
+    .venv/bin/python scripts/build_catalog.py --from-index --check
+    .venv/bin/python scripts/build_catalog.py --from-index --workers 4
+
 Reads storage config from the environment (``SVR_STORAGE`` etc, same as
 the API) and the subscription secret from ``SVR_MANGAPLUS_SECRET`` or
 ``--secret-file``. Without an entitled secret it still works, but only
@@ -140,6 +149,44 @@ def _report(done: int, total: int, name: str, outcome: str, detail: object) -> N
         print(f"  [{done}/{total}] {name}: SKIPPED — {detail}")
 
 
+# MangaPlus will not grow these. ``--from-index`` skips them unless
+# ``--all-statuses`` is set; hiatus / unknown / ongoing still refresh.
+_FINISHED_STATUSES = frozenset({"completed", "one-shot"})
+
+
+def _select_from_index(
+    index: list[dict], *, all_statuses: bool
+) -> tuple[list[int], int]:
+    """Title ids to refresh, plus how many finished ones were skipped."""
+    chosen: list[int] = []
+    skipped = 0
+    seen: set[int] = set()
+    for entry in index:
+        tid = int(entry["title_id"])
+        if tid in seen:
+            continue
+        seen.add(tid)
+        status = entry.get("status") or "unknown"
+        if not all_statuses and status in _FINISHED_STATUSES:
+            skipped += 1
+            continue
+        chosen.append(tid)
+    return chosen, skipped
+
+
+def _index_entry(record: dict, archived: int) -> dict:
+    return {
+        "title_id": record["title_id"],
+        "name": record["name"],
+        "author": record["author"],
+        "portrait_image_url": record["portrait_image_url"],
+        "chapter_count": len(record["chapters"]),
+        "archived_count": archived,
+        "status": record["status"],
+        "downloaded_at": record["downloaded_at"],
+    }
+
+
 def build_title(
     storage: Storage,
     client: MangaPlusClient,
@@ -148,39 +195,68 @@ def build_title(
     limit: int | None,
     delay: float,
     workers: int,
+    download: bool,
 ) -> dict:
     """Archive one title's chapters and write its catalog record.
 
     Public because ``download_remaining.py`` drives it over a list of
     titles; returns the stored record (chapters, status, dates) so a
     caller can update its own bookkeeping.
+
+    ``download=False`` (``--check``) rewrites the catalog from the live
+    MangaPlus chapter list and marks each chapter archived or not, but
+    does not fetch anything.
     """
     detail = client.title_detail(title_id)
     chapters = detail.chapters[:limit] if limit else detail.chapters
-    print(
-        f"\n== {detail.title.name!r} ({title_id}) — {len(chapters)} chapters"
-        f"{f' (capped from {len(detail.chapters)})' if limit else ''}"
-        f"  [{workers} in parallel]"
-    )
+    cap = f" (capped from {len(detail.chapters)})" if limit else ""
+    present = {c.chapter_id: catalog.has_chapter(storage, c.chapter_id) for c in chapters}
+    to_fetch = [c for c in chapters if not present[c.chapter_id]]
+    already = len(chapters) - len(to_fetch)
 
-    secret = client.ensure_secret()  # shared by every worker's client
-    names = {c.chapter_id: c.name for c in chapters}
-    archived: dict[int, bool] = {}
-    total = len(chapters)
-    done = 0
-
-    # Results are consumed on the main thread as they complete, so
-    # printing and the counters need no lock.
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="catalog") as pool:
-        futures = [
-            pool.submit(_archive_chapter, storage, secret, client.language, ch, delay)
-            for ch in chapters
-        ]
-        for future in as_completed(futures):
-            cid, outcome, info = future.result()
-            done += 1
-            archived[cid] = outcome != "error"
-            _report(done, total, names[cid], outcome, info)
+    if download:
+        print(
+            f"\n== {detail.title.name!r} ({title_id}) — {len(chapters)} chapters{cap}"
+            f"  [{workers} in parallel]"
+        )
+        if already:
+            print(f"  {already} already archived, {len(to_fetch)} to fetch")
+        archived = dict(present)
+        if to_fetch:
+            secret = client.ensure_secret()  # shared by every worker's client
+            names = {c.chapter_id: c.name for c in to_fetch}
+            total = len(to_fetch)
+            done = 0
+            # Results are consumed on the main thread as they complete, so
+            # printing and the counters need no lock.
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="catalog") as pool:
+                futures = [
+                    pool.submit(
+                        _archive_chapter, storage, secret, client.language, ch, delay
+                    )
+                    for ch in to_fetch
+                ]
+                for future in as_completed(futures):
+                    cid, outcome, info = future.result()
+                    done += 1
+                    archived[cid] = outcome != "error"
+                    _report(done, total, names[cid], outcome, info)
+    else:
+        missing = len(to_fetch)
+        if missing:
+            print(
+                f"\n== {detail.title.name!r} ({title_id}) — "
+                f"{len(chapters)} chapters, {missing} missing{cap}"
+            )
+            for chapter in to_fetch:
+                extra = f"  {chapter.sub_title}" if chapter.sub_title else ""
+                print(f"    {chapter.name}{extra}")
+        else:
+            print(
+                f"\n== {detail.title.name!r} ({title_id}) — "
+                f"{len(chapters)} chapters, all archived{cap}"
+            )
+        archived = dict(present)
 
     # Preserve the first-download date across re-runs; only stamp it once.
     existing = catalog.read_title(storage, title_id) or {}
@@ -216,8 +292,20 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--title", type=int, action="append", required=True, dest="titles",
+        "--title", type=int, action="append", dest="titles", default=[],
         help="MangaPlus title id (repeatable)",
+    )
+    parser.add_argument(
+        "--from-index", action="store_true",
+        help="Refresh titles already in the catalog index (picks up new chapters)",
+    )
+    parser.add_argument(
+        "--all-statuses", action="store_true",
+        help="With --from-index, also refresh completed and one-shot titles",
+    )
+    parser.add_argument(
+        "--check", action="store_true",
+        help="Rewrite catalog metadata and list missing chapters; do not download",
     )
     parser.add_argument(
         "--secret-file", type=argparse.FileType("r"),
@@ -242,6 +330,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be at least 1")
+    if args.all_statuses and not args.from_index:
+        parser.error("--all-statuses requires --from-index")
+    if not args.titles and not args.from_index:
+        parser.error("pass --title or --from-index")
 
     settings = get_settings()
     storage = build_storage(settings)
@@ -257,27 +349,47 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
-    title_ids = _expand_languages(client, args.titles) if args.all_languages else args.titles
-
     index: list[dict] = catalog.read_index(storage)
-    by_id = {t["title_id"]: t for t in index}
+    by_id = {int(t["title_id"]): t for t in index}
+
+    title_ids: list[int] = list(args.titles)
+    if args.from_index:
+        from_index, skipped = _select_from_index(
+            index, all_statuses=args.all_statuses
+        )
+        extra = f" (skipped {skipped} completed/one-shot)" if skipped else ""
+        print(f"from index: {len(from_index)} titles{extra}")
+        seen = set(title_ids)
+        for tid in from_index:
+            if tid not in seen:
+                seen.add(tid)
+                title_ids.append(tid)
+
+    if not title_ids:
+        print("nothing to refresh")
+        client.close()
+        return 0
+
+    if args.all_languages:
+        title_ids = _expand_languages(client, title_ids)
+
+    touched: list[int] = []
+    failed = 0
     try:
         for title_id in title_ids:
-            record = build_title(
-                storage, client, title_id,
-                limit=args.limit, delay=args.delay, workers=args.workers,
-            )
+            try:
+                record = build_title(
+                    storage, client, title_id,
+                    limit=args.limit, delay=args.delay, workers=args.workers,
+                    download=not args.check,
+                )
+            except Exception as e:  # one bad title must not stop the rest
+                failed += 1
+                print(f"  FAILED — {type(e).__name__}: {e}")
+                continue
             done = sum(1 for c in record["chapters"] if c["archived"])
-            by_id[record["title_id"]] = {
-                "title_id": record["title_id"],
-                "name": record["name"],
-                "author": record["author"],
-                "portrait_image_url": record["portrait_image_url"],
-                "chapter_count": len(record["chapters"]),
-                "archived_count": done,
-                "status": record["status"],
-                "downloaded_at": record["downloaded_at"],
-            }
+            by_id[record["title_id"]] = _index_entry(record, done)
+            touched.append(record["title_id"])
     finally:
         # Persist the index even if a later title fails, so a resumed run
         # sees the progress already made.
@@ -285,8 +397,20 @@ def main(argv: list[str] | None = None) -> int:
         client.close()
 
     print("\n== catalog index updated")
-    for entry in by_id.values():
-        print(f"  {entry['name']}: {entry['archived_count']}/{entry['chapter_count']}")
+    gaps = 0
+    for tid in touched:
+        entry = by_id[tid]
+        archived, total = entry["archived_count"], entry["chapter_count"]
+        if archived < total:
+            gaps += 1
+        print(f"  {entry['name']}: {archived}/{total}")
+    if args.check:
+        print(
+            f"\n== check: {gaps} titles with gaps, "
+            f"{len(touched) - gaps} up to date, {failed} failed"
+        )
+    elif failed:
+        print(f"\n== {failed} titles failed")
     return 0
 
 
