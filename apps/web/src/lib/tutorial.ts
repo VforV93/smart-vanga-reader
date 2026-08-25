@@ -9,6 +9,8 @@
  * no job either way.
  */
 
+import type { ReaderPrefs } from "@/lib/reader-prefs";
+
 export const TUTORIAL_MANIFEST_URL = "/demo/manifest.json";
 
 const SEEN_KEY = "svr:tutorial-seen";
@@ -48,12 +50,18 @@ export type ReaderEvent =
   | { event: "reveal"; page: number; panel: number; text: number }
   | { event: "fullpage"; on: boolean }
   | { event: "settings"; open: boolean }
-  | { event: "layer"; cls: string; on: boolean };
+  | { event: "layer"; cls: string; on: boolean }
+  // Sent once the reader boots and again on every change, so narration
+  // that names a side or a gesture can follow the reader's own settings.
+  | ({ event: "prefs" } & ReaderPrefs);
 
 /** Commands the parent can post into the reader iframe. */
 export type ReaderCommand =
   | { cmd: "fullpage" }
-  | { cmd: "settings"; open?: boolean };
+  | { cmd: "settings"; open?: boolean }
+  // Phone-width disclosure holding the control preferences: the tour has
+  // to be able to open what it is talking about.
+  | { cmd: "advanced"; open: boolean };
 
 export function sendReaderCommand(
   frame: HTMLIFrameElement | null,

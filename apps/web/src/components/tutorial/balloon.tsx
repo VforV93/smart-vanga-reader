@@ -4,8 +4,6 @@ import { cn } from "@/lib/utils";
 
 export type BalloonTail =
   | "top"
-  | "top-left"
-  | "top-right"
   | "left"
   | "right"
   | "bottom-left"
@@ -17,8 +15,6 @@ export type BalloonTail =
 // get every variant purged.
 const TAIL_CLASS: Record<BalloonTail, string> = {
   top: "tour-balloon-tail--top",
-  "top-left": "tour-balloon-tail--top-left",
-  "top-right": "tour-balloon-tail--top-right",
   left: "tour-balloon-tail--left",
   right: "tour-balloon-tail--right",
   "bottom-left": "tour-balloon-tail--bottom-left",

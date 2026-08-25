@@ -2,6 +2,13 @@ import { HelpCircle, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useMedia } from "@/hooks/use-media";
+import {
+  backArrow,
+  backSide,
+  forwardArrow,
+  forwardSide,
+  readReaderPrefs,
+} from "@/lib/reader-prefs";
 import { cn } from "@/lib/utils";
 
 /**
@@ -18,6 +25,17 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
   // reader uses to switch on its touch behaviours.
   const touch = useMedia("(pointer: coarse)");
   const open = pinned || hovering;
+  // The legend has to describe the reader as the user has configured it —
+  // "tap right side" is a lie once forward has been moved to the left.
+  // Re-read on each open: the settings live in the reader's cookie and
+  // may have changed since this page was first rendered.
+  const [prefs, setPrefs] = useState(readReaderPrefs);
+  useEffect(() => {
+    if (open) setPrefs(readReaderPrefs());
+  }, [open]);
+  const swipeKeys = prefs.vertical
+    ? prefs.invert ? "Swipe ↓ / ↑" : "Swipe ↑ / ↓"
+    : prefs.invert ? "Swipe → / ←" : "Swipe ← / →";
 
   const btnRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -131,7 +149,7 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
               </Step>
               <Step n={3} title="Read panel by panel">
                 The reader zooms into each panel and reveals bubbles
-                one at a time — no more hunting for the next line.
+                one at a time, so you never hunt for the next line.
               </Step>
             </ol>
 
@@ -142,34 +160,40 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
                 {touch ? (
                   <>
-                    <Key>Tap right side</Key>
+                    <Key>Tap {forwardSide(prefs)} side</Key>
                     <span className="text-muted-foreground">
                       next bubble / panel
                     </span>
-                    <Key>Tap left side</Key>
+                    <Key>Tap {backSide(prefs)} side</Key>
                     <span className="text-muted-foreground">back</span>
-                    <Key>Swipe ← / →</Key>
+                    <Key>{swipeKeys}</Key>
                     <span className="text-muted-foreground">
-                      next / previous page
+                      {prefs.panelScroll
+                        ? "next / previous panel"
+                        : "next / previous page"}
                     </span>
                     <Key>⛶</Key>
                     <span className="text-muted-foreground">
                       toggle full-page view
                     </span>
                     <Key>⚙</Key>
-                    <span className="text-muted-foreground">layer settings</span>
+                    <span className="text-muted-foreground">
+                      layers + control settings
+                    </span>
                   </>
                 ) : (
                   <>
-                    <Key>→ · Space</Key>
+                    <Key>{forwardArrow(prefs)} · Space</Key>
                     <span className="text-muted-foreground">
                       next bubble / panel
                     </span>
-                    <Key>←</Key>
+                    <Key>{backArrow(prefs)}</Key>
                     <span className="text-muted-foreground">back</span>
                     <Key>Shift + ← / →</Key>
+                    {/* Shift+arrow follows the same direction mapping as a
+                        bare arrow, so the order flips with the preference. */}
                     <span className="text-muted-foreground">
-                      previous / next page
+                      {prefs.invert ? "next / previous page" : "previous / next page"}
                     </span>
                     <Key>F</Key>
                     <span className="text-muted-foreground">
@@ -177,6 +201,10 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
                     </span>
                     <Key>R</Key>
                     <span className="text-muted-foreground">restart panel</span>
+                    <Key>S</Key>
+                    <span className="text-muted-foreground">
+                      layers + control settings
+                    </span>
                   </>
                 )}
               </dl>
