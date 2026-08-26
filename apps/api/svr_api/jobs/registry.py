@@ -261,14 +261,19 @@ class JobRegistry:
             return False
         return time.monotonic() - last > max_idle_seconds
 
-    async def abandon(self, job_id: str) -> None:
-        """Fail a job that was never claimed because nobody was waiting.
+    async def abandon(self, job_id: str) -> JobStatus:
+        """Drop a job nobody is waiting for. Returns the failed status.
 
         Terminal, so the entry stops being a cache hit that a returning
         reader could never escape — ``chapters._is_reusable`` rebuilds on
         this code rather than replaying it.
+
+        Used at two moments: a queued job skipped at claim, and a running
+        one preempted when it reports progress. The status comes back
+        because the second of those *is* the worker's response, and it is
+        the only way to tell a running worker to stop.
         """
-        await self.update(
+        return await self.update(
             job_id,
             state=JobState.failed,
             message="Nobody was waiting for this chapter, so it was skipped.",

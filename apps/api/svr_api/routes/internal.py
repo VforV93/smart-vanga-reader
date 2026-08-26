@@ -27,7 +27,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
-from svr_api.schemas import JobStatus, JobStatusUpdate, QueuedJob
+from svr_api.schemas import TERMINAL_STATES, JobStatus, JobStatusUpdate, QueuedJob
 
 logger = structlog.get_logger(__name__)
 
@@ -116,13 +116,38 @@ async def next_job(request: Request, wait: float = 25.0):
 async def push_status(
     job_id: str, update: JobStatusUpdate, request: Request
 ) -> JobStatus:
-    """Apply a worker's status update.
+    """Apply a worker's status update, or tell it to stop.
 
     Routed through the same ``registry.update`` the in-process pipeline
     used, so persistence, throttling, and SSE fan-out behave identically
     — the split changed who calls it, not what it does.
+
+    This is also the only way to reach a *running* job. Workers have no
+    ingress, so there is nowhere to push a cancellation to; the response
+    is the channel. A job whose reader left is dropped here and the
+    worker, which checks this answer at each stage boundary, unwinds
+    within one detection batch instead of spending the rest of the
+    chapter on nobody.
     """
     registry: JobRegistry = request.app.state.registry
-    if await registry.fetch(job_id) is None:
+    settings = request.app.state.settings
+    status = await registry.fetch(job_id)
+    if status is None:
         raise HTTPException(status_code=404, detail="job not found")
+
+    if status.state not in TERMINAL_STATES and registry.is_abandoned(
+        job_id, settings.job_abandoned_seconds
+    ):
+        logger.info("internal.preempt", job_id=job_id, state=status.state.value)
+        return await registry.abandon(job_id)
+
+    if status.error is not None and status.error.code == "abandoned":
+        # Already dropped, and the worker is mid-batch so it has not
+        # reached the boundary where it looks. Repeat the verdict rather
+        # than let its in-flight heartbeats mutate a terminal job.
+        # Scoped to `abandoned` on purpose: a reaped `interrupted` job
+        # whose worker turns out to be alive should still be able to
+        # finish and report ready.
+        return status
+
     return await registry.update(job_id, **update.applied_fields())

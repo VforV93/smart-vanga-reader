@@ -34,6 +34,17 @@ batched, the manifest endpoint gates on publication, not on state, so
 hides the upload behind batch 1's detection, which on a CPU worker is
 tens of seconds — enough for any chapter.
 
+**Where a run can be cut short.** A chapter costs minutes of a CPU
+worker, and the reader who asked for it may well have closed it. The API
+answers every status report with the job's current state, so the two
+stage boundaries — after the download, and after each detection batch —
+check that answer and unwind via
+:class:`~svr_worker.client.JobAbandonedError` if the job has been
+dropped. Granularity is therefore one batch, and the check costs nothing
+extra on the wire. The per-page heartbeats deliberately ignore their
+answer: those fire from a detector thread, and raising there would
+propagate into model code mid-forward-pass.
+
 Job concurrency is bounded by the caller (:mod:`svr_worker.main`); the
 per-stage fan-out here is bounded per job.
 """
@@ -64,7 +75,7 @@ from svr.detect.base import Predictor
 from svr.download import base as source
 from svr.download import mangakatana, mangaplus
 from svr.reader.manifest import PAGE_SUFFIXES
-from svr_worker.client import ApiClient
+from svr_worker.client import ApiClient, JobAbandonedError, is_abandoned
 
 logger = structlog.get_logger(__name__)
 
@@ -116,6 +127,13 @@ async def run_job(
             JobStatusUpdate(state=JobState.ready, message="Ready!", progress=None),
             terminal=True,
         )
+
+    except JobAbandonedError:
+        # Not a failure, and nothing to report: the API set the terminal
+        # state itself, which is how we found out. Saying anything more
+        # would only mutate a job nobody is waiting for. The `finally`
+        # below still drains the upload and clears scratch.
+        logger.info("pipeline.abandoned", job_id=job_id)
 
     except source.InvalidUrlError as e:
         await _fail(client, storage, job_id, "invalid_url", str(e), e)
@@ -271,7 +289,7 @@ async def _do_download(
             on_progress=_on_page,
         )
 
-    await client.report(
+    status = await client.report(
         job_id,
         JobStatusUpdate(
             chapter=ChapterMeta(
@@ -283,6 +301,11 @@ async def _do_download(
             progress=None,
         ),
     )
+    # First preemption point, and the most valuable one: detection is the
+    # long pole, so a reader who left during the download saves the whole
+    # of it. Checked before the upload task exists, so nothing is stranded.
+    if is_abandoned(status):
+        raise JobAbandonedError(job_id)
 
     # Started last, with nothing between it and the return: anything that
     # raised in between would strand a live task the caller never got a
@@ -377,7 +400,7 @@ async def _do_detect(
             # storage — the manifest endpoint no longer gates on `ready`.
             await pages_upload
         await asyncio.to_thread(_publish_manifest, job_id, scratch, storage, batch_size)
-        await client.report(
+        status = await client.report(
             job_id,
             JobStatusUpdate(
                 message=(
@@ -388,6 +411,11 @@ async def _do_detect(
                 batches=JobProgress(current=n, total=len(batches)),
             ),
         )
+        # Checked after the manifest is published, not before: if this is
+        # the last batch a reader ever sees, it should still be the batch
+        # they were told about.
+        if is_abandoned(status):
+            raise JobAbandonedError(job_id)
     # Any detector crash propagates to the general Exception handler in
     # run_job (→ error code "internal"). The dedicated "detect_failed"
     # code stays reserved for future finer-grained classification.

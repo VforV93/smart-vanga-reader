@@ -10,6 +10,7 @@ queues the next reader behind it.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -203,6 +204,139 @@ class TestClaimSkipsAbandoned:
 
         assert r.status_code == 204
         assert time.monotonic() - started < 2.0
+
+
+class TestPreemptInFlight:
+    """The status push is the only channel back to a *running* job.
+
+    Workers have no ingress, so a job already claimed cannot be cancelled
+    by reaching out to it. The answer to its next progress report is
+    where it learns to stop.
+    """
+
+    def _claimed(self, api_client: TestClient, worker_auth: dict[str, str]) -> str:
+        r = api_client.post("/chapters", json={"url": _URL.format(1)})
+        job_id = r.json()["job_id"]
+        api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
+        api_client.post(
+            f"/internal/jobs/{job_id}/status",
+            headers=worker_auth,
+            json={"state": "detecting", "message": "Detecting page 1 of 40…"},
+        )
+        return job_id
+
+    def test_push_from_a_dropped_job_answers_abandoned(
+        self, api_client: TestClient, worker_auth: dict[str, str]
+    ):
+        job_id = self._claimed(api_client, worker_auth)
+        _idle_for(api_client.app.state.registry, job_id, 200)
+
+        r = api_client.post(
+            f"/internal/jobs/{job_id}/status",
+            headers=worker_auth,
+            json={"message": "Panelled 5 of 40 pages — batch 1 of 8."},
+        )
+
+        assert r.status_code == 200
+        assert r.json()["state"] == "failed"
+        assert r.json()["error"]["code"] == "abandoned"
+
+    def test_push_from_a_watched_job_applies_normally(
+        self, api_client: TestClient, worker_auth: dict[str, str]
+    ):
+        """Worker activity is not client interest, but it must not be punished."""
+        job_id = self._claimed(api_client, worker_auth)
+        api_client.get(f"/jobs/{job_id}")  # a client is still asking
+
+        r = api_client.post(
+            f"/internal/jobs/{job_id}/status",
+            headers=worker_auth,
+            json={"message": "Panelled 5 of 40 pages — batch 1 of 8."},
+        )
+
+        assert r.json()["state"] == "detecting"
+        assert r.json()["message"].startswith("Panelled 5")
+
+    def test_worker_heartbeats_cannot_mutate_a_dropped_job(
+        self, api_client: TestClient, worker_auth: dict[str, str]
+    ):
+        """The worker keeps going until its next boundary. That is fine."""
+        job_id = self._claimed(api_client, worker_auth)
+        _idle_for(api_client.app.state.registry, job_id, 200)
+        api_client.post(
+            f"/internal/jobs/{job_id}/status",
+            headers=worker_auth,
+            json={"message": "first"},
+        )
+
+        r = api_client.post(
+            f"/internal/jobs/{job_id}/status",
+            headers=worker_auth,
+            json={"state": "detecting", "message": "still going"},
+        )
+
+        assert r.json()["state"] == "failed"
+        assert r.json()["message"] != "still going"
+
+    def test_a_late_ready_push_cannot_resurrect_a_dropped_job(
+        self, api_client: TestClient, worker_auth: dict[str, str]
+    ):
+        """Otherwise a preempted chapter comes back `ready` with holes in it."""
+        job_id = self._claimed(api_client, worker_auth)
+        _idle_for(api_client.app.state.registry, job_id, 200)
+        api_client.post(
+            f"/internal/jobs/{job_id}/status", headers=worker_auth, json={"message": "x"}
+        )
+
+        r = api_client.post(
+            f"/internal/jobs/{job_id}/status",
+            headers=worker_auth,
+            json={"state": "ready", "message": "Ready!"},
+        )
+
+        assert r.json()["state"] == "failed"
+        assert api_client.get(f"/jobs/{job_id}").json()["state"] == "failed"
+
+    def test_a_reaped_job_can_still_finish(
+        self, api_client: TestClient, worker_auth: dict[str, str]
+    ):
+        """The dropped-job guard is scoped to `abandoned`, not to failure.
+
+        A job the reaper gave up on whose worker turns out to be alive
+        should still be allowed to report ready.
+        """
+        job_id = self._claimed(api_client, worker_auth)
+        registry = api_client.app.state.registry
+        _age_updated_at(registry, job_id, 400)
+        assert await_sync(api_client, registry, 180) == [job_id]
+
+        r = api_client.post(
+            f"/internal/jobs/{job_id}/status",
+            headers=worker_auth,
+            json={"state": "ready", "message": "Ready!"},
+        )
+
+        assert r.json()["state"] == "ready"
+
+
+def _age_updated_at(registry: JobRegistry, job_id: str, seconds: float) -> None:
+    """Backdate worker silence, the way test_reaper.py does."""
+    status = registry.get(job_id)
+    registry._jobs[job_id] = status.model_copy(
+        update={
+            "updated_at": datetime.now(timezone.utc) - timedelta(seconds=seconds)
+        }
+    )
+
+
+def await_sync(api_client: TestClient, registry: JobRegistry, threshold: float):
+    """Run the reaper from the TestClient's portal, not a fresh loop.
+
+    ``registry.update`` takes a per-job ``asyncio.Lock``, and those are
+    loop-affiliated — driving them from ``asyncio.run`` here would bind
+    the lock to a loop the app never uses again.
+    """
+    return api_client.portal.call(registry.reap_stale, threshold)
 
 
 class TestResubmitAfterAbandon:

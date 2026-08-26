@@ -8,6 +8,12 @@ dropped progress tick is cosmetic, and a worker that abandons a job
 because one PATCH timed out would be strictly worse. Terminal reports
 (ready / failed) are the exception — those are retried, because losing
 one strands the job until the API restarts.
+
+The status response is also the *only* channel the API has for talking
+back to a running job: workers have no ingress, so there is nowhere to
+push a cancellation to. :func:`is_abandoned` reads the one verdict that
+matters — the reader left, stop working — out of the status the API
+hands back.
 """
 
 from __future__ import annotations
@@ -16,11 +22,35 @@ import asyncio
 
 import httpx
 import structlog
-from svr_api.schemas import JobStatusUpdate, QueuedJob
+from svr_api.schemas import JobState, JobStatus, JobStatusUpdate, QueuedJob
 
 logger = structlog.get_logger(__name__)
 
 _TERMINAL_REPORT_ATTEMPTS = 5
+
+
+class JobAbandonedError(Exception):
+    """The API dropped this job: nobody is waiting for it any more.
+
+    Raised by the pipeline at a stage boundary to unwind out of the run.
+    Not a failure — the API has already set the terminal state, so the
+    only correct thing left to do is stop and free the slot.
+    """
+
+
+def is_abandoned(status: JobStatus | None) -> bool:
+    """Whether the API's answer says to stop working on this job.
+
+    ``None`` means the report never landed, which is emphatically *not*
+    a drop verdict: a worker that quit on one timed-out POST would
+    abandon chapters people are actually reading.
+    """
+    return (
+        status is not None
+        and status.state is JobState.failed
+        and status.error is not None
+        and status.error.code == "abandoned"
+    )
 
 
 class ApiClient:
@@ -57,8 +87,13 @@ class ApiClient:
 
     async def report(
         self, job_id: str, update: JobStatusUpdate, *, terminal: bool = False
-    ) -> None:
-        """Push a status update. Retries only when ``terminal``."""
+    ) -> JobStatus | None:
+        """Push a status update. Retries only when ``terminal``.
+
+        Returns the API's view of the job afterwards, or ``None`` if the
+        report never landed. Callers at a stage boundary pass that to
+        :func:`is_abandoned` to find out whether to keep going.
+        """
         attempts = _TERMINAL_REPORT_ATTEMPTS if terminal else 1
         for attempt in range(1, attempts + 1):
             try:
@@ -69,7 +104,17 @@ class ApiClient:
                     json=update.model_dump(mode="json", exclude_unset=True),
                 )
                 resp.raise_for_status()
-                return
+                try:
+                    return JobStatus.model_validate(resp.json())
+                except Exception as e:
+                    # The update landed — only the answer is unreadable.
+                    # Retrying would re-send a status the API already has;
+                    # `None` reads as "no verdict", so the caller carries
+                    # on, which is the safe way to be wrong here.
+                    logger.warning(
+                        "worker.report.unreadable", job_id=job_id, error=str(e)
+                    )
+                    return None
             except Exception as e:
                 if attempt == attempts:
                     logger.warning(
@@ -78,5 +123,6 @@ class ApiClient:
                         terminal=terminal,
                         error=str(e),
                     )
-                    return
+                    return None
                 await asyncio.sleep(min(2**attempt, 10))
+        return None  # unreachable: the loop always returns

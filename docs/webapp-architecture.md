@@ -586,6 +586,8 @@ The frontend can distinguish "fresh" from "reused" purely from the response code
 
 **No auto-retry policy.** A failed job stays failed forever until its folder is manually deleted (`rm -rf data/jobs/{jobId}`). Rationale: the user asked for full visibility into what went wrong, and silent re-runs would mask flaky detector behaviour or bad chapter URLs. A DELETE endpoint / retry button can be added later once we understand the real failure modes.
 
+**Exception: failures that reached no verdict.** `RETRYABLE_ERROR_CODES` in `svr_api/schemas.py` lists the codes where nothing was ever *decided* about the chapter — the worker died holding the claim (`interrupted`, §4.11), or the job was dropped because nobody was waiting for it (`abandoned`, §4.16). Re-submitting one of those discards the job and rebuilds it (`202`) rather than replaying the cached failure. The reasoning above does not apply to them: there is no diagnosis to preserve, and since the error card offers no retry, caching them would leave the chapter permanently unopenable.
+
 **Concurrency at the create step:** wrap the folder-existence check + folder creation in a global `asyncio.Lock`. The critical section is short (a `Path.exists` and `mkdir`), so contention is a non-issue.
 
 ### 4.10 URL validation
@@ -641,6 +643,8 @@ All errors that reach the user go through one of these paths:
 - **`409 not_ready` at manifest GET**: job exists but isn't `ready` yet. Response body is the current `JobStatus`. Frontend can re-subscribe to SSE.
 - **`JobError` inside a terminal `failed` JobStatus**: pipeline errors. Rendered in `<ErrorCard>` with the `message` and a "Retry" button that just re-POSTs the URL.
 
+Not every code is a pipeline error. `interrupted` (§4.11) and `abandoned` (§4.16) are the system giving up on a job rather than a verdict about the chapter, which is why they are in `RETRYABLE_ERROR_CODES` and re-submitting rebuilds. `abandoned` is nearly unreachable in the UI by construction — the job is dropped precisely because nobody was still watching — and shows up only for a backgrounded tab that reconnects after the fact, so its copy stays calm rather than error-shaped.
+
 No uncaught 500s should be user-visible. Pipeline exceptions are caught inside `run_pipeline`, converted to `failed` state, and streamed as SSE.
 
 ### 4.13 Configuration
@@ -685,6 +689,27 @@ Every job carries the fields declared in `JobStatus` (see §4.2):
 | `source_url`       | at submit                          | Auditable — a cached job can always be traced back to the original paste |
 
 Everything above is persisted in `status.json` — no separate metadata file, since `JobStatus` already covers it. On cache hit, the frontend gets all this back in the POST response and can display "cached from 2 days ago (magi_v2 @ ab12cd3)" if it wants to.
+
+### 4.16 Dropping jobs nobody is waiting for
+
+A chapter costs minutes of the worker's only CPU. Opening one and closing it again used to cost the full chapter anyway, so a few abandoned chapters were enough to queue a real reader minutes behind work nobody wanted. Both halves of the fix key on one question: is a client still asking about this job?
+
+**The interest signal.** The registry keeps `_last_interest[job_id]`, a monotonic timestamp bumped by the requests a live client already makes: `GET /jobs/{id}`, the SSE subscribe *and unsubscribe* (§4.7), and the reader's manifest poll (§4.7 / `reader.js`, every 2.5s while incomplete). It is deliberately **not** a `JobStatus` field — routing a 2.5s poll through `registry.update()` would mean a Spaces PUT and an SSE broadcast per poll per reader.
+
+A **live SSE subscriber is presence in its own right**, whatever the timestamp says: the connection is held open for the whole wait, so a reader parked on the status card touches nothing after subscribing and may legitimately wait out a deep queue. Only once that stream closes does the idle clock mean anything — which is why `subscribe()` touches on the way out too, covering the handover when the home page navigates into the reader before the iframe has booted.
+
+Two moments act on it, both against `SVR_JOB_ABANDONED_SECONDS` (90s):
+
+| Moment | Where | Effect |
+|---|---|---|
+| Queued, not yet claimed | `GET /internal/jobs/next` | Skipped and failed as `abandoned`; the claim loop moves to the next job on a shared deadline |
+| Claimed and running | `POST /internal/jobs/{id}/status` | The response carries the drop verdict; the worker unwinds at its next stage boundary |
+
+The second is the only way to reach a *running* job: workers have no ingress (§2), so there is nowhere to push a cancellation to and the status response is the whole channel. `svr_worker.pipeline` checks it after the download and after each detection batch, raising `JobAbandonedError` to unwind without reporting `ready`. Granularity is therefore one batch, and the check costs nothing extra on the wire. Per-page heartbeats deliberately ignore their answer — those fire from a detector thread, and raising there would propagate into model code mid-forward-pass.
+
+Once a job carries `abandoned`, further worker pushes are answered with the same verdict rather than applied, so in-flight heartbeats cannot mutate a terminal job and a late `ready` cannot resurrect a half-detected chapter. That guard is scoped to `abandoned` on purpose: a job the reaper gave up on as `interrupted` (§4.11) whose worker turns out to be alive should still be allowed to finish.
+
+The skip is self-targeting. A job can only go idle by waiting longer than the threshold, which only happens when the queue is already deep — on an idle system nothing changes. Partial artifacts are discarded rather than resumed, matching §4.11; re-submitting rebuilds (§4.9).
 
 ---
 
