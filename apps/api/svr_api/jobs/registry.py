@@ -356,11 +356,17 @@ class JobRegistry:
                 queue = asyncio.Queue()
                 self._subs[job_id].append(queue)
 
-        yield current
-        if queue is None:
-            return
-
+        # The try must open *before* the first yield, not after it. A
+        # client that disconnects while the generator is suspended there
+        # gets GeneratorExit raised at that yield, and a `finally` placed
+        # any later never runs: the queue stays in `_subs` forever, every
+        # broadcast pushes into a queue nobody reads, and — since a live
+        # subscriber counts as presence — the job can never be judged
+        # abandoned again.
         try:
+            yield current
+            if queue is None:
+                return
             while True:
                 item = await queue.get()
                 if item is None:
@@ -369,16 +375,18 @@ class JobRegistry:
                 if item.state in TERMINAL_STATES:
                     return
         finally:
-            # Start the idle clock from when this client left, not from
-            # whenever it last made a plain request. The home page closes
-            # its stream the moment it navigates into the reader, and the
-            # iframe needs time to boot before it polls the manifest —
-            # without this touch that handover looks like abandonment.
-            self.touch(job_id)
-            try:
-                self._subs[job_id].remove(queue)
-            except ValueError:
-                pass
+            if queue is not None:
+                # Start the idle clock from when this client left, not
+                # from whenever it last made a plain request. The home
+                # page closes its stream the moment it navigates into the
+                # reader, and the iframe needs time to boot before it
+                # polls the manifest — without this touch that handover
+                # looks like abandonment.
+                self.touch(job_id)
+                try:
+                    self._subs[job_id].remove(queue)
+                except ValueError:
+                    pass
 
     async def _broadcast(self, job_id: str, status: JobStatus) -> None:
         for q in list(self._subs[job_id]):

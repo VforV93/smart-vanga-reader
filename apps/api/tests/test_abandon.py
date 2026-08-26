@@ -72,6 +72,26 @@ class TestIsAbandoned:
 
         await stream.aclose()
 
+    async def test_closing_the_stream_unregisters_the_subscriber(
+        self, registry: JobRegistry
+    ):
+        """The load-bearing half, asserted on its own.
+
+        Everything else keys on ``_subs`` emptying when a client goes
+        away — a leaked subscriber means no job is ever judged
+        abandoned and the whole mechanism is a silent no-op. Asserting
+        only ``is_abandoned`` here would not catch that: a live
+        subscriber and a fresh touch both answer False.
+        """
+        await _seed(registry, "j1")
+        stream = registry.subscribe("j1")
+        await stream.__anext__()
+        assert registry._subs.get("j1"), "expected a registered subscriber"
+
+        await stream.aclose()
+
+        assert not registry._subs.get("j1")
+
     async def test_closing_the_stream_restarts_the_clock(self, registry: JobRegistry):
         """The handover from the home page to the reader must survive.
 
@@ -87,6 +107,9 @@ class TestIsAbandoned:
 
         await stream.aclose()
 
+        # Both, and in this order: the subscriber is gone, so the clock is
+        # what answers — and the clock was restarted by the close itself.
+        assert not registry._subs.get("j1")
         assert registry.is_abandoned("j1", 90) is False
 
     async def test_unknown_job_is_not_abandoned(self, registry: JobRegistry):
