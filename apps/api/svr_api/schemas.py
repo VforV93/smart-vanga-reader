@@ -189,8 +189,17 @@ ErrorCode = Literal[
     "download_failed",
     "detect_failed",
     "interrupted",
+    "abandoned",
     "internal",
 ]
+
+# Failures where nothing was ever decided about the chapter, so a
+# re-submission must rebuild rather than replay the cached failure.
+# `interrupted` is a worker that died holding a claim; `abandoned` is a
+# reader who left before the job was claimed. Both differ from a genuine
+# verdict like `chapter_not_found`, which §4.9 deliberately refuses to
+# auto-retry.
+RETRYABLE_ERROR_CODES: frozenset[str] = frozenset({"interrupted", "abandoned"})
 
 
 class JobError(BaseModel):

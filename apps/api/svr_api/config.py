@@ -168,6 +168,22 @@ class Settings(StorageSettings):
         description="How often to scan for abandoned jobs.",
     )
 
+    # ── Abandoned job skipping ───────────────────────────────────
+    # The reaper above catches a job whose *worker* went away. This
+    # catches the opposite: a job whose *reader* went away while it was
+    # still queued. A chapter costs minutes of the worker's only CPU, so
+    # one nobody has open is what queues the next reader behind it.
+    job_abandoned_seconds: float = Field(
+        default=90.0,
+        gt=0.0,
+        description=(
+            "Idle time after which a queued job is presumed abandoned and "
+            "skipped at claim. Idle means no live SSE subscriber and no "
+            "status or manifest request. The reader re-fetches an "
+            "incomplete manifest every 2.5s, so this is 36 missed polls."
+        ),
+    )
+
     # ── Abuse protection ─────────────────────────────────────────
     # The app is public and one submission costs minutes of CPU. These
     # protect the queue (unbounded, in-process memory) and the worker,

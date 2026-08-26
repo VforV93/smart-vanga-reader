@@ -23,6 +23,7 @@ from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
 from svr_api.ratelimit import RateLimiter, client_ip
 from svr_api.schemas import (
+    RETRYABLE_ERROR_CODES,
     CreateChapterRequest,
     JobState,
     JobStatus,
@@ -132,15 +133,18 @@ async def _is_reusable(registry: JobRegistry, status: JobStatus) -> bool:
     * ``ready`` with no manifest — the artifacts were swept or deleted,
       so returning it sends the reader to a chapter that cannot load.
       One HEAD per cache hit, far cheaper than that outcome.
-    * ``failed(interrupted)`` — the job never reached a verdict; its
-      worker died mid-run. §4.9 refuses to auto-retry failures so that
-      a genuine one (``chapter_not_found``, ``download_failed``) isn't
+    * a failure in ``RETRYABLE_ERROR_CODES`` — the job never reached a
+      verdict. Its worker died mid-run (``interrupted``), or it was
+      skipped at claim because nobody was waiting for it any more
+      (``abandoned``). §4.9 refuses to auto-retry failures so that a
+      genuine one (``chapter_not_found``, ``download_failed``) isn't
       blindly re-run, but that reasoning does not apply when nothing was
-      ever decided. Without this, a chapter stranded by a redeploy stays
-      permanently unreadable — the error card offers no retry either.
+      ever decided. Without this, a chapter stranded by a redeploy — or
+      one the reader simply closed too early — stays permanently
+      unreadable, since the error card offers no retry either.
     """
     if status.state == JobState.failed:
-        return not (status.error and status.error.code == "interrupted")
+        return status.error is None or status.error.code not in RETRYABLE_ERROR_CODES
     if status.state != JobState.ready:
         return True
     return await asyncio.to_thread(
@@ -189,6 +193,13 @@ async def get_manifest(job_id: str, request: Request):
     status = await registry.fetch(job_id)
     if status is None:
         raise HTTPException(status_code=404, detail="job not found")
+    # The strongest liveness signal there is: the reader re-fetches an
+    # incomplete manifest every 2.5s for as long as it is open, and that
+    # is the only thing still speaking for a job once the submitting page
+    # has navigated away. get_page_image is deliberately not a touch
+    # point — a chapter whose pages are all fetchable is already `ready`,
+    # so there is nothing left to abandon.
+    registry.touch(job_id)
 
     def _conflict() -> JSONResponse:
         # Return the current status so the client can react (e.g. re-open SSE).

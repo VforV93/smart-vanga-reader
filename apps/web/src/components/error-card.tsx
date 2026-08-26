@@ -48,6 +48,12 @@ function friendlyTitle(code: JobError["code"]): string {
       return "Detection failed";
     case "interrupted":
       return "Server restarted mid-job";
+    // Nearly unreachable by construction: the job is skipped precisely
+    // because nobody was still watching it. Reached by a backgrounded
+    // tab that reconnects its stream after the fact, so the copy stays
+    // calm rather than error-shaped.
+    case "abandoned":
+      return "This chapter was closed before it was processed";
     case "internal":
       return "Something went wrong";
   }

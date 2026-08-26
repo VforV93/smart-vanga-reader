@@ -379,7 +379,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "invalid_url" | "source_unreachable" | "chapter_not_found" | "download_failed" | "detect_failed" | "interrupted" | "internal";
+            code: "invalid_url" | "source_unreachable" | "chapter_not_found" | "download_failed" | "detect_failed" | "interrupted" | "abandoned" | "internal";
             /** Message */
             message: string;
         };

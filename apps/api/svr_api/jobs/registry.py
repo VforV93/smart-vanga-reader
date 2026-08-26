@@ -56,6 +56,12 @@ class JobRegistry:
         self._subs: dict[str, list[asyncio.Queue[JobStatus | None]]] = defaultdict(list)
         self._locks: dict[str, asyncio.Lock] = {}
         self._last_broadcast: dict[str, float] = {}
+        # Monotonic timestamp of the last request that showed a client
+        # still cares about this job. Deliberately not a JobStatus field:
+        # the reader re-fetches an incomplete manifest every 2.5s, and
+        # routing that through update() would mean a Spaces PUT and an
+        # SSE broadcast per poll per reader.
+        self._last_interest: dict[str, float] = {}
         self._min_interval = 1.0 / max(tick_hz, 0.01)
         self.create_lock = asyncio.Lock()  # public: guards submit critical section
 
@@ -121,6 +127,10 @@ class JobRegistry:
                 pipeline_version=pipeline_version,
             )
             self._jobs[job_id] = status
+            # Without this a brand-new job has no timestamp at all, and
+            # is_abandoned would have to guess about the very jobs whose
+            # submitter is still on the page.
+            self._last_interest[job_id] = time.monotonic()
             await asyncio.to_thread(self._write_status, status)
             return status
 
@@ -218,6 +228,60 @@ class JobRegistry:
             )
         return stale
 
+    # ── Interest tracking ────────────────────────────────────────
+
+    def touch(self, job_id: str) -> None:
+        """Record that a client just asked about this job.
+
+        Called from the handlers a live client actually hits: the status
+        snapshot, the SSE subscribe/unsubscribe, and the manifest poll.
+        Cheap by design — see ``_last_interest``.
+        """
+        self._last_interest[job_id] = time.monotonic()
+
+    def is_abandoned(self, job_id: str, max_idle_seconds: float) -> bool:
+        """Whether nothing has shown interest in this job recently.
+
+        A live SSE subscriber is presence in its own right, whatever the
+        timestamp says: the connection is held open for the whole wait,
+        so a reader parked on the status card touches nothing after the
+        initial subscribe. Only once that connection is gone does the
+        idle clock mean anything — which is why :meth:`subscribe` touches
+        on the way *out* as well as on the way in.
+
+        A job with no recorded interest at all is treated as present.
+        That happens when the process was replaced between submission and
+        claim, and guessing the other way would drop a job a real reader
+        is waiting on to save one chapter of CPU.
+        """
+        if self._subs.get(job_id):
+            return False
+        last = self._last_interest.get(job_id)
+        if last is None:
+            return False
+        return time.monotonic() - last > max_idle_seconds
+
+    async def abandon(self, job_id: str) -> None:
+        """Fail a job that was never claimed because nobody was waiting.
+
+        Terminal, so the entry stops being a cache hit that a returning
+        reader could never escape — ``chapters._is_reusable`` rebuilds on
+        this code rather than replaying it.
+        """
+        await self.update(
+            job_id,
+            state=JobState.failed,
+            message="Nobody was waiting for this chapter, so it was skipped.",
+            error=JobError(
+                code="abandoned",
+                message=(
+                    "This chapter was closed before it finished processing. "
+                    "Open it again to rebuild it."
+                ),
+            ),
+            progress=None,
+        )
+
     def evict(self, job_id: str) -> None:
         """Forget a job whose artifacts are gone from storage.
 
@@ -232,6 +296,7 @@ class JobRegistry:
         self._jobs.pop(job_id, None)
         self._locks.pop(job_id, None)
         self._last_broadcast.pop(job_id, None)
+        self._last_interest.pop(job_id, None)
 
     async def write_error_log(self, job_id: str, text: str) -> None:
         """Persist the full exception trace next to ``status.json``."""
@@ -274,6 +339,12 @@ class JobRegistry:
                 if item.state in TERMINAL_STATES:
                     return
         finally:
+            # Start the idle clock from when this client left, not from
+            # whenever it last made a plain request. The home page closes
+            # its stream the moment it navigates into the reader, and the
+            # iframe needs time to boot before it polls the manifest —
+            # without this touch that handover looks like abandonment.
+            self.touch(job_id)
             try:
                 self._subs[job_id].remove(queue)
             except ValueError:
