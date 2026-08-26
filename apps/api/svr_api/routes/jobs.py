@@ -17,6 +17,10 @@ async def get_job(job_id: str, request: Request) -> JobStatus:
     status = await registry.fetch(job_id)
     if status is None:
         raise HTTPException(status_code=404, detail="job not found")
+    # The reader's own mount hits this (read.tsx → recordChapterView), so
+    # it is the first thing to prove a client is still there after the
+    # home page closed its stream.
+    registry.touch(job_id)
     return status
 
 
@@ -31,6 +35,7 @@ async def job_events(job_id: str, request: Request) -> EventSourceResponse:
     # fetch() hydrates the in-memory cache, which subscribe() reads from.
     if await registry.fetch(job_id) is None:
         raise HTTPException(status_code=404, detail="job not found")
+    registry.touch(job_id)
 
     async def stream():
         async for status in registry.subscribe(job_id):

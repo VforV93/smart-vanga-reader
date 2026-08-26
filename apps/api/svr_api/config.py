@@ -168,6 +168,59 @@ class Settings(StorageSettings):
         description="How often to scan for abandoned jobs.",
     )
 
+    # ── Abandoned job skipping ───────────────────────────────────
+    # The reaper above catches a job whose *worker* went away. This
+    # catches the opposite: a job whose *reader* went away. A chapter
+    # costs minutes of the worker's only CPU, so one nobody has open is
+    # what queues the next reader behind it.
+    #
+    # Two things bound the value from below, and both matter more than
+    # the CPU saved by shaving it:
+    #
+    #   * The worker only unwinds at a *batch boundary*, and a batch is
+    #     ~28-36s in production. Below one batch time you stop work at
+    #     the same boundary a larger value would — no gain, more risk.
+    #   * The signal is a held-open connection, which also drops when the
+    #     client's network does: a cellular handoff, a lift, a tunnel,
+    #     a sleeping laptop. EventSource reconnects in ~3s, but only once
+    #     connectivity returns, and this is a mobile-first reader.
+    #
+    # The costs are asymmetric. Too high wastes up to a batch or two of
+    # one worker slot; too low takes a chapter away from someone who
+    # never left. Err high.
+    #
+    # (90 was the original value, sized to clear the ~60s floor that a
+    # background tab's throttled poll timer imposed. Both the status card
+    # and the reader hold streams now, so that constraint is gone.)
+    job_abandoned_seconds: float = Field(
+        default=45.0,
+        gt=0.0,
+        description=(
+            "Idle time after which a job is presumed abandoned: skipped at "
+            "claim, or preempted mid-run. Idle means no live SSE subscriber "
+            "and no status, manifest or page request. "
+            "Roughly 1.5 detection batches at the measured 5.5-7.2 s/page — "
+            "see the note above on why lower buys little."
+        ),
+    )
+
+    # ── Hand-off scheduling ──────────────────────────────────────
+    # A chapter opens on its first detection batch and fills in
+    # underneath the reader afterwards, so a fresh submission outranks
+    # the remaining batches of one someone is already reading. The cap
+    # bounds the other side of that: without it, a steady arrival of
+    # fresh work could displace one chapter forever and it would sit
+    # half-panelled under a reader who is still there.
+    max_handoffs_per_job: int = Field(
+        default=3,
+        ge=0,
+        description=(
+            "How many times one job may be asked to give its remaining "
+            "batches back. Past this it runs to completion regardless of "
+            "what is waiting. 0 disables hand-offs entirely."
+        ),
+    )
+
     # ── Abuse protection ─────────────────────────────────────────
     # The app is public and one submission costs minutes of CPU. These
     # protect the queue (unbounded, in-process memory) and the worker,

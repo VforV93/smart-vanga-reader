@@ -44,6 +44,21 @@ make deploy-status                              # what's actually running
    `include_in_schema=False` and must stay out of `api.generated.ts`. The queue is
    in-memory (`svr_api/jobs/queue.py`), which pins the API to **one instance** until a
    `ValkeyQueue` replaces it.
+2c. **The status response is the only channel to a running job** — nothing can push to a
+   worker. It answers with a `WorkerDirective` (`status` + `action`), and the pipeline
+   obeys it at two stage boundaries only, after the download and after each detection
+   batch (`raise_for_directive`). Per-page heartbeats deliberately ignore it: they fire
+   from a detector thread, and raising there lands inside model code. Two actions matter —
+   `stop` when nobody is waiting for the chapter (§4.16 of the design doc) and `hand_off`
+   when a fresh submission outranks it (§4.17). Presence is tracked in memory by
+   `registry.touch`/`is_abandoned`, never on `JobStatus`; a live SSE subscriber counts as
+   present on its own, which is why **both** the status card and the reader hold a stream.
+2d. **The queue has two lanes.** Fresh submissions outrank continuations, because what a
+   reader waits for is the *first* detection batch. A continuation carries
+   `QueuedJob.resume=True` and no cursor — the worker rebuilds scratch from storage and
+   counts the leading batches whose predictions are already there. That makes storage the
+   durable record, so a dropped or restart-orphaned chapter resumes instead of rebuilding.
+   Anything reading `queue.depth()` for abuse protection wants `fresh_depth()` instead.
 3. Detectors implement the `Predictor` Protocol (`src/svr/detect/base.py`); prediction
    serialization goes only through `svr/detect/io.py`; the training-time eval hook
    (`svr/eval/detection_eval.py`) never imports a detector.
@@ -86,6 +101,17 @@ make deploy-status                              # what's actually running
 - Conventional commits: `feat(detect):`, `fix(api):`, `feat(web):`, `refactor(finetune):`.
 - New public surface needs tests before PR. Frontend has no test/lint infra — verify in
   the browser or state plainly that you didn't.
+- **Docs move with the behaviour, in the same change, unasked.** Stale docs are worse
+  than missing ones: a gap makes someone read the code, a wrong paragraph makes them act
+  on it. When behaviour changes, check all four surfaces — `CLAUDE.md` (invariants),
+  `docs/webapp-architecture.md` (the §-numbered design API code cites inline),
+  `docs/deployment.md` (ops), `apps/*/.env.example` (knobs and why their defaults are
+  what they are). Correct the stale paragraph rather than appending a newer one beside
+  it, and say in the commit what it had been claiming. When a decision is reversed,
+  record the old reasoning and what retired it — it was usually right at the time and
+  often still holds for a narrower case. Changing a default means grepping for the *old
+  value* everywhere, not just editing `config.py`. Dispatch `scribe` to do this in
+  parallel with the implementation.
 
 ## Agent team (`.claude/agents/`)
 
@@ -95,6 +121,10 @@ make deploy-status                              # what's actually running
 - `tester` — writes/audits tests; diagnoses failures and routes production fixes back.
 - `cleanup-check` — read-only branch hygiene audit before PR; findings carry
   `[BE]`/`[FE]`/`[TEST]` owner tags for dispatch to the workers.
+- `scribe` — keeps the written record true to the code. Writes docs, `CLAUDE.md` and
+  `.env.example` only, never source, so it runs safely **in parallel** with the
+  implementation workers. Dispatch it whenever behaviour changes rather than saving
+  docs for a cleanup pass.
 
 ## Never
 

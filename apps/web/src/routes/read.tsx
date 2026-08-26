@@ -2,6 +2,7 @@ import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 
+import { useJobEvents } from "@/hooks/use-job-events";
 import {
   recordChapterView,
   useReaderProgress,
@@ -26,6 +27,17 @@ export function ReaderPage() {
   const navigate = useNavigate();
   const { add } = useRecentChapters();
   const frame = useRef<HTMLIFrameElement>(null);
+
+  // Subscribed for the connection, not the payload. A chapter opens on
+  // its first detection batch and the rest arrives underneath the reader,
+  // and the API drops a job nobody appears to be waiting for (§4.16).
+  // Without this the only thing speaking for a chapter being read is the
+  // iframe's 2.5s manifest poll — a `setTimeout`, which browsers throttle
+  // to about once a minute in a background tab and stop altogether in a
+  // frozen one. An open stream needs no timer to keep ticking. The hook
+  // closes it as soon as the job is terminal, so a finished chapter costs
+  // one request.
+  useJobEvents(jobId ?? null);
 
   // The reader writes its position to localStorage on every state change
   // and this hook picks it up through the `storage` event, so the ref

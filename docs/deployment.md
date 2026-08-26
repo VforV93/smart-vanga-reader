@@ -304,6 +304,25 @@ that process's memory, so a second instance owns a second queue and
 workers claim from whichever they happen to reach. Replacing
 `InMemoryQueue` with a Valkey-backed one is what lifts this.
 
+**`ml-worker` has no such constraint.** Workers are stateless pullers:
+scratch is per-job per-container, each fetches its own checkpoint, and
+`claim` hands one job to exactly one caller. Continuations rebuild their
+working directory from storage (§4.17 of the design note), so any worker
+can pick up any chapter — which is the property a second instance needs.
+Raise `instance_count` from the **console**, not the committed spec, and
+mirror it back into `.do/app.yaml` afterwards.
+
+Autoscaling is a poor fit even where the platform offers it: it triggers
+on CPU, and the worker pegs its cores serving a single lone reader, so
+the signal says nothing about queue depth. Cold start is also ~60-120s
+(image pull, ~174 MB of checkpoint, model warm-up). Scale by hand off
+the `depth` field in the `internal.claim` log line instead.
+
+**Two components, one deploy.** `api` and `ml-worker` share the
+`WorkerDirective` contract, so ship them together. A rolling window with
+an old worker against a new API degrades to `worker.report.unreadable`
+and recovers on its own, but do not split them deliberately.
+
 ## Local rehearsal
 
 `docker compose up --build` runs the same two images against the real
@@ -313,9 +332,21 @@ Platform's router.
 ## Abuse protection
 
 Submissions are limited to `SVR_SUBMIT_LIMIT` per client per
-`SVR_SUBMIT_WINDOW_SECONDS` (10/hour), the queue is capped at
-`SVR_MAX_QUEUE_DEPTH` (503 past it), and bodies over
+`SVR_SUBMIT_WINDOW_SECONDS` (10/hour), the queue's **fresh** lane is
+capped at `SVR_MAX_QUEUE_DEPTH` (503 past it), and bodies over
 `SVR_MAX_REQUEST_BYTES` are refused with 413 before being buffered.
+
+The limiter is a token bucket, not a fixed window: the two settings
+combine into a refill rate (10/3600 = one token every 6 minutes) against
+a burst of 10. Pasting a few chapters at once is fine; emptying the
+bucket then costs 6 minutes per submission, with no hourly reset. It is
+per-process memory, so a restart clears every bucket.
+
+Two scheduling knobs are **not** in `.do/app.yaml` and run on their code
+defaults: `SVR_JOB_ABANDONED_SECONDS` (45) and `SVR_MAX_HANDOFFS_PER_JOB`
+(3). See §4.16 / §4.17 of the design note. Because they are not in the
+spec, changing either in production means editing the code default and
+shipping `make deploy-api` — not a console tweak.
 
 **Retention is deliberately absent.** A chapter averages 10 MB and the
 $5 Spaces plan includes 250 GiB — about 27,000 chapters — while a single

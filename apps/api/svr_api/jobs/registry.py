@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from datetime import datetime, timezone
 from typing import Any
 
@@ -38,6 +38,7 @@ from svr_api.schemas import (
     JobError,
     JobState,
     JobStatus,
+    QueuedJob,
 )
 from svr_api.storage import Storage
 
@@ -56,6 +57,16 @@ class JobRegistry:
         self._subs: dict[str, list[asyncio.Queue[JobStatus | None]]] = defaultdict(list)
         self._locks: dict[str, asyncio.Lock] = {}
         self._last_broadcast: dict[str, float] = {}
+        # Monotonic timestamp of the last request that showed a client
+        # still cares about this job. Deliberately not a JobStatus field:
+        # the reader re-fetches an incomplete manifest every 2.5s, and
+        # routing that through update() would mean a Spaces PUT and an
+        # SSE broadcast per poll per reader.
+        self._last_interest: dict[str, float] = {}
+        # How many times this job has been asked to give the rest of its
+        # chapter back. Capped, or a chapter could be displaced forever
+        # by a steady arrival of fresh work and never fill in.
+        self._handoffs: dict[str, int] = {}
         self._min_interval = 1.0 / max(tick_hz, 0.01)
         self.create_lock = asyncio.Lock()  # public: guards submit critical section
 
@@ -121,6 +132,10 @@ class JobRegistry:
                 pipeline_version=pipeline_version,
             )
             self._jobs[job_id] = status
+            # Without this a brand-new job has no timestamp at all, and
+            # is_abandoned would have to guess about the very jobs whose
+            # submitter is still on the page.
+            self._last_interest[job_id] = time.monotonic()
             await asyncio.to_thread(self._write_status, status)
             return status
 
@@ -176,7 +191,9 @@ class JobRegistry:
 
             return new
 
-    async def reap_stale(self, max_silence_seconds: float) -> list[str]:
+    async def reap_stale(
+        self, max_silence_seconds: float, queued_ids: Collection[str]
+    ) -> list[str]:
         """Fail jobs whose worker stopped reporting. Returns the ids reaped.
 
         Only ``downloading`` / ``detecting`` are considered: those states
@@ -184,6 +201,13 @@ class JobRegistry:
         silence there means the worker is gone. ``queued`` is excluded
         on purpose — a queued job legitimately has no owner yet and may
         wait a long time behind a deep queue.
+
+        ``queued_ids`` is what is waiting in the queue right now, and
+        exists because hand-offs broke the "``detecting`` implies owned"
+        assumption above: a chapter that gave its remaining batches back
+        keeps that state while its continuation sits in the low lane with
+        no owner and nothing reporting. Reaping one would fail a chapter
+        the reader is happily part-way through.
 
         This closes the gap the in-memory queue leaves open: a worker
         killed mid-job (a redeploy is the common case, since the
@@ -194,10 +218,12 @@ class JobRegistry:
         detection phase is indistinguishable from a dead worker.
         """
         now = datetime.now(timezone.utc)
+        waiting = set(queued_ids)
         stale = [
             status.job_id
             for status in list(self._jobs.values())
             if status.state in CLAIMED_STATES
+            and status.job_id not in waiting
             and (now - status.updated_at).total_seconds() > max_silence_seconds
         ]
         for job_id in stale:
@@ -218,6 +244,97 @@ class JobRegistry:
             )
         return stale
 
+    # ── Interest tracking ────────────────────────────────────────
+
+    def touch(self, job_id: str) -> None:
+        """Record that a client just asked about this job.
+
+        Called from the handlers a live client actually hits: the status
+        snapshot, the SSE subscribe/unsubscribe, and the manifest poll.
+        Cheap by design — see ``_last_interest``.
+        """
+        self._last_interest[job_id] = time.monotonic()
+
+    def is_abandoned(self, job_id: str, max_idle_seconds: float) -> bool:
+        """Whether nothing has shown interest in this job recently.
+
+        A live SSE subscriber is presence in its own right, whatever the
+        timestamp says: the connection is held open for the whole wait,
+        so a reader parked on the status card touches nothing after the
+        initial subscribe. Only once that connection is gone does the
+        idle clock mean anything — which is why :meth:`subscribe` touches
+        on the way *out* as well as on the way in.
+
+        A job with no recorded interest at all is treated as present.
+        That happens when the process was replaced between submission and
+        claim, and guessing the other way would drop a job a real reader
+        is waiting on to save one chapter of CPU.
+        """
+        if self._subs.get(job_id):
+            return False
+        last = self._last_interest.get(job_id)
+        if last is None:
+            return False
+        return time.monotonic() - last > max_idle_seconds
+
+    # ── Hand-off accounting ──────────────────────────────────────
+
+    def handoffs(self, job_id: str) -> int:
+        """How many times this job has given its remaining batches back."""
+        return self._handoffs.get(job_id, 0)
+
+    def record_handoff(self, job_id: str) -> None:
+        self._handoffs[job_id] = self.handoffs(job_id) + 1
+
+    async def resume(self, job_id: str) -> JobStatus:
+        """Bring a dropped chapter back for a reader who returned.
+
+        The inverse of :meth:`abandon`, and only meaningful for a job
+        whose artifacts survived — the caller checks that. Everything
+        already detected stays where it is; the continuation derives what
+        is left from the predictions in storage, so there is no cursor to
+        restore here.
+
+        The hand-off budget resets. It bounds how often *one reading
+        session* can be displaced, and this is a new one.
+        """
+        self._handoffs.pop(job_id, None)
+        self.touch(job_id)
+        return await self.update(
+            job_id,
+            state=JobState.detecting,
+            message="Picking this chapter back up…",
+            error=None,
+            finished_at=None,
+            progress=None,
+        )
+
+    async def abandon(self, job_id: str) -> JobStatus:
+        """Drop a job nobody is waiting for. Returns the failed status.
+
+        Terminal, so the entry stops being a cache hit that a returning
+        reader could never escape — ``chapters._is_reusable`` rebuilds on
+        this code rather than replaying it.
+
+        Used at two moments: a queued job skipped at claim, and a running
+        one preempted when it reports progress. The status comes back
+        because the second of those *is* the worker's response, and it is
+        the only way to tell a running worker to stop.
+        """
+        return await self.update(
+            job_id,
+            state=JobState.failed,
+            message="Nobody was waiting for this chapter, so it was skipped.",
+            error=JobError(
+                code="abandoned",
+                message=(
+                    "This chapter was closed before it finished processing. "
+                    "Open it again to rebuild it."
+                ),
+            ),
+            progress=None,
+        )
+
     def evict(self, job_id: str) -> None:
         """Forget a job whose artifacts are gone from storage.
 
@@ -232,6 +349,8 @@ class JobRegistry:
         self._jobs.pop(job_id, None)
         self._locks.pop(job_id, None)
         self._last_broadcast.pop(job_id, None)
+        self._last_interest.pop(job_id, None)
+        self._handoffs.pop(job_id, None)
 
     async def write_error_log(self, job_id: str, text: str) -> None:
         """Persist the full exception trace next to ``status.json``."""
@@ -261,11 +380,17 @@ class JobRegistry:
                 queue = asyncio.Queue()
                 self._subs[job_id].append(queue)
 
-        yield current
-        if queue is None:
-            return
-
+        # The try must open *before* the first yield, not after it. A
+        # client that disconnects while the generator is suspended there
+        # gets GeneratorExit raised at that yield, and a `finally` placed
+        # any later never runs: the queue stays in `_subs` forever, every
+        # broadcast pushes into a queue nobody reads, and — since a live
+        # subscriber counts as presence — the job can never be judged
+        # abandoned again.
         try:
+            yield current
+            if queue is None:
+                return
             while True:
                 item = await queue.get()
                 if item is None:
@@ -274,10 +399,18 @@ class JobRegistry:
                 if item.state in TERMINAL_STATES:
                     return
         finally:
-            try:
-                self._subs[job_id].remove(queue)
-            except ValueError:
-                pass
+            if queue is not None:
+                # Start the idle clock from when this client left, not
+                # from whenever it last made a plain request. The home
+                # page closes its stream the moment it navigates into the
+                # reader, and the iframe needs time to boot before it
+                # polls the manifest — without this touch that handover
+                # looks like abandonment.
+                self.touch(job_id)
+                try:
+                    self._subs[job_id].remove(queue)
+                except ValueError:
+                    pass
 
     async def _broadcast(self, job_id: str, status: JobStatus) -> None:
         for q in list(self._subs[job_id]):
@@ -289,20 +422,49 @@ class JobRegistry:
 
     # ── Startup ──────────────────────────────────────────────────
 
-    def load_from_storage(self) -> None:
+    def load_from_storage(self) -> list[QueuedJob]:
         """Populate in-memory state from every ``jobs/*/status.json``.
 
-        Any job persisted in a non-terminal state is downgraded to
-        ``failed(interrupted)`` — see §4.11. Called synchronously at
-        server startup (before any request can hit the registry), so
-        no lock is required.
+        Returns the jobs that should be re-queued as continuations.
+        Called synchronously at startup, before any request can hit the
+        registry, so no lock is required.
+
+        A non-terminal job means the process died holding it. Historically
+        all of those were downgraded to ``failed(interrupted)`` (§4.11),
+        which was right when the queue was the only record of in-flight
+        work. It stopped being right once chapters could be handed off:
+        a chapter someone is *reading* now spends part of its life queued
+        with no owner, and a redeploy would kill it along with every batch
+        already panelled.
+
+        So a job that published a manifest is handed back to the queue
+        instead — storage is the durable record, and the continuation
+        re-derives its position from it. Anything that never published has
+        nothing to resume from and is downgraded as before.
+
+        Interest is seeded for what is re-queued, so a chapter nobody
+        comes back to is dropped on the normal schedule (§4.16) rather
+        than running to completion for an empty room.
         """
+        resumable: list[QueuedJob] = []
         for key in self._storage.list_prefix(keys.JOBS_ROOT):
             job_id = keys.job_id_from_status_key(key)
             if job_id is None:
                 continue
             status = self._read_status(job_id)
             if status is None:
+                continue
+            if status.state not in TERMINAL_STATES and self._storage.exists(
+                keys.manifest_key(job_id)
+            ):
+                logger.info("registry.resumable", job_id=job_id)
+                self._last_interest[job_id] = time.monotonic()
+                self._jobs[job_id] = status
+                resumable.append(
+                    QueuedJob(
+                        job_id=job_id, source_url=status.source_url, resume=True
+                    )
+                )
                 continue
             if status.state not in TERMINAL_STATES:
                 now = datetime.now(timezone.utc)
@@ -329,6 +491,7 @@ class JobRegistry:
                 )
                 self._write_status(status)
             self._jobs[status.job_id] = status
+        return resumable
 
     # ── internals ────────────────────────────────────────────────
 

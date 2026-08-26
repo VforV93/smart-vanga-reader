@@ -23,6 +23,7 @@ from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
 from svr_api.ratelimit import RateLimiter, client_ip
 from svr_api.schemas import (
+    RETRYABLE_ERROR_CODES,
     CreateChapterRequest,
     JobState,
     JobStatus,
@@ -70,8 +71,12 @@ async def create_chapter(
 
     # Depth is checked before the job is created so a rejected submission
     # leaves nothing behind — no status.json for a job that never queued.
-    if queue.depth() >= settings.max_queue_depth:
-        logger.warning("chapters.queue_full", depth=queue.depth())
+    # fresh_depth, not depth: this is abuse protection on *submissions*,
+    # and counting continuations here would let the remaining batches of
+    # chapters already being read reject new ones — the exact inversion
+    # the two lanes exist to prevent.
+    if queue.fresh_depth() >= settings.max_queue_depth:
+        logger.warning("chapters.queue_full", depth=queue.fresh_depth())
         raise HTTPException(
             status_code=503,
             detail={
@@ -96,9 +101,27 @@ async def create_chapter(
         # still a cache hit — its status.json outlived the process.
         existing = await registry.fetch(job_id)
         if existing is not None and not await _is_reusable(registry, existing):
-            # Either the artifacts are gone, or the job was interrupted
-            # without ever reaching a verdict. Both would otherwise be
-            # served forever as a cache hit nobody can escape.
+            if await _has_manifest(registry, job_id):
+                # Half a chapter is still most of a chapter. A published
+                # manifest means the pages are in storage and some batches
+                # are detected, so throwing it away would re-download and
+                # re-panel work that is sitting right there — and the
+                # delete_prefix that does the throwing away is a network
+                # round-trip per object, inside this lock, blocking every
+                # other submission behind it.
+                logger.info("chapters.resuming", job_id=job_id)
+                status = await registry.resume(job_id)
+                # Low lane: this chapter is already openable, so a
+                # submission that is not takes precedence (§4.17).
+                await queue.put_continuation(
+                    QueuedJob(job_id=job_id, source_url=normalized, resume=True)
+                )
+                response.status_code = 200
+                return status
+
+            # Nothing salvageable: the artifacts are gone, or the job died
+            # before it ever published. Either would otherwise be served
+            # forever as a cache hit nobody can escape.
             logger.warning("chapters.stale_cache", job_id=job_id, action="rebuilding")
             await _discard_job(registry, job_id)
             existing = None
@@ -132,19 +155,35 @@ async def _is_reusable(registry: JobRegistry, status: JobStatus) -> bool:
     * ``ready`` with no manifest — the artifacts were swept or deleted,
       so returning it sends the reader to a chapter that cannot load.
       One HEAD per cache hit, far cheaper than that outcome.
-    * ``failed(interrupted)`` — the job never reached a verdict; its
-      worker died mid-run. §4.9 refuses to auto-retry failures so that
-      a genuine one (``chapter_not_found``, ``download_failed``) isn't
+    * a failure in ``RETRYABLE_ERROR_CODES`` — the job never reached a
+      verdict. Its worker died mid-run (``interrupted``), or it was
+      skipped at claim because nobody was waiting for it any more
+      (``abandoned``). §4.9 refuses to auto-retry failures so that a
+      genuine one (``chapter_not_found``, ``download_failed``) isn't
       blindly re-run, but that reasoning does not apply when nothing was
-      ever decided. Without this, a chapter stranded by a redeploy stays
-      permanently unreadable — the error card offers no retry either.
+      ever decided. Without this, a chapter stranded by a redeploy — or
+      one the reader simply closed too early — stays permanently
+      unreadable, since the error card offers no retry either.
     """
     if status.state == JobState.failed:
-        return not (status.error and status.error.code == "interrupted")
+        return status.error is None or status.error.code not in RETRYABLE_ERROR_CODES
     if status.state != JobState.ready:
         return True
     return await asyncio.to_thread(
         registry.storage.exists, keys.manifest_key(status.job_id)
+    )
+
+
+async def _has_manifest(registry: JobRegistry, job_id: str) -> bool:
+    """Whether this job published enough to be worth resuming.
+
+    One HEAD. A manifest exists only after a detection batch completed,
+    and it is published *after* the page upload has been awaited — so its
+    presence means both the pages and at least one batch of predictions
+    are durable, which is exactly what a continuation needs.
+    """
+    return await asyncio.to_thread(
+        registry.storage.exists, keys.manifest_key(job_id)
     )
 
 
@@ -189,6 +228,10 @@ async def get_manifest(job_id: str, request: Request):
     status = await registry.fetch(job_id)
     if status is None:
         raise HTTPException(status_code=404, detail="job not found")
+    # The reader re-fetches an incomplete manifest every 2.5s for as long
+    # as it is open, so this is the steadiest signal a reading client
+    # gives off (§4.16).
+    registry.touch(job_id)
 
     def _conflict() -> JSONResponse:
         # Return the current status so the client can react (e.g. re-open SSE).
@@ -245,6 +288,14 @@ async def get_page_image(job_id: str, filename: str, request: Request):
     safe = PurePosixPath(filename)
     if safe.name != filename or safe.suffix.lower() not in _ALLOWED_IMAGE_SUFFIXES:
         raise HTTPException(status_code=400, detail="invalid filename")
+
+    # Turning a page is the most direct evidence a human is reading this
+    # chapter, and it happens throughout detection: every page image is
+    # uploaded before the *first* manifest is published, so all of them
+    # are fetchable from the moment the chapter opens rather than only
+    # once it is `ready`. Counting it means presence does not rest solely
+    # on the reader's poll timer, which a backgrounded tab throttles.
+    registry.touch(job_id)
 
     key = keys.page_key(job_id, filename)
     storage = registry.storage

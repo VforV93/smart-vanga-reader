@@ -68,6 +68,7 @@ async def run_forever(
                 scratch_root=settings.scratch_dir,
                 batch_size=settings.detect_batch_size,
                 download_concurrency=settings.download_concurrency,
+                resume=job.resume,
             )
         except Exception:
             # run_job handles its own failures, so reaching here means
@@ -96,7 +97,7 @@ async def run_forever(
             slots.release()  # long-poll expired empty; go round again
             continue
 
-        logger.info("worker.claimed", job_id=job.job_id)
+        logger.info("worker.claimed", job_id=job.job_id, resume=job.resume)
         task = asyncio.create_task(_process(job))
         running.add(task)
         task.add_done_callback(running.discard)
