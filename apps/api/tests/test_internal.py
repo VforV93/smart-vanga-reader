@@ -52,8 +52,10 @@ class TestClaim:
         job_id = _submit(api_client)
         r = api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
         assert r.status_code == 200
-        assert r.json() == {"job_id": job_id, "source_url": r.json()["source_url"]}
         assert r.json()["job_id"] == job_id
+        # A fresh submission, not a continuation — the worker fetches the
+        # chapter from the source rather than rebuilding it from storage.
+        assert r.json()["resume"] is False
 
     def test_empty_queue_returns_204(
         self, api_client: TestClient, worker_auth: dict[str, str]
@@ -100,7 +102,7 @@ class TestPushStatus:
             json={"state": "downloading", "message": "Downloading page 1 of 24…"},
         )
         assert r.status_code == 200
-        assert r.json()["state"] == "downloading"
+        assert r.json()["status"]["state"] == "downloading"
         assert api_client.get(f"/jobs/{job_id}").json()["state"] == "downloading"
 
     def test_omitted_fields_are_left_alone(
@@ -118,8 +120,8 @@ class TestPushStatus:
             headers=worker_auth,
             json={"progress": {"current": 3, "total": 24}},
         )
-        assert r.json()["state"] == "downloading"
-        assert r.json()["progress"] == {"current": 3, "total": 24}
+        assert r.json()["status"]["state"] == "downloading"
+        assert r.json()["status"]["progress"] == {"current": 3, "total": 24}
 
     def test_explicit_null_clears_the_field(
         self, api_client: TestClient, worker_auth: dict[str, str]
@@ -136,7 +138,7 @@ class TestPushStatus:
             headers=worker_auth,
             json={"progress": None},
         )
-        assert r.json()["progress"] is None
+        assert r.json()["status"]["progress"] is None
 
     def test_worker_reports_the_model(
         self, api_client: TestClient, worker_auth: dict[str, str]
@@ -156,8 +158,8 @@ class TestPushStatus:
                 }
             },
         )
-        assert r.json()["model"]["name"] == "magi_v2_ultra"
-        assert r.json()["model"]["revision"] == "step-12000"
+        assert r.json()["status"]["model"]["name"] == "magi_v2_ultra"
+        assert r.json()["status"]["model"]["revision"] == "step-12000"
 
     def test_terminal_push_sets_finished_at(
         self, api_client: TestClient, worker_auth: dict[str, str]
@@ -168,7 +170,7 @@ class TestPushStatus:
             headers=worker_auth,
             json={"state": "ready", "message": "Ready!"},
         )
-        assert r.json()["finished_at"] is not None
+        assert r.json()["status"]["finished_at"] is not None
 
     def test_unknown_job_404(
         self, api_client: TestClient, worker_auth: dict[str, str]
@@ -202,9 +204,9 @@ class TestPushStatus:
             },
         )
         assert r.status_code == 200
-        assert r.json()["job_id"] == job_id
-        assert r.json()["created_at"] == created_at
-        assert r.json()["pipeline_version"] != "9.9.9"
+        assert r.json()["status"]["job_id"] == job_id
+        assert r.json()["status"]["created_at"] == created_at
+        assert r.json()["status"]["pipeline_version"] != "9.9.9"
 
 
 class TestInMemoryQueue:

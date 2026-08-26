@@ -27,7 +27,14 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
-from svr_api.schemas import TERMINAL_STATES, JobStatus, JobStatusUpdate, QueuedJob
+from svr_api.schemas import (
+    TERMINAL_STATES,
+    JobState,
+    JobStatus,
+    JobStatusUpdate,
+    QueuedJob,
+    WorkerDirective,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -110,26 +117,28 @@ async def next_job(request: Request, wait: float = 25.0):
 
 @router.post(
     "/jobs/{job_id}/status",
-    response_model=JobStatus,
+    response_model=WorkerDirective,
     dependencies=[Depends(require_internal_token)],
 )
 async def push_status(
     job_id: str, update: JobStatusUpdate, request: Request
-) -> JobStatus:
-    """Apply a worker's status update, or tell it to stop.
+) -> WorkerDirective:
+    """Apply a worker's status update, and answer with what to do next.
 
     Routed through the same ``registry.update`` the in-process pipeline
     used, so persistence, throttling, and SSE fan-out behave identically
     — the split changed who calls it, not what it does.
 
     This is also the only way to reach a *running* job. Workers have no
-    ingress, so there is nowhere to push a cancellation to; the response
-    is the channel. A job whose reader left is dropped here and the
-    worker, which checks this answer at each stage boundary, unwinds
-    within one detection batch instead of spending the rest of the
-    chapter on nobody.
+    ingress, so there is nowhere to push to; the response is the channel.
+    Two things can come back over it (§4.16, §4.17):
+
+    * ``stop`` — nobody is waiting for this chapter any more.
+    * ``hand_off`` — this chapter is openable and someone else's is not,
+      so give the remaining batches back.
     """
     registry: JobRegistry = request.app.state.registry
+    queue: JobQueue = request.app.state.queue
     settings = request.app.state.settings
     status = await registry.fetch(job_id)
     if status is None:
@@ -139,7 +148,7 @@ async def push_status(
         job_id, settings.job_abandoned_seconds
     ):
         logger.info("internal.preempt", job_id=job_id, state=status.state.value)
-        return await registry.abandon(job_id)
+        return WorkerDirective(status=await registry.abandon(job_id), action="stop")
 
     if status.error is not None and status.error.code == "abandoned":
         # Already dropped, and the worker is mid-batch so it has not
@@ -148,6 +157,52 @@ async def push_status(
         # Scoped to `abandoned` on purpose: a reaped `interrupted` job
         # whose worker turns out to be alive should still be able to
         # finish and report ready.
-        return status
+        return WorkerDirective(status=status, action="stop")
 
-    return await registry.update(job_id, **update.applied_fields())
+    status = await registry.update(job_id, **update.applied_fields())
+
+    if _should_hand_off(update, status, registry, queue, settings):
+        registry.record_handoff(job_id)
+        await queue.put_continuation(
+            QueuedJob(job_id=job_id, source_url=status.source_url, resume=True)
+        )
+        logger.info(
+            "internal.handoff",
+            job_id=job_id,
+            batch=status.batches.current,
+            of=status.batches.total,
+            fresh_waiting=queue.fresh_depth(),
+            handoffs=registry.handoffs(job_id),
+        )
+        return WorkerDirective(status=status, action="hand_off")
+
+    return WorkerDirective(status=status)
+
+
+def _should_hand_off(
+    update: JobStatusUpdate,
+    status: JobStatus,
+    registry: JobRegistry,
+    queue: JobQueue,
+    settings,
+) -> bool:
+    """Whether to ask this worker for its remaining batches back.
+
+    Only at a batch boundary, and only when the swap actually buys
+    something: a chapter that is already openable yielding to one that is
+    not. Gating on ``fresh_depth`` rather than handing off unconditionally
+    is what keeps an uncontended chapter from paying to rebuild its
+    scratch for nothing.
+
+    ``update.is_batch_boundary()`` rather than reading ``status.batches``:
+    a mid-batch heartbeat leaves the stored counter showing the last
+    completed batch, so the stored status alone would hand off in the
+    middle of work whose results are not published yet.
+    """
+    if not update.is_batch_boundary() or status.state is not JobState.detecting:
+        return False
+    if status.batches is None or status.batches.current >= status.batches.total:
+        return False  # that was the last batch; `ready` is next
+    if queue.fresh_depth() == 0:
+        return False
+    return registry.handoffs(status.job_id) < settings.max_handoffs_per_job

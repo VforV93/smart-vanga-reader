@@ -238,8 +238,8 @@ class TestPreemptInFlight:
         )
 
         assert r.status_code == 200
-        assert r.json()["state"] == "failed"
-        assert r.json()["error"]["code"] == "abandoned"
+        assert r.json()["status"]["state"] == "failed"
+        assert r.json()["status"]["error"]["code"] == "abandoned"
 
     def test_push_from_a_watched_job_applies_normally(
         self, api_client: TestClient, worker_auth: dict[str, str]
@@ -254,8 +254,8 @@ class TestPreemptInFlight:
             json={"message": "Panelled 5 of 40 pages — batch 1 of 8."},
         )
 
-        assert r.json()["state"] == "detecting"
-        assert r.json()["message"].startswith("Panelled 5")
+        assert r.json()["status"]["state"] == "detecting"
+        assert r.json()["status"]["message"].startswith("Panelled 5")
 
     def test_worker_heartbeats_cannot_mutate_a_dropped_job(
         self, api_client: TestClient, worker_auth: dict[str, str]
@@ -275,8 +275,8 @@ class TestPreemptInFlight:
             json={"state": "detecting", "message": "still going"},
         )
 
-        assert r.json()["state"] == "failed"
-        assert r.json()["message"] != "still going"
+        assert r.json()["status"]["state"] == "failed"
+        assert r.json()["status"]["message"] != "still going"
 
     def test_a_late_ready_push_cannot_resurrect_a_dropped_job(
         self, api_client: TestClient, worker_auth: dict[str, str]
@@ -294,7 +294,7 @@ class TestPreemptInFlight:
             json={"state": "ready", "message": "Ready!"},
         )
 
-        assert r.json()["state"] == "failed"
+        assert r.json()["status"]["state"] == "failed"
         assert api_client.get(f"/jobs/{job_id}").json()["state"] == "failed"
 
     def test_a_reaped_job_can_still_finish(
@@ -316,7 +316,7 @@ class TestPreemptInFlight:
             json={"state": "ready", "message": "Ready!"},
         )
 
-        assert r.json()["state"] == "ready"
+        assert r.json()["status"]["state"] == "ready"
 
 
 def _age_updated_at(registry: JobRegistry, job_id: str, seconds: float) -> None:
@@ -336,7 +336,7 @@ def await_sync(api_client: TestClient, registry: JobRegistry, threshold: float):
     loop-affiliated — driving them from ``asyncio.run`` here would bind
     the lock to a loop the app never uses again.
     """
-    return api_client.portal.call(registry.reap_stale, threshold)
+    return api_client.portal.call(registry.reap_stale, threshold, set())
 
 
 class TestResubmitAfterAbandon:

@@ -184,6 +184,23 @@ class Settings(StorageSettings):
         ),
     )
 
+    # ── Hand-off scheduling ──────────────────────────────────────
+    # A chapter opens on its first detection batch and fills in
+    # underneath the reader afterwards, so a fresh submission outranks
+    # the remaining batches of one someone is already reading. The cap
+    # bounds the other side of that: without it, a steady arrival of
+    # fresh work could displace one chapter forever and it would sit
+    # half-panelled under a reader who is still there.
+    max_handoffs_per_job: int = Field(
+        default=3,
+        ge=0,
+        description=(
+            "How many times one job may be asked to give its remaining "
+            "batches back. Past this it runs to completion regardless of "
+            "what is waiting. 0 disables hand-offs entirely."
+        ),
+    )
+
     # ── Abuse protection ─────────────────────────────────────────
     # The app is public and one submission costs minutes of CPU. These
     # protect the queue (unbounded, in-process memory) and the worker,

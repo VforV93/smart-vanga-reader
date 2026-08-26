@@ -276,6 +276,12 @@ class QueuedJob(BaseModel):
 
     job_id: str
     source_url: str
+    # A continuation: the chapter is already downloaded and openable, and
+    # what is left is the batches after the first. The worker rebuilds
+    # its scratch from storage instead of re-fetching from the source,
+    # since the claim may land on a different worker than the one that
+    # downloaded it.
+    resume: bool = False
 
 
 class JobStatusUpdate(BaseModel):
@@ -306,6 +312,53 @@ class JobStatusUpdate(BaseModel):
         status would end up holding dicts where models belong.
         """
         return {name: getattr(self, name) for name in self.model_fields_set}
+
+    def is_batch_boundary(self) -> bool:
+        """Whether this report announces a completed detection batch.
+
+        The only moment a worker can be asked to hand the rest of a
+        chapter back, so it has to be exact in both directions:
+
+        * an explicitly-sent ``batches`` counter, because a mid-batch
+          heartbeat leaves ``JobStatus.batches`` showing the last
+          completed batch and the stored status cannot tell the two
+          apart;
+        * and *not* a state transition. A resumed chapter opens its
+          detection phase by announcing the batches it inherited, which
+          otherwise reads as "I just finished batch 3" and would hand the
+          job straight back to the queue it came from.
+        """
+        return (
+            "state" not in self.model_fields_set
+            and "batches" in self.model_fields_set
+            and self.batches is not None
+            and self.batches.current >= 1
+        )
+
+
+WorkerAction = Literal["continue", "stop", "hand_off"]
+
+
+class WorkerDirective(BaseModel):
+    """The API's answer to a worker's status push.
+
+    Workers have no HTTP ingress, so this response is the *only* channel
+    to a job that is already running. Internal-only, and the internal
+    router is excluded from the OpenAPI schema, so none of this reaches
+    ``api.generated.ts``.
+
+    ``action`` is what the worker does next:
+
+    * ``continue`` — nothing to see, carry on.
+    * ``stop`` — the job was dropped because nobody is waiting for it
+      (§4.16). The API has already set the terminal state.
+    * ``hand_off`` — the chapter is openable and someone else's is not.
+      Stop after the batch just published; the continuation is already
+      queued behind the fresh work that displaced it.
+    """
+
+    status: JobStatus
+    action: WorkerAction = "continue"
 
 
 # ── Manifest (mirrors svr.reader.manifest) ───────────────────────────────

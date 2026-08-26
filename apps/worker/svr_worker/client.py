@@ -11,9 +11,10 @@ one strands the job until the API restarts.
 
 The status response is also the *only* channel the API has for talking
 back to a running job: workers have no ingress, so there is nowhere to
-push a cancellation to. :func:`is_abandoned` reads the one verdict that
-matters — the reader left, stop working — out of the status the API
-hands back.
+push a cancellation to. It answers with a
+:class:`~svr_api.schemas.WorkerDirective`, and
+:func:`raise_for_directive` turns the two non-trivial actions into
+exceptions the pipeline unwinds on.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import asyncio
 
 import httpx
 import structlog
-from svr_api.schemas import JobState, JobStatus, JobStatusUpdate, QueuedJob
+from svr_api.schemas import JobStatusUpdate, QueuedJob, WorkerDirective
 
 logger = structlog.get_logger(__name__)
 
@@ -38,19 +39,28 @@ class JobAbandonedError(Exception):
     """
 
 
-def is_abandoned(status: JobStatus | None) -> bool:
-    """Whether the API's answer says to stop working on this job.
+class JobHandedOffError(Exception):
+    """The API wants this job's remaining batches back.
 
-    ``None`` means the report never landed, which is emphatically *not*
-    a drop verdict: a worker that quit on one timed-out POST would
-    abandon chapters people are actually reading.
+    Also not a failure: the chapter is openable, someone else's is not,
+    and the continuation is already queued. Whatever was published for
+    the last completed batch stands.
     """
-    return (
-        status is not None
-        and status.state is JobState.failed
-        and status.error is not None
-        and status.error.code == "abandoned"
-    )
+
+
+def raise_for_directive(directive: WorkerDirective | None, job_id: str) -> None:
+    """Act on what the API said to do next.
+
+    ``None`` means the report never landed, and is emphatically *not* a
+    verdict: a worker that quit on one timed-out POST would abandon
+    chapters people are actually reading. Not knowing means carry on.
+    """
+    if directive is None:
+        return
+    if directive.action == "stop":
+        raise JobAbandonedError(job_id)
+    if directive.action == "hand_off":
+        raise JobHandedOffError(job_id)
 
 
 class ApiClient:
@@ -87,12 +97,12 @@ class ApiClient:
 
     async def report(
         self, job_id: str, update: JobStatusUpdate, *, terminal: bool = False
-    ) -> JobStatus | None:
+    ) -> WorkerDirective | None:
         """Push a status update. Retries only when ``terminal``.
 
-        Returns the API's view of the job afterwards, or ``None`` if the
-        report never landed. Callers at a stage boundary pass that to
-        :func:`is_abandoned` to find out whether to keep going.
+        Returns the API's directive, or ``None`` if the report never
+        landed. Callers at a stage boundary pass that to
+        :func:`raise_for_directive` to find out whether to keep going.
         """
         attempts = _TERMINAL_REPORT_ATTEMPTS if terminal else 1
         for attempt in range(1, attempts + 1):
@@ -105,7 +115,7 @@ class ApiClient:
                 )
                 resp.raise_for_status()
                 try:
-                    return JobStatus.model_validate(resp.json())
+                    return WorkerDirective.model_validate(resp.json())
                 except Exception as e:
                     # The update landed — only the answer is unreadable.
                     # Retrying would re-send a status the API already has;

@@ -34,7 +34,7 @@ from svr.download.mangakatana import KatanaBrowser
 from svr.download.mangaplus import MangaPlusClient, TitleCatalogue
 from svr_api import catalog
 from svr_api.config import Settings, get_settings
-from svr_api.jobs.queue import InMemoryQueue
+from svr_api.jobs.queue import InMemoryQueue, JobQueue
 from svr_api.jobs.registry import JobRegistry
 from svr_api.logging import configure_logging
 from svr_api.ratelimit import RateLimiter
@@ -108,7 +108,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.catalogue_warm_on_startup:
         warmup = asyncio.create_task(asyncio.to_thread(app.state.catalogue.warm))
 
-    reaper = asyncio.create_task(_reap_loop(registry, settings))
+    reaper = asyncio.create_task(_reap_loop(registry, app.state.queue, settings))
 
     yield
 
@@ -124,7 +124,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("api.shutdown")
 
 
-async def _reap_loop(registry: JobRegistry, settings: Settings) -> None:
+async def _reap_loop(
+    registry: JobRegistry, queue: JobQueue, settings: Settings
+) -> None:
     """Periodically fail jobs whose worker stopped reporting.
 
     The queue is in-process, so nothing else notices a worker that dies
@@ -132,11 +134,18 @@ async def _reap_loop(registry: JobRegistry, settings: Settings) -> None:
     outgoing container mid-chapter. Without this the job sits in
     ``detecting`` forever and, because a non-terminal job is still a
     cache hit, re-submitting the URL cannot recover it either.
+
+    The queue is passed in because a job that handed its remaining
+    batches back is ``detecting`` with no owner and nothing reporting,
+    which is indistinguishable from a dead worker unless you can see it
+    waiting in the low lane.
     """
     while True:
         try:
             await asyncio.sleep(settings.reap_interval_seconds)
-            reaped = await registry.reap_stale(settings.job_stale_seconds)
+            reaped = await registry.reap_stale(
+                settings.job_stale_seconds, queue.pending_ids()
+            )
             if reaped:
                 logger.warning("api.reaped", jobs=reaped)
         except asyncio.CancelledError:

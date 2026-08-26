@@ -711,6 +711,27 @@ Once a job carries `abandoned`, further worker pushes are answered with the same
 
 The skip is self-targeting. A job can only go idle by waiting longer than the threshold, which only happens when the queue is already deep — on an idle system nothing changes. Partial artifacts are discarded rather than resumed, matching §4.11; re-submitting rebuilds (§4.9).
 
+### 4.17 Two lanes: first batches outrank the rest
+
+What a reader waits for is the *first* detection batch — the chapter opens on it and fills in underneath them afterwards (§4.5). So the scarce resource is first batches, not chapters, and running one chapter to completion before starting the next is the wrong order: a second reader arriving mid-chapter waits out every remaining batch of the first before their own chapter even opens.
+
+`InMemoryQueue` therefore has two lanes and `claim` drains `fresh` before `continuations`. Both share one condition variable, so a waiter parked on an empty queue wakes for work in either and decides which to take when it wakes.
+
+**When a hand-off happens.** On a batch-boundary report, `POST /internal/jobs/{id}/status` answers `hand_off` (§4.16) if all of the following hold:
+
+- the report is a genuine batch boundary — `JobStatusUpdate.is_batch_boundary()`, which requires an explicitly-sent counter and *no* state transition. A mid-batch heartbeat leaves the stored counter showing the last completed batch, and a resumed chapter opens its phase by announcing the batches it inherited; both would otherwise read as "I just finished one";
+- it was not the last batch, since `ready` is what comes next;
+- **`queue.fresh_depth() > 0`.** A hand-off costs the next worker a scratch rebuild, so it has to buy something. Gating on real waiting work is what keeps an uncontended chapter from paying for nothing;
+- the job is under `SVR_MAX_HANDOFFS_PER_JOB`. Without a cap, a steady arrival of fresh work displaces one chapter forever and it sits half-panelled under a reader who is still there.
+
+**Resuming.** A continuation carries `QueuedJob.resume=True` and nothing else — no cursor. The worker rebuilds its scratch from storage (`_restore_scratch`) and derives what is left by counting the leading batches whose predictions are already on disk. Batches run in order and a batch's predictions are uploaded *before* it is announced, so what is present is always a prefix; a half-written batch is redone whole, or the pages it never reached would stay pending forever. That makes a continuation idempotent and safe to run twice.
+
+Both `pages` and `preds` come back. Restoring pages alone would rebuild the manifest with every earlier batch marked pending and walk the reader back to the start of the chapter they are in the middle of.
+
+Re-fetching rather than keeping scratch alive across the hand-off is what lets *any* worker take *any* continuation, which is also the property a second `ml-worker` instance would need. It costs seconds against a batch that costs tens of them, and only when a hand-off actually happened.
+
+**What this breaks, and the fix.** §4.11's reaper assumes `detecting` implies "owned by a live worker". A handed-off chapter is `detecting` with no owner and nothing reporting until its continuation is claimed. `reap_stale` therefore takes the queue's `pending_ids()` and skips them; without it, the reaper fails chapters readers are happily part-way through.
+
 ---
 
 ## 5. Frontend — `apps/web` (React + Vite)

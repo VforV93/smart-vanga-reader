@@ -48,7 +48,7 @@ class TestReapStale:
         await _seed(registry, "j1", JobState.detecting)
         _age(registry, "j1", 400)
 
-        reaped = await registry.reap_stale(180)
+        reaped = await registry.reap_stale(180, set())
 
         assert reaped == ["j1"]
         status = registry.get("j1")
@@ -59,13 +59,13 @@ class TestReapStale:
     async def test_silent_downloading_job_is_failed(self, registry: JobRegistry):
         await _seed(registry, "j2", JobState.downloading)
         _age(registry, "j2", 400)
-        assert await registry.reap_stale(180) == ["j2"]
+        assert await registry.reap_stale(180, set()) == ["j2"]
 
     async def test_recently_active_job_is_left_alone(self, registry: JobRegistry):
         """A working job reports progress; that is the whole signal."""
         await _seed(registry, "j3", JobState.detecting)
         _age(registry, "j3", 10)
-        assert await registry.reap_stale(180) == []
+        assert await registry.reap_stale(180, set()) == []
         assert registry.get("j3").state == JobState.detecting
 
     async def test_queued_jobs_are_never_reaped(self, registry: JobRegistry):
@@ -76,20 +76,20 @@ class TestReapStale:
         """
         await _seed(registry, "j4", JobState.queued)
         _age(registry, "j4", 9999)
-        assert await registry.reap_stale(180) == []
+        assert await registry.reap_stale(180, set()) == []
         assert registry.get("j4").state == JobState.queued
 
     async def test_terminal_jobs_are_never_reaped(self, registry: JobRegistry):
         await _seed(registry, "j5", JobState.ready)
         _age(registry, "j5", 9999)
-        assert await registry.reap_stale(180) == []
+        assert await registry.reap_stale(180, set()) == []
         assert registry.get("j5").state == JobState.ready
 
     async def test_reaping_is_idempotent(self, registry: JobRegistry):
         await _seed(registry, "j6", JobState.detecting)
         _age(registry, "j6", 400)
-        assert await registry.reap_stale(180) == ["j6"]
-        assert await registry.reap_stale(180) == []  # already terminal
+        assert await registry.reap_stale(180, set()) == ["j6"]
+        assert await registry.reap_stale(180, set()) == []  # already terminal
 
     async def test_reaped_job_notifies_sse_subscribers(self, registry: JobRegistry):
         """The point of failing it: watchers stop hanging."""
@@ -105,7 +105,7 @@ class TestReapStale:
         task = asyncio.create_task(watch())
         await asyncio.sleep(0)
         _age(registry, "j7", 400)
-        await registry.reap_stale(180)
+        await registry.reap_stale(180, set())
         await asyncio.wait_for(task, timeout=2)
 
         assert seen[-1] == JobState.failed
@@ -133,7 +133,7 @@ class TestRecoveryAfterReaping:
         # Worker claims it, then dies.
         asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
         _age(registry, job_id, 400)
-        assert asyncio.run(registry.reap_stale(180)) == [job_id]
+        assert asyncio.run(registry.reap_stale(180, set())) == [job_id]
 
         again = api_client.post("/chapters", json={"url": _URL.format(1)})
         assert again.status_code == 202, "should rebuild, not return the corpse"
@@ -200,7 +200,7 @@ class TestDiscardIsComplete:
         registry: JobRegistry = api_client.app.state.registry
         asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
         _age(registry, job_id, 400)
-        asyncio.run(registry.reap_stale(180))
+        asyncio.run(registry.reap_stale(180, set()))
 
         api_client.post("/chapters", json={"url": _URL.format(4)})  # triggers rebuild
 
@@ -220,7 +220,7 @@ class TestDiscardIsComplete:
         registry: JobRegistry = api_client.app.state.registry
         asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
         _age(registry, job_id, 400)
-        asyncio.run(registry.reap_stale(180))
+        asyncio.run(registry.reap_stale(180, set()))
 
         again = api_client.post("/chapters", json={"url": _URL.format(5)})
         assert again.status_code == 202

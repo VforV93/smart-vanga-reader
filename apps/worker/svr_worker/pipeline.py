@@ -57,7 +57,7 @@ import shutil
 import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import structlog
 from svr_api import catalog
@@ -75,7 +75,12 @@ from svr.detect.base import Predictor
 from svr.download import base as source
 from svr.download import mangakatana, mangaplus
 from svr.reader.manifest import PAGE_SUFFIXES
-from svr_worker.client import ApiClient, JobAbandonedError, is_abandoned
+from svr_worker.client import (
+    ApiClient,
+    JobAbandonedError,
+    JobHandedOffError,
+    raise_for_directive,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -94,8 +99,16 @@ async def run_job(
     scratch_root: Path,
     batch_size: int,
     download_concurrency: int = 6,
+    resume: bool = False,
 ) -> None:
     """Run the full pipeline for one job.
+
+    ``resume`` marks a continuation: the chapter is already downloaded
+    and openable, so the source is not touched again and the working
+    directory is rebuilt from storage instead. Which batches are already
+    done is derived from the predictions that come back with it, so a
+    continuation needs no cursor of its own and is safe to run more than
+    once.
 
     On any typed :class:`svr.download.base.SourceError`, reports
     ``failed`` with the matching error code. On anything unexpected,
@@ -109,9 +122,12 @@ async def run_job(
     pages_upload: asyncio.Task[None] | None = None
 
     try:
-        pages_upload = await _do_download(
-            job_id, source_url, scratch, client, storage, download_concurrency
-        )
+        if resume:
+            await _restore_scratch(job_id, scratch, client, storage)
+        else:
+            pages_upload = await _do_download(
+                job_id, source_url, scratch, client, storage, download_concurrency
+            )
         await _do_detect(
             job_id, scratch, client, storage, predictor, batch_size, pages_upload
         )
@@ -119,8 +135,11 @@ async def run_job(
         # Normally already awaited inside _do_detect, before the first
         # manifest was published. Repeated here for the chapter that has
         # no pages to detect, where that never happened — and because
-        # this is where a failed upload has to surface either way.
-        await pages_upload
+        # this is where a failed upload has to surface either way. A
+        # continuation has no upload of its own: its pages went up during
+        # the run that downloaded them.
+        if pages_upload is not None:
+            await pages_upload
 
         await client.report(
             job_id,
@@ -134,6 +153,14 @@ async def run_job(
         # would only mutate a job nobody is waiting for. The `finally`
         # below still drains the upload and clears scratch.
         logger.info("pipeline.abandoned", job_id=job_id)
+
+    except JobHandedOffError:
+        # Also not a failure. The chapter is openable and someone else's
+        # is not, so the rest of it is queued for whoever is free next.
+        # The manifest published for the last completed batch stands, and
+        # every prediction behind it is already in storage — which is
+        # what lets the continuation pick up where this left off.
+        logger.info("pipeline.handed_off", job_id=job_id)
 
     except source.InvalidUrlError as e:
         await _fail(client, storage, job_id, "invalid_url", str(e), e)
@@ -289,7 +316,7 @@ async def _do_download(
             on_progress=_on_page,
         )
 
-    status = await client.report(
+    directive = await client.report(
         job_id,
         JobStatusUpdate(
             chapter=ChapterMeta(
@@ -304,8 +331,7 @@ async def _do_download(
     # First preemption point, and the most valuable one: detection is the
     # long pole, so a reader who left during the download saves the whole
     # of it. Checked before the upload task exists, so nothing is stranded.
-    if is_abandoned(status):
-        raise JobAbandonedError(job_id)
+    raise_for_directive(directive, job_id)
 
     # Started last, with nothing between it and the return: anything that
     # raised in between would strand a live task the caller never got a
@@ -346,18 +372,27 @@ async def _do_detect(
     pages = _collect_pages(pages_dir)
     batches = [pages[i : i + batch_size] for i in range(0, len(pages), batch_size)]
 
+    # Batches are completed in order and their predictions are uploaded
+    # before the batch is announced, so what is already on disk is a
+    # prefix. Counting it is the whole of a continuation's resume state:
+    # no cursor to carry, and re-running one is harmless.
+    first_todo = _completed_batches(batches, preds_dir)
+    done_pages = sum(len(b) for b in batches[:first_todo])
+
     await client.report(
         job_id,
         JobStatusUpdate(
             state=JobState.detecting,
             message=f"Detecting panels and speech balloons across {len(pages)} pages…",
-            progress=JobProgress(current=0, total=len(pages)),
-            batches=JobProgress(current=0, total=len(batches)),
+            # Reported as the real starting point, not zero. A resumed
+            # chapter that announced 0/8 would walk the reader's batch bar
+            # backwards every time it changed hands.
+            progress=JobProgress(current=done_pages, total=len(pages)),
+            batches=JobProgress(current=first_todo, total=len(batches)),
         ),
     )
 
     loop = asyncio.get_running_loop()
-    done_pages = 0
 
     def _on_page(done_in_batch: int, _total_in_batch: int) -> None:
         # Same marshalling as the download stage: the detector calls this
@@ -390,7 +425,7 @@ async def _do_detect(
         for path in written:
             storage.put_file(f"{keys.preds_prefix(job_id)}{path.name}", path)
 
-    for n, batch in enumerate(batches, start=1):
+    for n, batch in enumerate(batches[first_todo:], start=first_todo + 1):
         await asyncio.to_thread(_run_batch, batch)
         done_pages += len(batch)
         if n == 1 and pages_upload is not None:
@@ -400,7 +435,7 @@ async def _do_detect(
             # storage — the manifest endpoint no longer gates on `ready`.
             await pages_upload
         await asyncio.to_thread(_publish_manifest, job_id, scratch, storage, batch_size)
-        status = await client.report(
+        directive = await client.report(
             job_id,
             JobStatusUpdate(
                 message=(
@@ -412,13 +447,57 @@ async def _do_detect(
             ),
         )
         # Checked after the manifest is published, not before: if this is
-        # the last batch a reader ever sees, it should still be the batch
-        # they were told about.
-        if is_abandoned(status):
-            raise JobAbandonedError(job_id)
+        # the last batch a reader ever sees — dropped, or handed to
+        # another worker — it should still be the batch they were told
+        # about.
+        raise_for_directive(directive, job_id)
     # Any detector crash propagates to the general Exception handler in
     # run_job (→ error code "internal"). The dedicated "detect_failed"
     # code stays reserved for future finer-grained classification.
+
+
+async def _restore_scratch(
+    job_id: str, scratch: Path, client: ApiClient, storage: Storage
+) -> None:
+    """Rebuild a continuation's working directory from storage.
+
+    The chapter was downloaded by some earlier run, possibly on another
+    worker, so nothing local can be assumed. Both directories come back:
+
+    * ``pages``, because the detector reads real files;
+    * ``preds``, because :func:`_publish_manifest` rebuilds the manifest
+      from whatever is on disk. Restoring pages alone would republish
+      every earlier batch as pending and walk the reader back to the
+      start of the chapter they are in the middle of.
+
+    Re-fetching rather than keeping scratch alive across the hand-off is
+    what lets any worker take any continuation. The pages are already in
+    the same region as the worker, so it costs seconds against a batch
+    that costs tens of them.
+    """
+    await client.report(
+        job_id, JobStatusUpdate(message="Picking the chapter back up…", progress=None)
+    )
+    for prefix, dest in (
+        (keys.pages_prefix(job_id), scratch / "pages"),
+        (keys.preds_prefix(job_id), scratch / "preds"),
+    ):
+        await asyncio.to_thread(_download_prefix, storage, prefix, dest)
+
+
+def _completed_batches(batches: list[list[Path]], preds_dir: Path) -> int:
+    """How many leading batches already have all their predictions.
+
+    Batches run in order and a batch's predictions are uploaded before it
+    is announced, so what is present is a prefix and counting it is
+    enough to resume. Stops at the first incomplete batch rather than
+    counting them all: a half-written batch must be redone whole, or the
+    pages it never reached would stay pending forever.
+    """
+    for n, batch in enumerate(batches):
+        if not all((preds_dir / f"{page.stem}.json").is_file() for page in batch):
+            return n
+    return len(batches)
 
 
 def _publish_manifest(
@@ -484,6 +563,34 @@ def _upload_dir(storage: Storage, local_dir: Path, key_prefix: str) -> None:
     ) as pool:
         futures = [
             pool.submit(storage.put_file, f"{key_prefix}{p.name}", p) for p in files
+        ]
+        try:
+            for fut in futures:
+                fut.result()
+        finally:
+            for fut in futures:
+                fut.cancel()
+
+
+def _download_prefix(storage: Storage, key_prefix: str, local_dir: Path) -> None:
+    """Blocking fetch of every object under ``key_prefix`` into ``local_dir``.
+
+    Mirrors :func:`_upload_dir`, including its concurrency: each fetch is
+    round-trip bound, so running several at once is the difference
+    between seconds and tens of seconds for a chapter's worth of pages.
+    """
+    local_dir.mkdir(parents=True, exist_ok=True)
+    keys_found = [k for k in storage.list_prefix(key_prefix) if not k.endswith("/")]
+    if not keys_found:
+        return
+
+    with ThreadPoolExecutor(
+        max_workers=min(_UPLOAD_CONCURRENCY, len(keys_found)),
+        thread_name_prefix="svr-restore",
+    ) as pool:
+        futures = [
+            pool.submit(storage.download_to, key, local_dir / PurePosixPath(key).name)
+            for key in keys_found
         ]
         try:
             for fut in futures:

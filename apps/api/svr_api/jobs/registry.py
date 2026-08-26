@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from datetime import datetime, timezone
 from typing import Any
 
@@ -62,6 +62,10 @@ class JobRegistry:
         # routing that through update() would mean a Spaces PUT and an
         # SSE broadcast per poll per reader.
         self._last_interest: dict[str, float] = {}
+        # How many times this job has been asked to give the rest of its
+        # chapter back. Capped, or a chapter could be displaced forever
+        # by a steady arrival of fresh work and never fill in.
+        self._handoffs: dict[str, int] = {}
         self._min_interval = 1.0 / max(tick_hz, 0.01)
         self.create_lock = asyncio.Lock()  # public: guards submit critical section
 
@@ -186,7 +190,9 @@ class JobRegistry:
 
             return new
 
-    async def reap_stale(self, max_silence_seconds: float) -> list[str]:
+    async def reap_stale(
+        self, max_silence_seconds: float, queued_ids: Collection[str]
+    ) -> list[str]:
         """Fail jobs whose worker stopped reporting. Returns the ids reaped.
 
         Only ``downloading`` / ``detecting`` are considered: those states
@@ -194,6 +200,13 @@ class JobRegistry:
         silence there means the worker is gone. ``queued`` is excluded
         on purpose — a queued job legitimately has no owner yet and may
         wait a long time behind a deep queue.
+
+        ``queued_ids`` is what is waiting in the queue right now, and
+        exists because hand-offs broke the "``detecting`` implies owned"
+        assumption above: a chapter that gave its remaining batches back
+        keeps that state while its continuation sits in the low lane with
+        no owner and nothing reporting. Reaping one would fail a chapter
+        the reader is happily part-way through.
 
         This closes the gap the in-memory queue leaves open: a worker
         killed mid-job (a redeploy is the common case, since the
@@ -204,10 +217,12 @@ class JobRegistry:
         detection phase is indistinguishable from a dead worker.
         """
         now = datetime.now(timezone.utc)
+        waiting = set(queued_ids)
         stale = [
             status.job_id
             for status in list(self._jobs.values())
             if status.state in CLAIMED_STATES
+            and status.job_id not in waiting
             and (now - status.updated_at).total_seconds() > max_silence_seconds
         ]
         for job_id in stale:
@@ -261,6 +276,15 @@ class JobRegistry:
             return False
         return time.monotonic() - last > max_idle_seconds
 
+    # ── Hand-off accounting ──────────────────────────────────────
+
+    def handoffs(self, job_id: str) -> int:
+        """How many times this job has given its remaining batches back."""
+        return self._handoffs.get(job_id, 0)
+
+    def record_handoff(self, job_id: str) -> None:
+        self._handoffs[job_id] = self.handoffs(job_id) + 1
+
     async def abandon(self, job_id: str) -> JobStatus:
         """Drop a job nobody is waiting for. Returns the failed status.
 
@@ -302,6 +326,7 @@ class JobRegistry:
         self._locks.pop(job_id, None)
         self._last_broadcast.pop(job_id, None)
         self._last_interest.pop(job_id, None)
+        self._handoffs.pop(job_id, None)
 
     async def write_error_log(self, job_id: str, text: str) -> None:
         """Persist the full exception trace next to ``status.json``."""
