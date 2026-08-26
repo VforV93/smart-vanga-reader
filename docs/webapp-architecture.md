@@ -312,25 +312,38 @@ class Manifest(BaseModel):
 ### 4.3 Job state machine
 
 ```
-       ┌──────────┐
-POST → │  queued  │
+       ┌──────────┐   nobody waiting, at claim
+POST → │  queued  │ ───────────────────────────► failed(abandoned)
        └────┬─────┘
-            │  semaphore acquired
+            │  claimed by a worker
             ▼
        ┌─────────────┐   download fails
        │ downloading │ ──────────────► failed
        └────┬────────┘
             │  all pages saved
             ▼
-       ┌───────────┐    detect fails
-       │ detecting │ ──────────────► failed
-       └────┬──────┘
-            │  manifest written
+       ┌───────────┐   detect fails
+       │           │ ─────────────────────────► failed
+       │           │
+       │           │   nobody waiting, mid-run
+       │ detecting │ ─────────────────────────► failed(abandoned)
+       │           │
+       │           │   re-submitted, or found at startup
+       │           │ ◄───────────────────────── failed(abandoned)
+       │           │   with a manifest           and failed(interrupted)
+       └────┬──────┘   (§4.16, §4.17)
+            │
+            │  every batch detected
             ▼
        ┌───────┐
        │ ready │  ← terminal
        └───────┘
 ```
+
+Two things about this that the original design did not have:
+
+* **`failed` is no longer always terminal in practice.** It still is as a *state* — the SSE stream closes, `finished_at` is set — but a failure in `RETRYABLE_ERROR_CODES` (`abandoned`, `interrupted`) can be brought back to `detecting` by `registry.resume()`, keeping everything already panelled. Only a chapter that never published a manifest is rebuilt from scratch (§4.9, §4.17).
+* **`detecting` does not imply "a worker is running this".** A chapter that handed its remaining batches back sits in `detecting` while its continuation waits in the queue with no owner. That is why the stale-job reaper has to be told what is queued (§4.11).
 
 State transitions are the **only** thing that emits SSE events (see §4.7). Progress updates within a state (e.g. page 3/24 downloaded) also emit events, throttled.
 
@@ -369,6 +382,17 @@ Consequences, all of which the rest of the doc depends on:
 
 Combines in-memory (for SSE fan-out and hot reads) with on-disk (for cache hits and restart recovery).
 
+> **The sketch below is the original design and has drifted.** `data_dir`
+> became a `Storage` (local disk or Spaces); `get_or_create` split into
+> `fetch`/`create` around a public `create_lock`; `load_from_disk` is
+> `load_from_storage`, and it no longer blanket-fails every non-terminal
+> job (§4.11) — it returns the resumable ones. The registry also tracks
+> two things that are deliberately **not** on `JobStatus`, because they
+> would each cost a durable write and an SSE broadcast per client
+> request: `_last_interest` (presence, §4.16) and `_handoffs`
+> (displacement budget, §4.17). Read `svr_api/jobs/registry.py` for the
+> real surface.
+
 ```python
 # jobs/registry.py — sketch
 class JobRegistry:
@@ -404,6 +428,17 @@ class JobRegistry:
 > **Moved.** This now lives in `apps/worker/svr_worker/pipeline.py`. The stages are
 > unchanged; progress is pushed to the API over HTTP instead of mutating a registry in
 > the same process, and the single-slot semaphore is replaced by `SVR_WORKER_CONCURRENCY`.
+>
+> **And it can now stop early, or start in the middle.** `run_job` takes a
+> `resume` flag: a continuation skips the download entirely and rebuilds
+> its working directory from storage (`_restore_scratch`), deriving how
+> far it got from the predictions already there. It also obeys the API's
+> answer to each status report at two stage boundaries — after the
+> download and after each detection batch — unwinding via
+> `JobAbandonedError` or `JobHandedOffError` (§4.16, §4.17). Neither is a
+> failure, so neither reports one. The per-page heartbeats deliberately
+> ignore that answer: they fire from a detector thread, and raising there
+> would land inside model code mid-forward-pass.
 
 
 ```python
@@ -625,14 +660,21 @@ Since MangaKatana became browsable (§4.1), most of these URLs are no longer pas
 
 ### 4.11 Restart recovery
 
-On `lifespan` startup, `registry.load_from_disk()`:
+On `lifespan` startup, `registry.load_from_storage()`:
 
-1. Walks `data/jobs/*/status.json`.
+1. Walks every `jobs/*/status.json` in storage.
 2. Loads each into memory.
-3. Any job in a non-terminal state (`queued`, `downloading`, `detecting`) is mutated to `failed` with `error.code = "interrupted"` and written back to disk.
-4. Their partial `pages/` / `preds/` folders are left in place (harmless; will be cleaned when the user retries).
+3. For a job in a non-terminal state (`queued`, `downloading`, `detecting`), branches on whether it published a manifest:
+   * **It did** — the pages and at least one batch of predictions are durable. The job keeps its state and is returned to the caller, which puts it back on the queue as a continuation (§4.17). `_last_interest` is seeded so a chapter nobody comes back to is dropped on the normal §4.16 schedule instead of panelling itself for an empty room.
+   * **It did not** — nothing to resume from, so it is mutated to `failed(interrupted)` and written back, as before.
+4. Partial `pages/` / `preds/` are left in place either way. For a resumable job they are the *input* to the continuation, not litter.
 
-Rationale: resuming a partial job is fragile (mangakatana might have rotated URLs, magi crashed for a reason). Failing fast lets the user retry, which is the same code path as `state=failed` cache handling (§4.9).
+**The original rationale was the opposite, and it was right at the time.** It read: *"resuming a partial job is fragile (mangakatana might have rotated URLs, magi crashed for a reason). Failing fast lets the user retry."* That held while a partial job meant a half-finished download of unknown integrity. Two things changed it:
+
+* Progressive detection (§4.3a) made "partial" a well-defined prefix rather than an unknown state. Batches complete in order and their predictions are uploaded *before* the batch is announced, so what is in storage is always a consistent prefix, and `_completed_batches` can read the resume point straight off it. Nothing is inferred.
+* Hand-offs (§4.17) made a mid-life queued job normal rather than exceptional. Failing fast now means a redeploy kills a chapter someone is actively reading, along with every batch already panelled.
+
+The old worry has not disappeared, it has just moved: a job that *crashed* (`detect_failed`, `download_failed`) is still terminal and still never auto-retried (§4.9). Only failures where nothing was ever decided about the chapter are resumable.
 
 ### 4.12 Error taxonomy
 
@@ -1027,7 +1069,9 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | 5 | Model warm-up | ~~Loaded in FastAPI `lifespan`~~ — **moved**. The worker warms it at its own startup (`SVR_WARM_MODEL`); the API loads no model at all. |
 | 6 | CORS | Same-origin deployment. CORS config exists only for the Vite dev server (§4.13). Still true: in production `web` and `api` sit behind one hostname. |
 | 7 | Job GC | **Still not implemented, now a deliberate decision.** Measured: ~10 MB/chapter against 250 GiB included storage (~27k chapters), and one worker is too slow to fill it. When added, it must call `registry.evict()` as well as deleting objects, or the API keeps serving `ready` for chapters that no longer exist. |
-| — | Auto-retry on failed | **Never.** Failed jobs are terminal; full errors preserved in `error.log`. See §4.9 / §4.14 / §5.3. |
+| — | Auto-retry on failed | **Never for a verdict** — a chapter that could not be fetched or panelled stays failed, with the full error in `error.log`. **Amended** for failures where nothing was ever decided: `abandoned` and `interrupted` are in `RETRYABLE_ERROR_CODES`, and re-submitting resumes (or rebuilds) rather than replaying the cached failure. See §4.9 / §4.16 / §4.17. |
+| — | Whose CPU is it | **The reader's, while they are there.** Presence is a held-open SSE connection plus the requests a live client already makes. A job nobody is waiting for is skipped at claim or preempted mid-run (§4.16). Erring high on the threshold is deliberate: too high wastes a batch of one worker slot, too low takes a chapter from someone who never left. |
+| — | Unit of scheduling | **The first detection batch, not the chapter.** A chapter opens on batch one and fills in underneath the reader, so a fresh submission outranks the remaining batches of one already being read. Two lanes, and a hand-off only when fresh work is actually waiting to justify the scratch rebuild it costs (§4.17). |
 | — | Model isolation | ~~In-thread via `asyncio.to_thread`~~ — **done**. The detector runs in `apps/worker`, a separately deployable component; the API never imports torch. |
 
 ---
