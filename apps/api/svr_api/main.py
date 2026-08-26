@@ -68,10 +68,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.storage = storage
 
     registry = JobRegistry(storage, tick_hz=settings.sse_tick_hz)
-    registry.load_from_storage()  # non-terminal jobs → failed(interrupted), §4.11
     app.state.registry = registry
 
-    app.state.queue = InMemoryQueue()
+    queue = InMemoryQueue()
+    app.state.queue = queue
+    # Non-terminal jobs → failed(interrupted) (§4.11), except those that
+    # published a manifest: storage holds their pages and predictions, so
+    # they go back on the queue as continuations rather than dying with
+    # the process that was running them (§4.17).
+    for job in registry.load_from_storage():
+        await queue.put_continuation(job)
     app.state.submit_limiter = RateLimiter(
         capacity=settings.submit_limit,
         per_seconds=settings.submit_window_seconds,

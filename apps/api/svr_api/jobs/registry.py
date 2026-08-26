@@ -38,6 +38,7 @@ from svr_api.schemas import (
     JobError,
     JobState,
     JobStatus,
+    QueuedJob,
 )
 from svr_api.storage import Storage
 
@@ -285,6 +286,29 @@ class JobRegistry:
     def record_handoff(self, job_id: str) -> None:
         self._handoffs[job_id] = self.handoffs(job_id) + 1
 
+    async def resume(self, job_id: str) -> JobStatus:
+        """Bring a dropped chapter back for a reader who returned.
+
+        The inverse of :meth:`abandon`, and only meaningful for a job
+        whose artifacts survived — the caller checks that. Everything
+        already detected stays where it is; the continuation derives what
+        is left from the predictions in storage, so there is no cursor to
+        restore here.
+
+        The hand-off budget resets. It bounds how often *one reading
+        session* can be displaced, and this is a new one.
+        """
+        self._handoffs.pop(job_id, None)
+        self.touch(job_id)
+        return await self.update(
+            job_id,
+            state=JobState.detecting,
+            message="Picking this chapter back up…",
+            error=None,
+            finished_at=None,
+            progress=None,
+        )
+
     async def abandon(self, job_id: str) -> JobStatus:
         """Drop a job nobody is waiting for. Returns the failed status.
 
@@ -398,20 +422,49 @@ class JobRegistry:
 
     # ── Startup ──────────────────────────────────────────────────
 
-    def load_from_storage(self) -> None:
+    def load_from_storage(self) -> list[QueuedJob]:
         """Populate in-memory state from every ``jobs/*/status.json``.
 
-        Any job persisted in a non-terminal state is downgraded to
-        ``failed(interrupted)`` — see §4.11. Called synchronously at
-        server startup (before any request can hit the registry), so
-        no lock is required.
+        Returns the jobs that should be re-queued as continuations.
+        Called synchronously at startup, before any request can hit the
+        registry, so no lock is required.
+
+        A non-terminal job means the process died holding it. Historically
+        all of those were downgraded to ``failed(interrupted)`` (§4.11),
+        which was right when the queue was the only record of in-flight
+        work. It stopped being right once chapters could be handed off:
+        a chapter someone is *reading* now spends part of its life queued
+        with no owner, and a redeploy would kill it along with every batch
+        already panelled.
+
+        So a job that published a manifest is handed back to the queue
+        instead — storage is the durable record, and the continuation
+        re-derives its position from it. Anything that never published has
+        nothing to resume from and is downgraded as before.
+
+        Interest is seeded for what is re-queued, so a chapter nobody
+        comes back to is dropped on the normal schedule (§4.16) rather
+        than running to completion for an empty room.
         """
+        resumable: list[QueuedJob] = []
         for key in self._storage.list_prefix(keys.JOBS_ROOT):
             job_id = keys.job_id_from_status_key(key)
             if job_id is None:
                 continue
             status = self._read_status(job_id)
             if status is None:
+                continue
+            if status.state not in TERMINAL_STATES and self._storage.exists(
+                keys.manifest_key(job_id)
+            ):
+                logger.info("registry.resumable", job_id=job_id)
+                self._last_interest[job_id] = time.monotonic()
+                self._jobs[job_id] = status
+                resumable.append(
+                    QueuedJob(
+                        job_id=job_id, source_url=status.source_url, resume=True
+                    )
+                )
                 continue
             if status.state not in TERMINAL_STATES:
                 now = datetime.now(timezone.utc)
@@ -438,6 +491,7 @@ class JobRegistry:
                 )
                 self._write_status(status)
             self._jobs[status.job_id] = status
+        return resumable
 
     # ── internals ────────────────────────────────────────────────
 

@@ -44,6 +44,21 @@ make deploy-status                              # what's actually running
    `include_in_schema=False` and must stay out of `api.generated.ts`. The queue is
    in-memory (`svr_api/jobs/queue.py`), which pins the API to **one instance** until a
    `ValkeyQueue` replaces it.
+2c. **The status response is the only channel to a running job** — nothing can push to a
+   worker. It answers with a `WorkerDirective` (`status` + `action`), and the pipeline
+   obeys it at two stage boundaries only, after the download and after each detection
+   batch (`raise_for_directive`). Per-page heartbeats deliberately ignore it: they fire
+   from a detector thread, and raising there lands inside model code. Two actions matter —
+   `stop` when nobody is waiting for the chapter (§4.16 of the design doc) and `hand_off`
+   when a fresh submission outranks it (§4.17). Presence is tracked in memory by
+   `registry.touch`/`is_abandoned`, never on `JobStatus`; a live SSE subscriber counts as
+   present on its own, which is why **both** the status card and the reader hold a stream.
+2d. **The queue has two lanes.** Fresh submissions outrank continuations, because what a
+   reader waits for is the *first* detection batch. A continuation carries
+   `QueuedJob.resume=True` and no cursor — the worker rebuilds scratch from storage and
+   counts the leading batches whose predictions are already there. That makes storage the
+   durable record, so a dropped or restart-orphaned chapter resumes instead of rebuilding.
+   Anything reading `queue.depth()` for abuse protection wants `fresh_depth()` instead.
 3. Detectors implement the `Predictor` Protocol (`src/svr/detect/base.py`); prediction
    serialization goes only through `svr/detect/io.py`; the training-time eval hook
    (`svr/eval/detection_eval.py`) never imports a detector.

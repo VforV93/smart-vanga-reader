@@ -724,7 +724,9 @@ The second is the only way to reach a *running* job: workers have no ingress (§
 
 Once a job carries `abandoned`, further worker pushes are answered with the same verdict rather than applied, so in-flight heartbeats cannot mutate a terminal job and a late `ready` cannot resurrect a half-detected chapter. That guard is scoped to `abandoned` on purpose: a job the reaper gave up on as `interrupted` (§4.11) whose worker turns out to be alive should still be allowed to finish.
 
-The skip is self-targeting. A job can only go idle by waiting longer than the threshold, which only happens when the queue is already deep — on an idle system nothing changes. Partial artifacts are discarded rather than resumed, matching §4.11; re-submitting rebuilds (§4.9).
+The skip is self-targeting. A job can only go idle by waiting longer than the threshold, which only happens when the queue is already deep — on an idle system nothing changes.
+
+**Coming back is not the same as starting over.** A dropped chapter that published a manifest keeps everything it produced; re-submitting resumes it (§4.17) instead of rebuilding. Only a chapter that never published is discarded, because there is nothing to resume from.
 
 ### 4.17 Two lanes: first batches outrank the rest
 
@@ -746,6 +748,20 @@ Both `pages` and `preds` come back. Restoring pages alone would rebuild the mani
 Re-fetching rather than keeping scratch alive across the hand-off is what lets *any* worker take *any* continuation, which is also the property a second `ml-worker` instance would need. It costs seconds against a batch that costs tens of them, and only when a hand-off actually happened.
 
 **What this breaks, and the fix.** §4.11's reaper assumes `detecting` implies "owned by a live worker". A handed-off chapter is `detecting` with no owner and nothing reporting until its continuation is claimed. `reap_stale` therefore takes the queue's `pending_ids()` and skips them; without it, the reaper fails chapters readers are happily part-way through.
+
+**Storage is the durable record, so three other paths reuse this.** Once a continuation can reconstruct itself from a manifest plus whatever predictions exist, "resume" stops being specific to hand-offs:
+
+| Event | Old behaviour | Now |
+|---|---|---|
+| Reader returns to a dropped chapter | `delete_prefix` + rebuild from page one | re-queued as a continuation |
+| API restart with a job in flight | `failed(interrupted)` (§4.11) | re-queued if it published a manifest |
+| Hand-off | — | re-queued |
+
+The first mattered more than it looks. `_discard_job` is a network round-trip per object and it runs inside `registry.create_lock`, so rebuilding a real chapter held the global submit lock for **11 seconds**, serialising every other user's submission behind it — measured, not estimated. Resuming skips the delete entirely.
+
+The second means a redeploy no longer kills a chapter someone is reading. `load_from_storage` returns the resumable jobs and the lifespan re-queues them; only a job that never published is still downgraded. It seeds `_last_interest` for what it re-queues, so a chapter nobody comes back to is dropped on the normal §4.16 schedule instead of panelling itself for an empty room.
+
+`resume()` clears the error, restores `detecting`, and resets the hand-off budget — that budget bounds how often one *reading session* is displaced, and a return is a new one.
 
 ---
 
