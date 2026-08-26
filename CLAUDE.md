@@ -101,6 +101,17 @@ make deploy-status                              # what's actually running
 - Conventional commits: `feat(detect):`, `fix(api):`, `feat(web):`, `refactor(finetune):`.
 - New public surface needs tests before PR. Frontend has no test/lint infra — verify in
   the browser or state plainly that you didn't.
+- **Docs move with the behaviour, in the same change, unasked.** Stale docs are worse
+  than missing ones: a gap makes someone read the code, a wrong paragraph makes them act
+  on it. When behaviour changes, check all four surfaces — `CLAUDE.md` (invariants),
+  `docs/webapp-architecture.md` (the §-numbered design API code cites inline),
+  `docs/deployment.md` (ops), `apps/*/.env.example` (knobs and why their defaults are
+  what they are). Correct the stale paragraph rather than appending a newer one beside
+  it, and say in the commit what it had been claiming. When a decision is reversed,
+  record the old reasoning and what retired it — it was usually right at the time and
+  often still holds for a narrower case. Changing a default means grepping for the *old
+  value* everywhere, not just editing `config.py`. Dispatch `scribe` to do this in
+  parallel with the implementation.
 
 ## Agent team (`.claude/agents/`)
 
@@ -110,6 +121,10 @@ make deploy-status                              # what's actually running
 - `tester` — writes/audits tests; diagnoses failures and routes production fixes back.
 - `cleanup-check` — read-only branch hygiene audit before PR; findings carry
   `[BE]`/`[FE]`/`[TEST]` owner tags for dispatch to the workers.
+- `scribe` — keeps the written record true to the code. Writes docs, `CLAUDE.md` and
+  `.env.example` only, never source, so it runs safely **in parallel** with the
+  implementation workers. Dispatch it whenever behaviour changes rather than saving
+  docs for a cleanup pass.
 
 ## Never
 
