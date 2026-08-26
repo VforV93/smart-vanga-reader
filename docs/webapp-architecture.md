@@ -713,7 +713,7 @@ A **live SSE subscriber is presence in its own right**, whatever the timestamp s
 
 **Both pages that can be watching a job hold a stream.** The status card does (`job-status-card.tsx`), and so does the reader (`read.tsx`), which subscribes for the connection rather than the payload. Without the second one, a chapter being read while it fills in has only the iframe's 2.5s `setTimeout` speaking for it, and browsers throttle background-tab timers to roughly once a minute and stop them entirely in a frozen tab — so a reader that switched tabs could have its chapter dropped out from under it. An open connection needs no timer to keep ticking. `useJobEvents` closes the stream on a terminal state because an `EventSource` cannot distinguish a deliberate server close from a dropped connection and would otherwise reconnect every few seconds for the life of the tab.
 
-Two moments act on it, both against `SVR_JOB_ABANDONED_SECONDS` (90s):
+Two moments act on it, both against `SVR_JOB_ABANDONED_SECONDS` (45s):
 
 | Moment | Where | Effect |
 |---|---|---|

@@ -343,8 +343,10 @@ bucket then costs 6 minutes per submission, with no hourly reset. It is
 per-process memory, so a restart clears every bucket.
 
 Two scheduling knobs are **not** in `.do/app.yaml` and run on their code
-defaults: `SVR_JOB_ABANDONED_SECONDS` (90) and `SVR_MAX_HANDOFFS_PER_JOB`
-(3). See §4.16 / §4.17 of the design note.
+defaults: `SVR_JOB_ABANDONED_SECONDS` (45) and `SVR_MAX_HANDOFFS_PER_JOB`
+(3). See §4.16 / §4.17 of the design note. Because they are not in the
+spec, changing either in production means editing the code default and
+shipping `make deploy-api` — not a console tweak.
 
 **Retention is deliberately absent.** A chapter averages 10 MB and the
 $5 Spaces plan includes 250 GiB — about 27,000 chapters — while a single
