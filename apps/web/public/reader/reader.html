@@ -4,13 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Smart Vanga Reader</title>
-  <link rel="stylesheet" href="reader.css?v=17">
+  <link rel="stylesheet" href="reader.css?v=22">
 </head>
 <body>
   <div id="viewport">
-    <div id="page-canvas">
-      <img id="page-image" alt="">
-      <!-- .cover / .overlay boxes inserted dynamically -->
+    <!-- Carries the book-style page-turn rotation, so it never collides
+         with the fit/zoom transform #page-canvas manages itself. -->
+    <div id="flip">
+      <div id="page-canvas">
+        <img id="page-image" alt="">
+        <!-- .cover / .overlay boxes inserted dynamically -->
+      </div>
     </div>
     <!-- Shown over a page that is downloaded but not yet panelled. The
          page art stays visible underneath, blurred, so you can see you
@@ -21,8 +25,11 @@
         <span id="pending-text">Panelling this page…</span>
       </div>
     </div>
-    <button id="page-nav-prev" class="page-nav" type="button" aria-label="Previous page">‹</button>
-    <button id="page-nav-next" class="page-nav" type="button" aria-label="Next page">›</button>
+    <!-- Named by the side of the screen they sit on, not by direction:
+         "Forward is on the left" swaps which page each one turns to, and
+         reader.js relabels them to match. -->
+    <button id="page-nav-left" class="page-nav" type="button" aria-label="Previous page">‹</button>
+    <button id="page-nav-right" class="page-nav" type="button" aria-label="Next page">›</button>
   </div>
   <!-- One cell per detection batch, filling in as batches land. Hidden
        once the chapter is complete. -->
@@ -32,14 +39,67 @@
   </div>
   <div id="settings" hidden>
     <div id="settings-head">
-      <span>Layers</span>
+      <span>Settings</span>
       <button id="settings-close" type="button" aria-label="Close settings">✕</button>
     </div>
+
+    <h3 class="settings-title">Layers</h3>
     <p class="settings-note">
       Panels and text are revealed in reading order. Everything else is
       drawn in place, or hidden.
     </p>
     <div id="settings-classes"><!-- one .settings-row per class --></div>
+
+    <!-- On a phone the layer list already fills the sheet, so the controls
+         live behind this button. It is hidden on wider screens, where
+         #settings-controls shows regardless of data-open. -->
+    <button id="settings-advanced" class="settings-btn" type="button"
+            aria-expanded="false" aria-controls="settings-controls">
+      Advanced settings<span class="settings-chev" aria-hidden="true">▾</span>
+    </button>
+    <div id="settings-controls" data-open="false">
+      <h3 class="settings-title">Controls</h3>
+      <p class="settings-note">
+        How clicking, tapping, scrolling and the arrow keys move you through
+        a chapter. Saved on this device and used for every chapter you read.
+      </p>
+      <label class="settings-opt">
+        <input type="checkbox" id="opt-invert">
+        <span class="settings-opt-text">
+          <span class="settings-opt-name">Forward is on the left</span>
+          <span class="settings-opt-help">
+            Click or tap the <b>left</b> side of the screen to move on, the
+            right side to go back. Scrolling flips with it, and so do the
+            arrow keys: ← moves on, → goes back. For left-handed thumbs, or
+            right-to-left habits.
+          </span>
+        </span>
+      </label>
+      <label class="settings-opt">
+        <input type="checkbox" id="opt-vertical">
+        <span class="settings-opt-text">
+          <span class="settings-opt-name">Scroll up and down</span>
+          <span class="settings-opt-help">
+            Swipe and scroll <b>vertically</b> instead of sideways. Up moves
+            forward and down goes back, reversed when “forward is on the
+            left” is ticked. Clicks and taps still use the two sides.
+          </span>
+        </span>
+      </label>
+      <label class="settings-opt">
+        <input type="checkbox" id="opt-panel-scroll">
+        <span class="settings-opt-text">
+          <span class="settings-opt-name">Scrolling moves panels, not pages</span>
+          <span class="settings-opt-help">
+            In panel view a scroll or swipe steps to the next <b>panel</b>
+            instead of skipping the whole page; on a full page it still turns
+            pages. Off, every scroll turns a page.
+          </span>
+        </span>
+      </label>
+      <p id="settings-summary"><!-- live wording of the current mapping --></p>
+    </div>
+
     <div id="settings-foot">
       <button id="settings-reset" class="settings-btn" type="button">Reset to defaults</button>
     </div>
@@ -51,12 +111,14 @@
       <button id="hud-next" class="hud-nav" type="button" aria-label="Next page">▶</button>
     </span>
     <span id="hud-right">
-      <span id="hint">→ / Space: next · ← : back · Shift+←/→: page · F: full page · R: restart panel · D: debug · S: layers</span>
+      <!-- Written at boot by hintText() (reader.js): the arrows follow
+           the "forward is on the left" preference. -->
+      <span id="hint"></span>
       <button id="fullpage-toggle" class="hud-nav" type="button" aria-label="Toggle full page view">⛶<span class="hud-btn-word"> page</span></button>
-      <button id="settings-open" class="hud-nav" type="button" aria-label="Layer settings">⚙<span class="hud-btn-word"> layers</span></button>
+      <button id="settings-open" class="hud-nav" type="button" aria-label="Settings">⚙<span class="hud-btn-word"> settings</span></button>
     </span>
   </div>
   <div id="error" hidden></div>
-  <script src="reader.js?v=18" type="module"></script>
+  <script src="reader.js?v=23" type="module"></script>
 </body>
 </html>
