@@ -193,12 +193,9 @@ async def get_manifest(job_id: str, request: Request):
     status = await registry.fetch(job_id)
     if status is None:
         raise HTTPException(status_code=404, detail="job not found")
-    # The strongest liveness signal there is: the reader re-fetches an
-    # incomplete manifest every 2.5s for as long as it is open, and that
-    # is the only thing still speaking for a job once the submitting page
-    # has navigated away. get_page_image is deliberately not a touch
-    # point — a chapter whose pages are all fetchable is already `ready`,
-    # so there is nothing left to abandon.
+    # The reader re-fetches an incomplete manifest every 2.5s for as long
+    # as it is open, so this is the steadiest signal a reading client
+    # gives off (§4.16).
     registry.touch(job_id)
 
     def _conflict() -> JSONResponse:
@@ -256,6 +253,14 @@ async def get_page_image(job_id: str, filename: str, request: Request):
     safe = PurePosixPath(filename)
     if safe.name != filename or safe.suffix.lower() not in _ALLOWED_IMAGE_SUFFIXES:
         raise HTTPException(status_code=400, detail="invalid filename")
+
+    # Turning a page is the most direct evidence a human is reading this
+    # chapter, and it happens throughout detection: every page image is
+    # uploaded before the *first* manifest is published, so all of them
+    # are fetchable from the moment the chapter opens rather than only
+    # once it is `ready`. Counting it means presence does not rest solely
+    # on the reader's poll timer, which a backgrounded tab throttles.
+    registry.touch(job_id)
 
     key = keys.page_key(job_id, filename)
     storage = registry.storage

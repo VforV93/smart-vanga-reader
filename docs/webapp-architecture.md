@@ -694,9 +694,24 @@ Everything above is persisted in `status.json` — no separate metadata file, si
 
 A chapter costs minutes of the worker's only CPU. Opening one and closing it again used to cost the full chapter anyway, so a few abandoned chapters were enough to queue a real reader minutes behind work nobody wanted. Both halves of the fix key on one question: is a client still asking about this job?
 
-**The interest signal.** The registry keeps `_last_interest[job_id]`, a monotonic timestamp bumped by the requests a live client already makes: `GET /jobs/{id}`, the SSE subscribe *and unsubscribe* (§4.7), and the reader's manifest poll (§4.7 / `reader.js`, every 2.5s while incomplete). It is deliberately **not** a `JobStatus` field — routing a 2.5s poll through `registry.update()` would mean a Spaces PUT and an SSE broadcast per poll per reader.
+**The interest signal.** The registry keeps `_last_interest[job_id]`, a monotonic timestamp bumped by the requests a live client already makes:
 
-A **live SSE subscriber is presence in its own right**, whatever the timestamp says: the connection is held open for the whole wait, so a reader parked on the status card touches nothing after subscribing and may legitimately wait out a deep queue. Only once that stream closes does the idle clock mean anything — which is why `subscribe()` touches on the way out too, covering the handover when the home page navigates into the reader before the iframe has booted.
+| Touch | When |
+|---|---|
+| `registry.create()` | at submit |
+| `GET /jobs/{id}` | reader mount, via `recordChapterView` |
+| `GET /jobs/{id}/events` | opening an SSE stream |
+| SSE `subscribe()`'s `finally` | that stream closing |
+| `GET /chapters/{id}/manifest` | the reader's poll, every 2.5s while incomplete |
+| `GET /chapters/{id}/pages/{f}` | every page turn |
+
+It is deliberately **not** a `JobStatus` field — routing a 2.5s poll through `registry.update()` would mean a Spaces PUT and an SSE broadcast per poll per reader.
+
+Page fetches count because they happen *throughout* detection, not only after it: `_do_detect` awaits the page upload before publishing the **first** manifest, precisely so a client that opens the chapter can fetch images immediately. Every page is therefore fetchable from the moment the chapter opens, and someone turning pages through a half-panelled chapter is the ordinary case rather than a finished one.
+
+A **live SSE subscriber is presence in its own right**, whatever the timestamp says: the connection is held open for the whole wait, so a client parked on a stream touches nothing after subscribing and may legitimately wait out a deep queue. Only once that stream closes does the idle clock mean anything — which is why `subscribe()` touches on the way out too.
+
+**Both pages that can be watching a job hold a stream.** The status card does (`job-status-card.tsx`), and so does the reader (`read.tsx`), which subscribes for the connection rather than the payload. Without the second one, a chapter being read while it fills in has only the iframe's 2.5s `setTimeout` speaking for it, and browsers throttle background-tab timers to roughly once a minute and stop them entirely in a frozen tab — so a reader that switched tabs could have its chapter dropped out from under it. An open connection needs no timer to keep ticking. `useJobEvents` closes the stream on a terminal state because an `EventSource` cannot distinguish a deliberate server close from a dropped connection and would otherwise reconnect every few seconds for the life of the tab.
 
 Two moments act on it, both against `SVR_JOB_ABANDONED_SECONDS` (90s):
 

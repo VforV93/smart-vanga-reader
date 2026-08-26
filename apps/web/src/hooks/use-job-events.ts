@@ -22,7 +22,16 @@ export function useJobEvents(jobId: string | null): JobStatus | null {
     const es = new EventSource(`/jobs/${jobId}/events`);
     const onStatus = (e: MessageEvent) => {
       try {
-        setStatus(JSON.parse(e.data) as JobStatus);
+        const next = JSON.parse(e.data) as JobStatus;
+        setStatus(next);
+        // The server closes the stream once a job is terminal, and an
+        // EventSource cannot tell a deliberate close from a dropped
+        // connection — it just reconnects, forever. Harmless while this
+        // hook only ran on the status card (which unmounts long before
+        // `ready`), but the reader subscribes to finished chapters all
+        // the time, and every one of those would reopen the stream every
+        // few seconds for as long as the tab stayed open.
+        if (next.state === "ready" || next.state === "failed") es.close();
       } catch {
         // Server should always send valid JSON; ignore malformed frames.
       }

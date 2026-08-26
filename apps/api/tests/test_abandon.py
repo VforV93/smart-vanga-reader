@@ -204,6 +204,31 @@ class TestClaimSkipsAbandoned:
         r = api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
         assert r.json()["job_id"] == job_id
 
+    def test_turning_a_page_keeps_a_job_claimable(
+        self, api_client: TestClient, worker_auth: dict[str, str]
+    ):
+        """Reading is presence, and it happens all through detection.
+
+        Every page image is uploaded before the *first* manifest is
+        published, so pages are fetchable from the moment the chapter
+        opens — not only once it is `ready`. A reader turning pages
+        through a half-panelled chapter is the normal case, and it must
+        not depend on the poll timer alone to stay alive.
+        """
+        from svr_api.jobs import keys
+
+        job_id = self._submit(api_client, 1)
+        registry = api_client.app.state.registry
+        registry.storage.put_bytes(
+            keys.page_key(job_id, "001.webp"), b"webp", "image/webp"
+        )
+        _idle_for(registry, job_id, 200)
+
+        assert api_client.get(f"/chapters/{job_id}/pages/001.webp").status_code == 200
+
+        r = api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
+        assert r.json()["job_id"] == job_id
+
     def test_status_poll_keeps_a_job_claimable(
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
