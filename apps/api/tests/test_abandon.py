@@ -216,6 +216,58 @@ class TestClaimSkipsAbandoned:
         r = api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
         assert r.json()["job_id"] == job_id
 
+    def test_a_live_subscriber_keeps_a_job_claimable(
+        self, api_client: TestClient, worker_auth: dict[str, str]
+    ):
+        """The claim route consults presence, not only the clock.
+
+        A submitter parked on the status card holds one SSE connection
+        open and touches nothing else, so a deep queue can leave them
+        arbitrarily idle by the timestamp while they are plainly still
+        there.
+
+        Subscribed through the app's own portal rather than an HTTP
+        stream: TestClient blocks on an open response body until it
+        closes, so it cannot hold one and issue the claim. That is the
+        same limitation that keeps the disconnect half of this in the
+        registry tests, and why both halves were also driven against a
+        real server with curl.
+        """
+        job_id = self._submit(api_client, 1)
+        registry = api_client.app.state.registry
+        stream = registry.subscribe(job_id)
+        api_client.portal.call(stream.__anext__)  # registers the subscriber
+        _idle_for(registry, job_id, 5000)
+
+        try:
+            r = api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
+            assert r.status_code == 200
+            assert r.json()["job_id"] == job_id
+        finally:
+            api_client.portal.call(stream.aclose)
+
+    def test_the_job_is_skipped_once_that_subscriber_leaves(
+        self, api_client: TestClient, worker_auth: dict[str, str]
+    ):
+        """The other side of the same coin, through the same route.
+
+        Together these two are the whole mechanism: presence wins while
+        the stream is open, and the clock takes over the moment it is not.
+        """
+        job_id = self._submit(api_client, 1)
+        registry = api_client.app.state.registry
+        stream = registry.subscribe(job_id)
+        api_client.portal.call(stream.__anext__)
+        api_client.portal.call(stream.aclose)
+        # Closing restarts the clock rather than stopping it, so the wait
+        # has to happen after the close, not before.
+        _idle_for(registry, job_id, 200)
+
+        r = api_client.get("/internal/jobs/next?wait=0.2", headers=worker_auth)
+
+        assert r.status_code == 204
+        assert api_client.get(f"/jobs/{job_id}").json()["error"]["code"] == "abandoned"
+
     def test_claim_wait_is_capped(
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
