@@ -12,11 +12,12 @@ import json
 from pathlib import Path
 
 import pytest
-from PIL import Image
 from svr_api.jobs import keys
 from svr_worker.pipeline import _do_detect
 
 from svr.core.schema import Annotation, Box
+
+_NAMES = [f"{i:03d}.png" for i in range(1, 8)]  # 7 — deliberately not a multiple of 2
 
 
 class FakeStorage:
@@ -71,28 +72,45 @@ class FakePredictor:
 
 @pytest.fixture
 def scratch(tmp_path: Path) -> Path:
+    """A job's working directory, pages already assembled into it.
+
+    Stub bytes rather than real images: nothing in detection opens a
+    page any more. Dimensions reach the manifest from the submitted page
+    list, which is what lets a page answered by the prediction cache
+    appear in the chapter without ever having been downloaded.
+    """
     pages = tmp_path / "pages"
     pages.mkdir()
-    for i in range(1, 8):  # 7 pages — deliberately not a multiple of 2
-        Image.new("RGB", (500, 800), "white").save(pages / f"{i:03d}.png")
+    for name in _NAMES:
+        (pages / name).write_bytes(b"page")
     return tmp_path
 
 
-async def _detect(scratch: Path, batch_size: int):
+async def _detect(scratch: Path, batch_size: int, chapter):
     storage = FakeStorage()
     client = RecordingClient(storage)
     predictor = FakePredictor()
-    await _do_detect("job1", scratch, client, storage, predictor, batch_size)
+    await _do_detect(
+        "job1",
+        scratch,
+        client,
+        storage,
+        predictor,
+        batch_size,
+        chapter=chapter(_NAMES),
+        detector="magi_v2",
+        revision="step-12000",
+    )
     return client, storage, predictor
 
 
-async def test_pages_are_handed_to_the_detector_in_batches(scratch: Path):
-    _, _, predictor = await _detect(scratch, 2)
+async def test_pages_are_handed_to_the_detector_in_batches(scratch: Path, chapter_of):
+    _, _, predictor = await _detect(scratch, 2, chapter_of)
     assert predictor.batch_sizes == [2, 2, 2, 1]
 
 
-async def test_batch_counters_are_reported(scratch: Path):
-    client, _, _ = await _detect(scratch, 2)
+async def test_batch_counters_are_reported(scratch: Path, chapter_of):
+    client, _, _ = await _detect(scratch, 2, chapter_of)
     batches = [r["batches"] for r in client.reports if r.get("batches")]
     assert [(b.current, b.total) for b in batches] == [
         (0, 4),  # phase start
@@ -103,8 +121,10 @@ async def test_batch_counters_are_reported(scratch: Path):
     ]
 
 
-async def test_the_manifest_is_published_before_the_batch_is_announced(scratch: Path):
-    client, _, _ = await _detect(scratch, 2)
+async def test_the_manifest_is_published_before_the_batch_is_announced(
+    scratch: Path, chapter_of
+):
+    client, _, _ = await _detect(scratch, 2, chapter_of)
 
     # Pair each batch-completion report with the manifest a client could
     # have fetched at that instant.
@@ -119,8 +139,10 @@ async def test_the_manifest_is_published_before_the_batch_is_announced(scratch: 
         assert len(detected) >= min(done.current * 2, 7)
 
 
-async def test_every_intermediate_manifest_names_the_whole_chapter(scratch: Path):
-    client, _, _ = await _detect(scratch, 2)
+async def test_every_intermediate_manifest_names_the_whole_chapter(
+    scratch: Path, chapter_of
+):
+    client, _, _ = await _detect(scratch, 2, chapter_of)
     seen = [m for m in client.manifest_at_report if m]
     assert seen, "no manifest was published"
     for manifest in seen:
@@ -128,16 +150,16 @@ async def test_every_intermediate_manifest_names_the_whole_chapter(scratch: Path
         assert manifest["batch_size"] == 2
 
 
-async def test_the_final_manifest_is_complete(scratch: Path):
-    _, storage, _ = await _detect(scratch, 2)
+async def test_the_final_manifest_is_complete(scratch: Path, chapter_of):
+    _, storage, _ = await _detect(scratch, 2, chapter_of)
     manifest = json.loads(storage.blobs[keys.manifest_key("job1")])
     assert manifest["complete"] is True
     assert not any(p.get("pending") for p in manifest["pages"])
     assert len(manifest["pages"]) == 7
 
 
-async def test_a_batch_larger_than_the_chapter_is_one_batch(scratch: Path):
-    client, _, predictor = await _detect(scratch, 50)
+async def test_a_batch_larger_than_the_chapter_is_one_batch(scratch: Path, chapter_of):
+    client, _, predictor = await _detect(scratch, 50, chapter_of)
     assert predictor.batch_sizes == [7]
     batches = [r["batches"] for r in client.reports if r.get("batches")]
     assert [(b.current, b.total) for b in batches] == [(0, 1), (1, 1)]

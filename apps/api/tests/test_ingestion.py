@@ -113,7 +113,38 @@ class TestNegotiate:
             )
         )
         assert [p["name"] for p in stored["pages"]] == ["000.png", "001.png", "002.png"]
-        assert stored["needed"] == [p["hash"] for p in body["pages"]]
+        # No needed list: it would go stale the moment another job fills
+        # the cache, so the worker probes per page instead.
+        assert "needed" not in stored
+
+    def test_a_path_shaped_name_is_rejected_at_submit(
+        self, api_client: TestClient
+    ):
+        """The worker enforces this too, but there it reads as a server
+        fault (`internal`) minutes later. A client bug deserves a 422
+        now."""
+        body = submission(pages=2)
+        body["pages"][0]["name"] = "../escape.png"
+
+        r = api_client.post("/chapters", json=body)
+
+        assert r.status_code == 422
+        assert r.json()["detail"]["code"] == "invalid_page_names"
+        assert "../escape.png" in r.json()["detail"]["message"]
+
+    def test_stem_collisions_are_rejected_at_submit(
+        self, api_client: TestClient
+    ):
+        """001.jpg and 001.png are distinct names that collide on one
+        prediction file."""
+        body = submission(pages=2)
+        body["pages"][0]["name"] = "001.jpg"
+        body["pages"][1]["name"] = "001.png"
+
+        r = api_client.post("/chapters", json=body)
+
+        assert r.status_code == 422
+        assert r.json()["detail"]["code"] == "invalid_page_names"
 
     def test_a_malformed_hash_is_rejected(self, api_client: TestClient):
         """The hash is a storage key, so its shape is not negotiable."""
@@ -549,6 +580,29 @@ class TestResumeOnReturn:
         self._dropped_mid_chapter(api_client, body)
 
         assert api_client.post("/chapters", json=body).json()["needed_pages"] == []
+
+    def test_swept_uploads_are_recollected_not_looped(
+        self, api_client: TestClient
+    ):
+        """If an external sweep took uploads/, blind resumption would
+        fail `interrupted` on every resubmission forever. The resume
+        branch re-checks what is answerable and collects the rest."""
+        body = submission(pages=2)
+        job_id = self._dropped_mid_chapter(api_client, body)
+        api_client.app.state.registry.storage.delete_prefix(
+            keys.upload_prefix(job_id)
+        )
+
+        r = api_client.post("/chapters", json=body)
+
+        assert r.status_code == 200
+        assert r.json()["status"]["state"] == "downloading"
+        assert r.json()["status"]["error"] is None
+        assert set(r.json()["needed_pages"]) == {p["hash"] for p in body["pages"]}
+
+        # Completing the re-collection queues the job as usual.
+        upload(api_client, job_id, 0)
+        assert upload(api_client, job_id, 1).json()["state"] == "queued"
 
     def test_the_work_already_done_is_not_deleted(self, api_client: TestClient):
         """The whole point. `delete_prefix` is what this path avoids."""

@@ -27,12 +27,19 @@ depends on how reliably we can extract panels + text regions from a page.
 
 ```
 src/svr/
-  download/    # Typed source errors (the scrapers they served are gone)
+  core/        # Torch-free schema, reading order, geometry, paths
+  detect/      # Detector backends behind one Predictor protocol
   labels/      # Ground-truth schema + LabelMe <-> internal converters
   eval/        # IoU / precision / recall / mAP metrics + CLI
+  reader/      # Manifest builder + the standalone `svr-reader serve` CLI
 data/          # Raw pages, labels, predictions  (gitignored)
 tests/
 ```
+
+`src/svr/download/` used to sit in this list. It is gone: the scrapers were
+deleted with the pivot to user-supplied content, and the typed source errors
+that outlived them by one increment went when the worker's assembly stage
+replaced their last caller. Nothing in this repo fetches third-party content.
 
 ## Setup
 

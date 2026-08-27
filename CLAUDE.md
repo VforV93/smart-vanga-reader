@@ -12,8 +12,8 @@ FastAPI service (`apps/api`, package `svr_api`), an ML worker (`apps/worker`, pa
 ```bash
 make dev                                        # api (:8000) + worker + web (:5173)
 .venv/bin/python -m pytest tests -q             # svr suite (~95 tests, torch-free, fast)
-.venv/bin/python -m pytest apps/api/tests -q    # API suite (~234 tests, torch-free)
-.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~77 tests)
+.venv/bin/python -m pytest apps/api/tests -q    # API suite (~237 tests, torch-free)
+.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~93 tests)
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
 git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint changed files
@@ -42,7 +42,7 @@ temporary shape to be worked around: a service that reproduces content on a user
 instruction is making that reproduction itself and forfeits the hosting safe
 harbours, which is why the pivot happened. **Do not re-add server-side fetching of a
 user-named URL** — not as a convenience, not behind a flag, not "just for dev".
-Four things follow that are easy to misread:
+Six things follow that are easy to misread:
    - **The page hash is the whole protocol.** Job identity is content-based
      (`chapter_id_for` over the ordered page hashes, `jobs/ids.py`), the cross-user
      prediction cache is keyed by page hash, and an upload's body is re-hashed
@@ -54,16 +54,35 @@ Four things follow that are easy to misread:
      `CLAIMED_STATES` (only `detecting` is) — no worker owns a job in it, so
      `reap_stale` must not touch it, and `registry.abandon_idle_uploads` fails it as
      `abandoned` instead when the submitter goes quiet.
-   - **The pipeline's first stage (`_do_download`) still raises**, but it is now the
-     unwritten *assembly* stage: read `pages.json`, pull the uploads and the cached
-     predictions into scratch. It is a deliberate loud failure, not a stub to fill
-     with a downloader.
+   - **The pipeline's first stage assembles, it does not fetch.** `_fetch_pages`
+     reads `jobs/{id}/pages.json` and puts one answer per page into scratch: the
+     cross-user prediction cache first, `uploads/{id}/` second, and
+     `MissingPagesError` → `failed(interrupted)` if neither has it (retryable, so
+     the uploads are kept and the re-submission asks only for what is gone). A page
+     answered from the cache is never pulled and never detected. Fresh jobs and
+     continuations run this same stage — `_restore_scratch` is gone — and resume
+     works because every new prediction is mirrored into the cache as its batch
+     completes, so re-assembling a half-detected chapter finds its earlier batches
+     sitting there. The worker therefore **never reports `downloading`**: assembly
+     is a message over `queued`, then straight to `detecting`.
+   - **Page names in one submission must be unique by stem.** A page's name is its
+     filename in scratch, the stem its prediction is stored under, and the key the
+     manifest looks that prediction up by, so `001.jpg` alongside `001.png` is a
+     page that stays pending for the life of the chapter. `_page_specs` rejects the
+     job as `internal` naming both offenders, and also rejects anything that is not
+     a plain basename. This is a contract the client has to meet, not something the
+     worker can repair.
+   - **Nothing writes `jobs/{id}/pages/` any more.** The client renders the chapter
+     from its own copy of the archive, so a job created after the pivot publishes no
+     page images at all; `GET /chapters/{id}/pages/{file}` and the
+     `_restore_legacy_chapter` path exist for pre-pivot jobs still in the bucket.
    - **`needed_pages` is a cache answer, not a diff of what you sent.** A page is
      unneeded if its prediction is already in `preds/{detector}/{revision}/` or its
      bytes are already uploaded against this job, so an empty list queues the job
      immediately and a reopened tab can finish an interrupted upload.
 
-   See §4.1, §4.9, §4.10 and the pivot row in §7 of `docs/webapp-architecture.md`.
+   See §4.1, §4.5, §4.8, §4.9, §4.10 and the pivot rows in §7 of
+   `docs/webapp-architecture.md`.
 
 1. **`svr.core` is torch-free** (schema, order, geometry, paths). CI installs with no
    extras and imports it. Device/dtype helpers live in `svr.detect.device` for this reason.
@@ -80,8 +99,12 @@ Four things follow that are easy to misread:
    `ValkeyQueue` replaces it.
 2c. **The status response is the only channel to a running job** — nothing can push to a
    worker. It answers with a `WorkerDirective` (`status` + `action`), and the pipeline
-   obeys it at two stage boundaries only, after the download and after each detection
-   batch (`raise_for_directive`). Per-page heartbeats deliberately ignore it: they fire
+   obeys it at two stage boundaries only, at the *start* of assembly and after each
+   detection batch (`raise_for_directive`). Assembly checks on the way in rather than
+   on the way out because it now costs seconds rather than minutes: there is no point
+   assembling a chapter to find out afterwards that nobody wants it. That check used
+   to sit after the download, when the stage was the expensive one.
+   Per-page heartbeats deliberately ignore it: they fire
    from a detector thread, and raising there lands inside model code. Two actions matter —
    `stop` when nobody is waiting for the chapter (§4.16 of the design doc) and `hand_off`
    when a fresh submission outranks it (§4.17). Presence is tracked in memory by
@@ -89,9 +112,13 @@ Four things follow that are easy to misread:
    present on its own, which is why **both** the status card and the reader hold a stream.
 2d. **The queue has two lanes.** Fresh submissions outrank continuations, because what a
    reader waits for is the *first* detection batch. A continuation carries
-   `QueuedJob.resume=True` and no cursor — the worker rebuilds scratch from storage and
-   counts the leading batches whose predictions are already there. That makes storage the
-   durable record, so a dropped or restart-orphaned chapter resumes instead of rebuilding.
+   `QueuedJob.resume=True` and no cursor — it re-runs the same assembly a fresh job
+   does and counts the leading batches whose predictions came back with the pages
+   (`_completed_batches`). What makes that work is the prediction cache: each batch's
+   output is written there as the batch completes, so storage is the durable record and
+   a dropped or restart-orphaned chapter resumes instead of rebuilding. `resume` changes
+   nothing but the message shown while scratch is rebuilt, which is why running a
+   continuation twice is harmless.
    Anything reading `queue.depth()` for abuse protection wants `fresh_depth()` instead.
 3. Detectors implement the `Predictor` Protocol (`src/svr/detect/base.py`); prediction
    serialization goes only through `svr/detect/io.py`; the training-time eval hook
@@ -114,7 +141,11 @@ Four things follow that are easy to misread:
    shared via `svr_api.config.StorageSettings`, which the worker inherits — including
    `SVR_DETECTOR`/`SVR_MODEL_REVISION`, shared because they name the prediction-cache
    namespace both processes must agree on (§4.13); the knobs for *loading* the model
-   stay worker-only. `apps/api/openapi.json` is gitignored — always regenerate.
+   stay worker-only. The namespace is always the *configured* pair, never
+   `ModelInfo.revision` — that reports the checkpoint actually loaded and is
+   `"unknown"` for a stock `magi_v2`, so filing predictions under it would put them
+   somewhere the API never probes and the cache would silently never hit.
+   `apps/api/openapi.json` is gitignored — always regenerate.
 7. No `Path(__file__).parents[N]` chains — use `svr.core.paths` or an `SVR_` env var.
 8. The design doc is `docs/webapp-architecture.md`; API code cites its § numbers inline.
    Deployment lives in `docs/deployment.md` + `.do/app.yaml`. **`.do/app.yaml` is

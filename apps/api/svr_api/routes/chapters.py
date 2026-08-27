@@ -145,6 +145,24 @@ async def create_chapter(
             },
         )
 
+    # The same rules the worker's assembly enforces, checked here so a
+    # client bug is a 422 at submit instead of an `internal` failure
+    # minutes later on the worker: names are plain basenames, unique by
+    # stem (predictions are keyed by stem, so 001.jpg and 001.png would
+    # collide on one file).
+    bad = _invalid_page_names(p.name for p in payload.pages)
+    if bad:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_page_names",
+                "message": (
+                    "Page names must be unique plain filenames; offending: "
+                    + ", ".join(repr(n) for n in bad[:5])
+                ),
+            },
+        )
+
     hashes = [p.hash for p in payload.pages]
     job_id = chapter_id_for(hashes)
 
@@ -160,12 +178,40 @@ async def create_chapter(
         if existing is not None and not await _is_reusable(registry, existing):
             if await _has_manifest(registry, job_id):
                 # Half a chapter is still most of a chapter. A published
-                # manifest means the pages are in storage and some batches
-                # are detected, so throwing it away would re-upload and
-                # re-panel work that is sitting right there — and the
-                # delete_prefix that does the throwing away is a network
-                # round-trip per object, inside this lock, blocking every
-                # other submission behind it.
+                # manifest means some batches are detected, so throwing
+                # it away would re-upload and re-panel work that is
+                # sitting right there — and the delete_prefix that does
+                # the throwing away is a network round-trip per object,
+                # inside this lock, blocking every other submission
+                # behind it.
+                needed = await _needed_pages(
+                    registry.storage, settings, job_id, hashes
+                )
+                if needed:
+                    # The uploads this continuation would assemble from
+                    # are gone (an external sweep — retryable failures
+                    # keep them). Re-queueing anyway would fail
+                    # `interrupted` on a loop no resubmission escapes,
+                    # so collect the missing pages first; the last PUT
+                    # enqueues as usual.
+                    logger.warning(
+                        "chapters.resume_missing_uploads",
+                        job_id=job_id,
+                        missing=len(needed),
+                    )
+                    registry.expect_uploads(job_id, needed)
+                    status = await registry.update(
+                        job_id,
+                        state=JobState.downloading,
+                        message=(
+                            f"Waiting for {len(needed)} of {len(hashes)} pages…"
+                        ),
+                        error=None,
+                    )
+                    response.status_code = 200
+                    return ChapterSubmitResponse(
+                        status=status, needed_pages=needed
+                    )
                 logger.info("chapters.resuming", job_id=job_id)
                 status = await registry.resume(job_id)
                 # Low lane: this chapter is already openable, so a
@@ -215,9 +261,7 @@ async def create_chapter(
         await asyncio.to_thread(
             registry.storage.put_bytes,
             keys.pages_manifest_key(job_id),
-            PageManifest(
-                chapter=payload.chapter, pages=payload.pages, needed=needed
-            )
+            PageManifest(chapter=payload.chapter, pages=payload.pages)
             .model_dump_json(indent=2)
             .encode(),
             "application/json",
@@ -325,6 +369,26 @@ async def upload_page(
         await queue.put(QueuedJob(job_id=job_id))
 
     return status
+
+
+def _invalid_page_names(names) -> list[str]:
+    """Names that break the assembly contract, in submission order.
+
+    A name must be its own basename (no separators, no ``.``/``..``) and
+    unique by stem across the chapter. Mirrors the worker's checks so
+    the two ends of the contract cannot drift silently apart.
+    """
+    bad: list[str] = []
+    seen_stems: set[str] = set()
+    for name in names:
+        if name in {"", ".", ".."} or PurePosixPath(name).name != name:
+            bad.append(name)
+            continue
+        stem = PurePosixPath(name).stem
+        if stem in seen_stems:
+            bad.append(name)
+        seen_stems.add(stem)
+    return bad
 
 
 async def _needed_pages(

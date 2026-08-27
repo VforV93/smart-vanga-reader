@@ -109,6 +109,12 @@ class JobProgress(BaseModel):
     total: int
 
 
+# The first five are legacy-only: no live path emits them since the
+# pivot (the connectors that raised them are gone, and detector crashes
+# land as `internal`). They stay in the Literal because stored
+# status.json files carry them, and the registry treats an unparseable
+# status as an absent job — removing a member would silently discard
+# every chapter that ever failed with it.
 ErrorCode = Literal[
     "invalid_url",
     "source_unreachable",
@@ -211,12 +217,10 @@ class PageManifest(BaseModel):
 
     chapter: ChapterMeta
     pages: list[PageRef]
-    # The hashes the client was asked to upload, i.e. those not already
-    # in the prediction cache when the job was negotiated. Kept because
-    # it is the difference between "this page came from a stranger's
-    # cached prediction" and "this page's bytes are in uploads/", which
-    # the worker needs and cannot re-derive once the cache has moved on.
-    needed: list[str]
+    # Deliberately NOT persisted: the negotiate-time needed_pages answer.
+    # It goes stale the moment anyone else's job fills the cache, and on
+    # a resume it would miss the predictions the first run cached — the
+    # worker probes the cache per page instead, which is always current.
 
 
 # ── Worker protocol (internal; not part of the browser-facing API) ───────

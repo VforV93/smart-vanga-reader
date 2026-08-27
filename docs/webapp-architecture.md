@@ -18,7 +18,7 @@ rediscover.
 ### Goals
 
 - Single-page web app: submit a chapter, watch a live progress card, then read it in the existing panel-aware reader. Until 2026-08-27 this goal read "paste a MangaKatana chapter URL". The *shape* of the flow survived the pivot; where the pages come from did not.
-- Reuse the existing Python `svr` pipeline as-is (`svr.detect.magi_v2`, `svr.reader.manifest`). The pipeline's first stage is a gap: the site connectors under `svr.download` went with the pivot, and the assembly stage that replaces them is not written (§6.1, §4.5). What survives there is source-agnostic and still useful — `fetch.py`'s paced concurrent image fetching and `base.py`'s typed `SourceError` hierarchy, which is what lets the runner map a failure onto a `JobError.code` without parsing strings.
+- Reuse the existing Python `svr` pipeline as-is (`svr.detect.magi_v2`, `svr.reader.manifest`). The pipeline's first stage is no longer part of `svr` at all: `svr.download` is deleted outright, and what replaces it is an *assembly* stage local to the worker that reads the browser's uploads and the prediction cache out of storage (§6.1, §4.5). The package survived the connectors' deletion by one increment, holding `fetch.py`'s paced concurrent image fetching and `base.py`'s typed `SourceError` hierarchy; both went when assembly landed, because the last caller of the error ladder went with them and there is no remote host left to pace. The discipline behind `SourceError` is still the right one and is recorded in §6.1 — a stage that can fail in distinguishable ways should raise named exceptions the runner maps onto `JobError.code` rather than parsing strings. Assembly has exactly one such failure so far (`MissingPagesError`), so it defines it locally.
 - Reuse the existing `web/reader.{html,css,js}` viewer with **no port**, mounted via `<iframe>`.
 - Deterministic job IDs so submitting the same chapter twice is a cache hit. The ID is a content hash of the chapter's ordered pages (§4.9), so the dedupe works across users and across differently-packed archives of the same pages.
 - Real-time progress via Server-Sent Events, with human-readable messages the server owns.
@@ -87,7 +87,7 @@ rediscover.
                                      │ push status
                      ┌───────────────┴────────────────────────┐
                      │  apps/worker  (no HTTP ingress)        │
-                     │   1. assemble pages — gap, see §4.5    │
+                     │   1. assemble  (uploads + pred cache)  │
                      │   2. detect    (svr.detect.*)          │
                      │   3. manifest  (svr.reader.*)          │
                      │   weights fetched from object storage  │
@@ -97,9 +97,11 @@ rediscover.
                      │  Storage  (Spaces, or local disk)      │
                      │    {prefix}jobs/{jobId}/status.json    │
                      │                        pages.json      │
-                     │                        pages/*.jpg     │
                      │                        preds/*.json    │
                      │                        manifest.json   │
+                     │                        pages/*.jpg     │
+                     │                          ↳ pre-pivot   │
+                     │                            jobs only   │
                      │    {prefix}uploads/{jobId}/{pageHash}  │
                      │    {prefix}preds/{detector}/{rev}/…    │
                      │    models/{detector}/{revision}/…      │
@@ -175,7 +177,7 @@ smart-vanga-reader/
 │           └── reader/          # symlink or copy of ../../web (the vanilla reader)
 │
 ├── src/svr/                    # ← EXISTING, unchanged in this phase
-│   ├── download/               # connectors RETIRED (§6.1); base.py + fetch.py stay
+│   ├── download/               # DELETED entirely (§6.1) — nothing fetches
 │   ├── detect/
 │   ├── reader/                 # ← cli.py updated: new _WEB_DIR path (§6.3)
 │   └── ...
@@ -193,8 +195,10 @@ smart-vanga-reader/
 └── Makefile                    # dev orchestration (see §6.2)
 ```
 
-> **What the pivot removed from this tree.** `svr/download/mangakatana/` and
-> `svr/download/mangaplus/` (connectors and browse scrapers),
+> **What the pivot removed from this tree.** `svr/download/` in its entirety —
+> `mangakatana/` and `mangaplus/` (connectors and browse scrapers) first, then
+> `base.py` and `fetch.py` when the assembly stage landed and took the last
+> caller of the typed-error ladder with it (§6.1) — plus
 > `svr_api/routes/search.py`, `svr_api/catalog.py` and the browse/catalog
 > response models in `svr_api/schemas.py` (§4.1, §4.2), `scripts/build_catalog.py`,
 > and the search UI under `apps/web/src/`.
@@ -225,6 +229,8 @@ smart-vanga-reader/
 Deliberately omitted: delete-chapter, retry-endpoint. Retry is implicit: re-submitting a `failed` job either replays the cached failure or rebuilds it, depending on whether anything was ever decided about the chapter (see §4.9).
 
 **Ingestion is a negotiation, then an upload.** `POST /chapters` carries no image bytes. It takes the ordered page list — `{hash, name, width, height}` per page, the hash being the client-computed SHA-256 of that page's raw bytes — plus the chapter's labels, and answers `ChapterSubmitResponse{status, needed_pages}`: `202` for a job it just created, `200` for one that already existed (a cache hit, one in flight, or a half-panelled chapter picked back up, §4.9). `needed_pages` is the subset of the submitted hashes whose bytes the server does not already hold: neither a prediction in the cross-user cache `preds/{detector}/{revision}/` nor an upload already sitting against this job. The client `PUT`s exactly those and nothing else. The last needed page to land moves the job to `queued` and enqueues it exactly once; a submission whose `needed_pages` comes back empty is answerable from cache and is enqueued immediately.
+
+**Page names are a contract the client has to meet.** Each `PageRef.name` must be a plain basename, and the names in one submission must be distinct *by stem*: `001.jpg` alongside `001.png` is refused. A page's name is its filename in the worker's scratch directory, the stem its prediction is stored under, and the key the manifest looks that prediction up by, so two pages that collide on it are two pages the manifest cannot tell apart and one of them would sit `pending` for the life of the chapter. There is no safe repair — renaming would hand the client back a manifest naming a page it never sent — so the contract is enforced twice: the negotiation refuses the submission with a `422 invalid_page_names` naming the offenders, and `_page_specs` re-checks in the worker (as `internal`, with both names in `error.log`, §4.5) so the two ends cannot drift apart silently. The same check is what stops a name escaping the job's scratch directory, which is why it is a rejection rather than a sanitisation.
 
 **The page hash is in the path because the server checks it.** Every uploaded body is re-hashed and a mismatch is refused with `400 hash_mismatch`. That is the cache-poisoning defence, and it is what makes a *shared* prediction cache safe: predictions are keyed by page hash and read by everyone, so bytes accepted under a hash they do not have would hand somebody else's chapter an answer computed from this one. The upload is idempotent — re-sending a page that already landed is a no-op that returns the current status — which is what lets a client retry a request whose response it never saw. It is deliberately **not** rate limited: one chapter is one submission and hundreds of uploads, so a per-request budget here would throttle the very clients the submission limiter already counted once (§4.13).
 
@@ -270,11 +276,24 @@ Lives in `apps/api/svr_api/schemas.py`. These are the wire contract — the fron
 > an unconstrained string would let a submission name any object under
 > `uploads/` or `preds/`.
 >
-> **The URL-shaped error codes are still declared and still unreachable.**
-> `invalid_url`, `source_unreachable`, `chapter_not_found` and `download_failed`
-> name failures of a fetch that no longer happens, and no path produces any of
-> them. Removing them is a wire-contract change that buys nothing; they are
-> also the vocabulary a stored pre-pivot `status.json` may still use.
+> **Half the declared error codes are unreachable.** `invalid_url`,
+> `source_unreachable`, `chapter_not_found` and `download_failed` name failures
+> of a fetch that no longer happens, and no path produces any of them. Removing
+> them is a wire-contract change that buys nothing; they are also the vocabulary
+> a stored pre-pivot `status.json` may still use. `detect_failed` is unreachable
+> for a different reason and should not be lumped in with them: a detector crash
+> propagates to `run_job`'s general handler and lands as `internal`, and the code
+> is held in reserve for the finer-grained classification that would distinguish
+> the two. What a live job can actually carry today is `internal`, `interrupted`
+> or `abandoned`.
+>
+> **`PageManifest` has no `needed` field, and that is a decision.** It briefly
+> persisted the negotiate-time `needed_pages` answer so the worker could tell
+> "this page came from a stranger's cached prediction" from "this page's bytes
+> are in `uploads/`". That answer goes stale the moment anyone else's job fills
+> the cache, and on a resume it would miss the predictions the job's own first
+> run cached — so the worker probes the cache per page instead (§4.5), one extra
+> round-trip for an answer that is always current.
 
 ```python
 from enum import Enum
@@ -391,10 +410,10 @@ class Manifest(BaseModel):
 > so `CLAIMED_STATES` is just `{detecting}`, the stale-job reaper skips it, and a
 > submitter who stops uploading is failed as `abandoned` by
 > `registry.abandon_idle_uploads` rather than as `interrupted` by the reaper
-> (§4.11, §4.16). One edge is still dead: the worker's assembly stage is not
-> written, so a *fresh* job that reaches a worker fails `internal` from `queued`
-> before it ever reports `detecting` (§4.5). Continuations traverse the graph in
-> full.
+> (§4.11, §4.16). Every edge below is live: the assembly stage landed, and a
+> fresh job traverses the graph in full. Note that **no worker ever sets
+> `downloading`** — assembly runs as a message over `queued` and the next state a
+> worker reports is `detecting` (§4.5). The state is the API's alone.
 
 ```
                       ┌─────────────┐   submitter stops uploading
@@ -402,13 +421,16 @@ POST, pages needed ─► │ downloading │ ───────────�
                       └──────┬──────┘
                              │  last needed page uploaded
                              ▼
-                      ┌──────────┐   nobody waiting, at claim
-POST, all cached ───► │  queued  │ ───────────────────────────► failed(abandoned)
+                      ┌──────────┐   nobody waiting, at claim or
+POST, all cached ───► │  queued  │ ───at the start of assembly─► failed(abandoned)
                       └────┬─────┘
-                           │  claimed by a worker
+                           │           a page has neither a cached
+                           ├──prediction nor uploaded bytes──► failed(interrupted)
+                           │
+                           │  assembled; detection begins
                            ▼
-                      ┌───────────┐   assembly or detect fails
-                      │           │ ─────────────────────────► failed
+                      ┌───────────┐   detection fails
+                      │           │ ─────────────────────────► failed(internal)
                       │           │
                       │           │   nobody waiting, mid-run
                       │ detecting │ ─────────────────────────► failed(abandoned)
@@ -429,6 +451,7 @@ Two things about this that the original design did not have:
 
 * **`failed` is no longer always terminal in practice.** It still is as a *state* — the SSE stream closes, `finished_at` is set — but a failure in `RETRYABLE_ERROR_CODES` (`abandoned`, `interrupted`) can be brought back to `detecting` by `registry.resume()`, keeping everything already panelled. Only a chapter that never published a manifest is rebuilt from scratch (§4.9, §4.17).
 * **`detecting` does not imply "a worker is running this".** A chapter that handed its remaining batches back sits in `detecting` while its continuation waits in the queue with no owner. That is why the stale-job reaper has to be told what is queued (§4.11).
+* **`queued` covers assembly, so it does not imply "not yet claimed" either.** The worker reports assembly as a message with no state change, so a job being assembled is `queued` with a worker already on it. No new state was introduced for the phase, which reads oddly next to the old `downloading` until you notice the asymmetry: that state named minutes of fetching a chapter over the public internet, and this one names seconds of reading objects out of the same region. The consequence worth holding on to is that both terminal outcomes of assembly — `abandoned` at its start, `interrupted` when a page has no answer anywhere — leave `queued`, not `detecting`.
 
 State transitions are the **only** thing that emits SSE events (see §4.7). Progress updates within a state (e.g. detection page 3/24) also emit events, throttled.
 
@@ -448,12 +471,19 @@ Consequences, all of which the rest of the doc depends on:
   reader as soon as `batches.current >= 1`. `ready` still means "every
   page panelled" and remains the terminal state — nothing about the
   state machine above changed.
-* **A manifest names every page from the start.** The all-pending
-  manifest goes up as soon as the download finishes, so the reader knows
-  the chapter's real length immediately. Pages not yet detected carry
+* **Every manifest names every page, including the first.** The first
+  one is published after batch one — there is no earlier all-pending
+  publish, and this bullet used to claim one went up "as soon as the
+  download finishes", which was never what the code did. What the
+  property buys is unchanged and is the reason it is worth stating: the
+  reader learns the chapter's real length from the first manifest it can
+  fetch rather than watching it grow. Pages not yet detected carry
   `pending: true` with their true dimensions and no panels; the reader
-  draws the page art blurred behind a spinner rather than treating a
-  panel-less page as filler.
+  blurs the page art behind a spinner rather than treating a panel-less
+  page as filler.
+  The dimensions come from the submitted page list (§4.1), so a page
+  whose image the worker never touched — one answered from the
+  prediction cache — is still described exactly.
 * **`GET /chapters/{id}/manifest` gates on publication, not on state**
   (§4.7). It serves an incomplete manifest with `Cache-Control:
   no-store`, since the reader re-fetches the same URL on a timer until
@@ -521,40 +551,87 @@ class JobRegistry:
 
 ### 4.5 Pipeline runner
 
-> **Moved.** This now lives in `apps/worker/svr_worker/pipeline.py`. The stages are
-> unchanged; progress is pushed to the API over HTTP instead of mutating a registry in
-> the same process, and the single-slot semaphore is replaced by `SVR_WORKER_CONCURRENCY`.
+> **Moved.** This now lives in `apps/worker/svr_worker/pipeline.py`. Progress is
+> pushed to the API over HTTP instead of mutating a registry in the same process,
+> and the single-slot semaphore is replaced by `SVR_WORKER_CONCURRENCY`. Stages 2
+> and 3 are as sketched below; stage 1 is not, and the rest of this callout is
+> about that. The sketch's typed-exception ladder went with the connectors that
+> raised it: `run_job` now catches `MissingPagesError` as `interrupted` and
+> everything else as `internal`, uploading the traceback to the job's
+> `error.log`. `svr_worker/pipeline.py` is the authority.
 >
-> **And it can now stop early, or start in the middle.** `run_job` takes a
-> `resume` flag: a continuation skips the download entirely and rebuilds
-> its working directory from storage (`_restore_scratch`), deriving how
-> far it got from the predictions already there. It also obeys the API's
-> answer to each status report at two stage boundaries — after the
-> download and after each detection batch — unwinding via
-> `JobAbandonedError` or `JobHandedOffError` (§4.16, §4.17). Neither is a
-> failure, so neither reports one. The per-page heartbeats deliberately
-> ignore that answer: they fire from a detector thread, and raising there
-> would land inside model code mid-forward-pass.
+> **Stage 1 is assembly, and it fetches nothing.** `_fetch_pages` replaced
+> `_do_download`, which had spent one increment as a bare `raise` after the
+> connectors were deleted (§6.1). It reads `jobs/{id}/pages.json` — the
+> submission as persisted, and the only record of the chapter's page order and
+> filenames, since uploads are keyed by content hash and a hash is orderless —
+> and puts exactly one answer per page into scratch:
 >
-> **Stage 1 is a hole, and it is now an *assembly* hole rather than a download
-> one.** `svr.download.mangakatana` and `svr.download.mangaplus`, which the
-> `# ── 1. Download ──` block below called into, were deleted on 2026-08-27
-> (§6.1). `_do_download` is still there and does nothing but raise a bare
-> `RuntimeError`, which lands as `internal` with a traceback in `error.log`.
-> What belongs in its place is the stage that reads `jobs/{id}/pages.json`,
-> pulls the client's uploads out of `uploads/{id}/` together with whatever the
-> prediction cache already answers, and publishes them as the job's page images
-> (§4.1, §4.9). Until that is written, a fresh job that reaches a worker fails
-> loudly rather than producing a quietly empty chapter, which is the useful
-> outcome of the two. Keeping the function keeps the pipeline's shape legible
-> meanwhile.
+> * the **cross-user prediction cache** first (`preds/{detector}/{revision}/`,
+>   §4.9). A hit answers the page outright: no image is pulled and the page is
+>   never detected. The cache is probed per page rather than trusting the
+>   `needed_pages` answer given at submit time, because that answer goes stale —
+>   somebody else's chapter can have panelled the same page in between, and on a
+>   resume it would miss what this job's own first run cached.
+> * the job's own **uploads** (`uploads/{id}/{page_hash}`) otherwise.
+> * a page with neither fails `MissingPagesError` → `failed(interrupted)`. That
+>   is retryable and deliberately not a verdict on the chapter: nothing was
+>   decided about it, and re-submitting re-negotiates the page list, asks the
+>   client for exactly what is missing and runs it properly (§4.9).
 >
-> **Continuations still run end to end**, which is the reason this is survivable
-> at all. `resume=True` never touched stage 1: a continuation rebuilds its pages
-> from storage (`_restore_scratch`, §4.17) and goes straight to detection. So a
-> chapter already in the bucket still detects, republishes and reads exactly as
-> described. Stages 2 and 3 are untouched and are what the assembly stage will
-> hand its pages to.
+> Pulls run at `SVR_DOWNLOAD_CONCURRENCY` at a time. Every pull is allowed to
+> settle before a failure is surfaced, because `run_job` deletes scratch on its
+> way out and doing that underneath a thread still writing into it turns one
+> clear failure into two confusing ones.
+>
+> **Fresh and continuation converged on one stage.** `_restore_scratch` is gone:
+> a continuation runs the same assembly a fresh job does. What makes that work
+> is that each batch's predictions are written to the *cache* as well as to the
+> job's own `preds/` as the batch completes, so re-assembling a half-detected
+> chapter finds its earlier batches sitting in the cache and `_completed_batches`
+> counts them exactly as before. `resume` therefore carries no information the
+> pipeline needs — it only changes the message shown while scratch is rebuilt —
+> which is what makes running a continuation twice harmless. The one exception is
+> a chapter that predates the upload flow and has no page list to read;
+> `_restore_legacy_chapter` keeps the old wholesale-prefix restore for exactly
+> those, and they are the only jobs that still have images under
+> `jobs/{id}/pages/` (§4.8).
+>
+> **A cached page still belongs to its batch.** Pages assembly already answered
+> stay part of the batch they fall in, because they are part of the chapter's
+> shape and its progress counters; they are simply not predicted again, and a
+> batch with nothing left to do skips the predict call altogether. The case to
+> watch is the whole chapter coming back cached: there is then no batch loop to
+> publish anything, and the manifest still has to go up, because it is the
+> artifact that makes the chapter readable and a `ready` job without one is
+> discarded as stale the next time anyone asks for it (§4.9). That path is
+> published explicitly for exactly this reason.
+>
+> **No worker ever reports `downloading`.** Assembly announces itself as a
+> message over `queued` and the next state reported is `detecting`. The state
+> still exists and still means "the pages are being collected", but it is the
+> API's, set while the browser is uploading (§4.3).
+>
+> **It can also stop early.** `run_job` obeys the API's answer to a status
+> report at two stage boundaries — the *start* of assembly, and after each
+> detection batch — unwinding via `JobAbandonedError` or `JobHandedOffError`
+> (§4.16, §4.17). Neither is a failure, so neither reports one. The check used
+> to sit *after* the download, which was right while that stage cost minutes:
+> the question then was whether the reader was still there after a long fetch.
+> Assembly costs seconds, so the useful question moved to the front — there is
+> no point assembling a chapter to discover afterwards that nobody wants it. The
+> per-page heartbeats still deliberately ignore that answer: they fire from a
+> detector thread, and raising there would land inside model code
+> mid-forward-pass.
+>
+> **`uploads/{id}/` is deleted here, and only here.** It holds the only copies of
+> the user's page bytes and exists only to be detected, so the pipeline drops it
+> on `ready` and on a failure nobody will retry, and keeps it on a hand-off (the
+> continuation still needs the pages it has not reached), on `abandoned` and on
+> `interrupted` (both are re-submittable, and the re-submission's `needed_pages`
+> skips whatever bytes are still there). The delete is best-effort and runs
+> *after* the terminal report, never before: a delete that fails must not be the
+> reason a finished chapter is reported as broken. See §4.8.
 
 
 ```python
@@ -613,7 +690,7 @@ async def run_pipeline(job_id: str, source_url: str,
                               message="Something went wrong.")
 ```
 
-**Why `asyncio.to_thread`:** all three pipeline stages are blocking (network I/O in `curl_cffi`, PyTorch inference, filesystem work). We don't want them to freeze the event loop and stall SSE writes to other clients.
+**Why `asyncio.to_thread`:** all three pipeline stages are blocking (object-storage round-trips, PyTorch inference, filesystem work). We don't want them to freeze the event loop and stall SSE writes to other clients. The first item read "network I/O in `curl_cffi`" while stage 1 fetched from an upstream site; the blocking calls are now `Storage` reads and writes, but the reason to keep them off the loop is the same one.
 
 **Why not multiprocessing:** the Magi model would have to be re-loaded per process. It's ~1 GB+ and takes seconds to load. Thread-based is fine because the GIL is released during PyTorch ops.
 
@@ -691,8 +768,8 @@ jobs/{jobId}/
 ├── status.json      # persisted JobStatus (includes all metadata from §4.15)
 ├── error.log        # full traceback if state=failed; absent otherwise
 ├── pages.json       # the submission's ordered page list: name, hash, dims (§4.9)
-├── pages/           # per-job page images, served at GET /chapters/{id}/pages/{file}
-│                   # (written by assembly, §4.5 — not written by anything today)
+├── pages/           # PRE-PIVOT JOBS ONLY — page images fetched server-side
+│                   # before 2026-08-27. Nothing writes this any more.
 │   ├── 001.webp
 │   └── ...
 ├── preds/           # magi outputs for this job (kept for debugging)
@@ -701,18 +778,47 @@ jobs/{jobId}/
 └── manifest.json    # served at /chapters/{id}/manifest with pages_base rewritten
 
 uploads/{jobId}/{page_hash}                    # page bytes as PUT by the client;
-                                               # the only copies until assembly
+                                               # the server's only copies, ever
 preds/{detector}/{revision}/{page_hash}.json   # cross-user prediction cache
 ```
 
-The two roots outside `jobs/` are the pivot's storage story in miniature.
+**`pages/` is settled, and the answer is "legacy only".** This entry was an open
+question for one increment: the assembly stage might have re-published the
+client's uploads as per-job page images, which would have kept
+`GET /chapters/{id}/pages/{file}` meaningful and the reader unchanged. It does
+not. The pipeline is built against a client that already holds the archive it
+submitted and renders the chapter from that copy, so the worker writes no page
+images at all. What remains under `jobs/{id}/pages/` is chapters created before
+the pivot, whose pages were fetched server-side; the page route and
+`_restore_legacy_chapter` (§4.5) exist for them and for nothing else. Nothing
+under `jobs/` can be assumed to contain source images.
+
+One consequence is live and needs the frontend's half to land (§5.3): the
+manifest endpoint still rewrites `pages_base` to `/chapters/{id}/pages` for
+every job it serves, so a post-pivot manifest handed to the reader as-is points
+every page at a route that will 404. The rewrite is right for a pre-pivot
+chapter and the reader has to supply its own base for anything newer.
+
 `uploads/` holds the page bytes the client sent, written by
-`PUT /chapters/{id}/pages/{hash}` before the job is queued and read back by the
-assembly stage. It is meant to be transient — deleted on any terminal outcome,
-kept across a hand-off so a continuation still finds its pages — but **nothing
-deletes it yet**: the sweep belongs with the assembly stage (§4.5) and lands
-with it, so today an upload outlives its job. Treat that as a known gap, not as
-the design (see `docs/deployment.md`). `preds/` is the global cache §4.9
+`PUT /chapters/{id}/pages/{hash}` before the job is queued and read back by
+assembly. **The sweep that was missing is now written** (§4.5), and it is not
+"delete on any terminal outcome" as this section had predicted:
+
+| Outcome | `uploads/{id}/` | Why |
+|---|---|---|
+| `ready` | deleted | The predictions outlived them, in the cache and the job's `preds/` |
+| `failed`, non-retryable | deleted | A verdict: the chapter will not be re-run, so its bytes are dead weight |
+| `failed(interrupted)` | **kept** | Retryable. The re-submission's `needed_pages` skips whatever is still there |
+| `failed(abandoned)` | **kept** | Same, and a reader who comes back re-enters through that submission |
+| hand-off | **kept** | The continuation has not reached those pages yet; they exist nowhere else |
+
+The delete is best-effort and runs after the terminal report, so a failing delete
+leaves bytes for a future retention sweep rather than a job reporting a failure it
+did not have. A job in `downloading` or `detecting` still owns the only copy of
+its pages, which is why the operational advice in `docs/deployment.md` is to leave
+those alone.
+
+`preds/` is the global cache §4.9
 describes: namespaced by
 detector+revision because the same page panelled by two model versions is two
 different answers, shared across users because coordinates are geometry about
@@ -756,6 +862,30 @@ What byte-identity deliberately does not catch: two different *rips* of the
 same chapter (re-encoded JPEGs hash differently). That is the correct v1
 boundary — exact, cheap, unambiguous; perceptual hashing could close it later.
 
+**The cache is filled a batch at a time, and that is what makes resume work.**
+The worker writes each prediction twice as its batch completes: to
+`jobs/{id}/preds/`, which is a debugging copy scoped to this run, and to
+`preds/{detector}/{revision}/{page_hash}.json`, which outlives the job. The
+second write is not only an optimisation for the next reader. It is also how a
+half-detected chapter finds its own earlier work: assembly reads the cache
+(§4.5), so a continuation rebuilds the prefix it already produced from the same
+place a stranger's overlap would come from, and needs no cursor to say where it
+got to. Two details fall out of the cache being global:
+
+* A cached prediction carries whatever filename the chapter that *first*
+  panelled the page used, so `_adopt_prediction` rewrites its `image` field to
+  this chapter's page name. It round-trips through the prediction loader rather
+  than patching the JSON, which also means a corrupt cache entry fails at
+  assembly, named and attributable, instead of surfacing as a page that stays
+  pending for the life of the chapter.
+* A pre-pivot chapter's predictions are **not** filed into the cache. It is
+  keyed by page content hash and nothing ever hashed those pages; there is no
+  key to file them under (§4.5).
+
+The namespace is always the `SVR_DETECTOR`/`SVR_MODEL_REVISION` pair as
+configured, never the revision the loaded model reports about itself. See §4.13
+— getting this wrong is silent, and costs every cache hit.
+
 The retired scheme, kept as the record of what a job ID used to mean:
 
 ```python
@@ -784,7 +914,7 @@ question is now "does the registry know this id, and is what it knows still usab
 | `ready` with a manifest                                       | `200` | Cache hit. `needed_pages: []`                                                                        |
 | `queued` or `detecting`                                       | `200` | Join in flight. `needed_pages: []`                                                                   |
 | `downloading`                                                 | `200` | Join an upload in progress; `needed_pages` is recomputed from storage, so a reopened tab can finish what it started |
-| `failed` with a verdict (`detect_failed`, …)                  | `200` | Returned **as-is, no rerun**. `error.code`, `error.message` and the server logs remain available      |
+| `failed` with a verdict (`internal`, …)                        | `200` | Returned **as-is, no rerun**. `error.code`, `error.message` and the server logs remain available      |
 | `failed(abandoned)`/`failed(interrupted)` **with** a manifest | `200` | `registry.resume()` plus a continuation on the low lane. `needed_pages: []` — the pages are already durable |
 | the same **without** a manifest, or `ready` whose manifest is gone | `202` | Discarded (`_discard_job`) and rebuilt as if new                                                |
 
@@ -826,9 +956,9 @@ On `lifespan` startup, `registry.load_from_storage()`:
 1. Walks every `jobs/*/status.json` in storage.
 2. Loads each into memory.
 3. For a job in a non-terminal state (`queued`, `downloading`, `detecting`), branches on whether it published a manifest:
-   * **It did** — the pages and at least one batch of predictions are durable. The job keeps its state and is returned to the caller, which puts it back on the queue as a continuation (§4.17). `_last_interest` is seeded so a chapter nobody comes back to is dropped on the normal §4.16 schedule instead of panelling itself for an empty room.
+   * **It did** — at least one batch of predictions is durable and every page still has an answer somewhere. The job keeps its state and is returned to the caller, which puts it back on the queue as a continuation (§4.17). `_last_interest` is seeded so a chapter nobody comes back to is dropped on the normal §4.16 schedule instead of panelling itself for an empty room.
    * **It did not** — nothing to resume from, so it is mutated to `failed(interrupted)` and written back, as before.
-4. Partial `pages/` / `preds/` are left in place either way. For a resumable job they are the *input* to the continuation, not litter.
+4. `pages.json`, `uploads/{id}/` and whatever is in the prediction cache are left alone either way. For a resumable job they are the *input* to the continuation, not litter — the continuation re-runs assembly from them exactly as a fresh job would (§4.5). This step used to talk about partial `pages/` and `preds/` being rebuilt into scratch by `_restore_scratch`, which no longer exists; only a pre-pivot chapter still resumes that way.
 
 A job in `downloading` always takes the second branch: it has published no manifest, and the set of pages its client still owed lived only in the old process's memory (§4.4). It becomes `failed(interrupted)`, which is retryable, so re-submitting the same chapter rebuilds the job. The upload itself is not lost with it: `_discard_job` deletes the `jobs/{id}/` prefix and `uploads/{id}/` is not under it, so `needed_pages` on the rebuild still sees every page that had already landed and asks only for the rest. The browser is holding the archive either way, which is what makes this recoverable at all.
 
@@ -837,7 +967,7 @@ A job in `downloading` always takes the second branch: it has published no manif
 * Progressive detection (§4.3a) made "partial" a well-defined prefix rather than an unknown state. Batches complete in order and their predictions are uploaded *before* the batch is announced, so what is in storage is always a consistent prefix, and `_completed_batches` can read the resume point straight off it. Nothing is inferred.
 * Hand-offs (§4.17) made a mid-life queued job normal rather than exceptional. Failing fast now means a redeploy kills a chapter someone is actively reading, along with every batch already panelled.
 
-The old worry has not disappeared, it has just moved: a job that *crashed* (`detect_failed`, `download_failed`) is still terminal and still never auto-retried (§4.9). Only failures where nothing was ever decided about the chapter are resumable.
+The old worry has not disappeared, it has just moved: a job that *crashed* (`internal`) is still terminal and still never auto-retried (§4.9). This sentence used to name `detect_failed` and `download_failed`; neither is reachable now (§4.2). Only failures where nothing was ever decided about the chapter are resumable.
 
 ### 4.12 Error taxonomy
 
@@ -848,6 +978,8 @@ All errors that reach the user go through one of these paths:
 - **`404` at any GET**: unknown `job_id`. Only reachable via a stale bookmark or a bug.
 - **`409 not_ready` at manifest GET**: job exists but isn't `ready` yet. Response body is the current `JobStatus`. Frontend can re-subscribe to SSE.
 - **`JobError` inside a terminal `failed` JobStatus**: pipeline errors. Rendered in `<ErrorCard>` with the `message`. The original design gave that card a "Retry" button that re-POSTed the URL; there is no retry button, per §4.9's no-auto-retry policy and §5.3.
+
+**Two of these are raised by assembly.** A page with neither a cached prediction nor uploaded bytes reports `interrupted`, which is honest: nothing was decided about the chapter and re-submitting repairs it (§4.5). A submission whose page names collide by stem is refused at the negotiation with a `422 invalid_page_names` beside `too_many_pages`, so the worker-side re-check in `_page_specs` (which lands as `internal`) should never fire for a client that went through the API — it survives as defence in depth, and if it ever does fire, that particular `internal` is a contract drift between the two checks, not a server fault.
 
 Not every code is a pipeline error. `interrupted` (§4.11) and `abandoned` (§4.16) are the system giving up on a job rather than a verdict about the chapter, which is why they are in `RETRYABLE_ERROR_CODES` and re-submitting rebuilds. `abandoned` used to be nearly unreachable in the UI by construction, the job being dropped precisely because nobody was still watching. The upload phase gives it a second, genuinely visible cause: a client that stops sending pages for `SVR_JOB_ABANDONED_SECONDS` has its job failed the same way (§4.16), and that client may well still be looking at the tab. The copy has to stay calm and point at re-submitting, because in both cases nothing about the chapter went wrong.
 
@@ -958,7 +1090,7 @@ A chapter costs minutes of the worker's only CPU. Opening one and closing it aga
 
 It is deliberately **not** a `JobStatus` field — routing a 2.5s poll through `registry.update()` would mean a Spaces PUT and an SSE broadcast per poll per reader.
 
-Page fetches count because they happen *throughout* detection, not only after it: `_do_detect` awaits the page upload before publishing the **first** manifest, precisely so a client that opens the chapter can fetch images immediately. Every page is therefore fetchable from the moment the chapter opens, and someone turning pages through a half-panelled chapter is the ordinary case rather than a finished one.
+Page fetches count because they happen *throughout* detection, not only after it: someone turning pages through a half-panelled chapter is the ordinary case rather than a finished one. That row is now a pre-pivot signal in practice. It used to be load-bearing — `_do_detect` awaited the in-flight page upload before publishing the **first** manifest, precisely so a reader opening the chapter early could fetch every image immediately — and the reasoning still holds for the chapters that have images in the bucket. For a job created after the pivot there are none to fetch (§4.8), so the presence signals that carry it are the manifest poll and the two held-open SSE streams below.
 
 A **live SSE subscriber is presence in its own right**, whatever the timestamp says: the connection is held open for the whole wait, so a client parked on a stream touches nothing after subscribing and may legitimately wait out a deep queue. Only once that stream closes does the idle clock mean anything — which is why `subscribe()` touches on the way out too.
 
@@ -976,7 +1108,7 @@ Three moments act on it, all against `SVR_JOB_ABANDONED_SECONDS` (45s):
 
 The third is the mirror of the first two rather than a special case. A job in `downloading` is waiting on `PUT`s from a browser, and every `PUT` touches it, so silence there means the tab was closed, the archive was too big for the connection, or the person changed their mind. `abandoned` rather than `interrupted` is the honest code: nothing broke, and it is retryable, so re-submitting the chapter picks it back up (§4.11).
 
-The second is the only way to reach a *running* job: workers have no ingress (§2), so there is nowhere to push a cancellation to and the status response is the whole channel. `svr_worker.pipeline` checks it after the download and after each detection batch, raising `JobAbandonedError` to unwind without reporting `ready`. Granularity is therefore one batch, and the check costs nothing extra on the wire. Per-page heartbeats deliberately ignore their answer — those fire from a detector thread, and raising there would propagate into model code mid-forward-pass.
+The second is the only way to reach a *running* job: workers have no ingress (§2), so there is nowhere to push a cancellation to and the status response is the whole channel. `svr_worker.pipeline` checks it at the *start* of assembly and after each detection batch, raising `JobAbandonedError` to unwind without reporting `ready`. Granularity is therefore one batch, and the check costs nothing extra on the wire. The first of those two used to sit after the download instead, which was the right end of a stage that cost minutes; assembly costs seconds, so the question worth asking moved to the front — there is no point assembling a chapter to find out afterwards that nobody wants it (§4.5). A job dropped during assembly is still in `queued`, not `detecting` (§4.3). Per-page heartbeats deliberately ignore their answer — those fire from a detector thread, and raising there would propagate into model code mid-forward-pass.
 
 Once a job carries `abandoned`, further worker pushes are answered with the same verdict rather than applied, so in-flight heartbeats cannot mutate a terminal job and a late `ready` cannot resurrect a half-detected chapter. That guard is scoped to `abandoned` on purpose: a job the reaper gave up on as `interrupted` (§4.11) whose worker turns out to be alive should still be allowed to finish.
 
@@ -997,11 +1129,11 @@ What a reader waits for is the *first* detection batch — the chapter opens on 
 - **`queue.fresh_depth() > 0`.** A hand-off costs the next worker a scratch rebuild, so it has to buy something. Gating on real waiting work is what keeps an uncontended chapter from paying for nothing;
 - the job is under `SVR_MAX_HANDOFFS_PER_JOB`. Without a cap, a steady arrival of fresh work displaces one chapter forever and it sits half-panelled under a reader who is still there.
 
-**Resuming.** A continuation carries `QueuedJob.resume=True` and nothing else — no cursor. The worker rebuilds its scratch from storage (`_restore_scratch`) and derives what is left by counting the leading batches whose predictions are already on disk. Batches run in order and a batch's predictions are uploaded *before* it is announced, so what is present is always a prefix; a half-written batch is redone whole, or the pages it never reached would stay pending forever. That makes a continuation idempotent and safe to run twice.
+**Resuming.** A continuation carries `QueuedJob.resume=True` and nothing else — no cursor. It runs the *same* assembly stage a fresh job runs (§4.5) and derives what is left by counting the leading batches whose predictions came back with the pages. Batches run in order and a batch's predictions are uploaded *before* it is announced, so what is present is always a prefix; a half-written batch is redone whole, or the pages it never reached would stay pending forever. That makes a continuation idempotent and safe to run twice.
 
-Both `pages` and `preds` come back. Restoring pages alone would rebuild the manifest with every earlier batch marked pending and walk the reader back to the start of the chapter they are in the middle of.
+This used to be a separate code path, `_restore_scratch`, which pulled `jobs/{id}/pages/` and `jobs/{id}/preds/` down wholesale — and the note here said pointedly that *both* had to come back, because restoring pages alone would rebuild the manifest with every earlier batch marked pending and walk the reader back to the start of the chapter they are in the middle of. That requirement is unchanged; what changed is where the predictions come from. They are mirrored into the cross-user cache as each batch completes (§4.9), so ordinary assembly finds them and the second code path stopped earning its existence. A pre-pivot chapter is the exception and still restores the old way (`_restore_legacy_chapter`), because nothing ever hashed its pages and the cache cannot answer for them.
 
-Re-fetching rather than keeping scratch alive across the hand-off is what lets *any* worker take *any* continuation, which is also the property a second `ml-worker` instance would need. It costs seconds against a batch that costs tens of them, and only when a hand-off actually happened.
+Reconstructing from storage rather than keeping scratch alive across the hand-off is what lets *any* worker take *any* continuation, which is also the property a second `ml-worker` instance would need. It costs seconds against a batch that costs tens of them, and only when a hand-off actually happened.
 
 **What this breaks, and the fix.** §4.11's reaper assumes `detecting` implies "owned by a live worker". A handed-off chapter is `detecting` with no owner and nothing reporting until its continuation is claimed. `reap_stale` therefore takes the queue's `pending_ids()` and skips them; without it, the reaper fails chapters readers are happily part-way through.
 
@@ -1062,6 +1194,19 @@ const router = createBrowserRouter([
 > exists. When the client half lands, `submitting` becomes two steps rather than
 > one — `POST /chapters`, then a `PUT` per needed page — and the `400` branch
 > below is really the refusal set in §4.12.
+>
+> Two obligations the server half now imposes on that client, both discoverable
+> only by failing:
+>
+> * **Page names must be distinct by stem**, and must be plain basenames. An
+>   archive holding `001.jpg` and `001.png` has to be renamed before it is
+>   submitted, or the job fails `internal` after it has already been queued
+>   (§4.1, §4.12).
+> * **The client supplies the page images.** The worker publishes none, and the
+>   manifest endpoint still rewrites `pages_base` to `/chapters/{id}/pages`,
+>   which 404s for any chapter submitted after the pivot. The reader has to
+>   override that base with something backed by the archive the user opened
+>   (§4.8).
 
 Mirrors the backend state machine, driven by SSE:
 
@@ -1237,11 +1382,23 @@ This keeps the frontend origin-relative (`fetch("/chapters", …)`) and avoids C
 > book-page scrapers behind the `/search/katana` and
 > `/titles/katana/{slug}/chapters` routes (§4.1). Nothing in the repo fetches a
 > chapter from a third-party site any more.
+>
+> **And then the rest of it.** `svr/download/` kept `base.py` (the `SourceError`
+> hierarchy) and `fetch.py` (paced concurrent image fetching) for one increment,
+> on the reasoning that both were source-agnostic and the replacement stage would
+> want them. Neither turned out to be true of assembly: it reads objects out of
+> the same bucket in the same region, so there is no remote host to pace, and its
+> one distinguishable failure is a page with no answer anywhere, which it defines
+> locally as `MissingPagesError` (§4.5). With the error ladder's last caller gone
+> the package had no members left, and the directory is deleted.
 
 **Two things learned here are worth keeping.** The first is the typed-exception
 discipline: the connector raised named errors rather than `RuntimeError`, so the
 runner mapped each to a user-facing `JobError.code` without parsing strings. Any
-future ingestion path should do the same. The second is the browse-side latency
+future ingestion path should do the same, and assembly does — `MissingPagesError`
+exists so that "a page has no answer anywhere" reports as `interrupted`, which is
+retryable, instead of falling into the `internal` catch-all that would tell a
+reader their chapter is broken when it is merely incomplete. The second is the browse-side latency
 trick, which was genuinely non-obvious: MangaKatana's search page names no
 author, so `/search/katana` returned immediately with empty `author` fields and
 the server filled the top results' authors into its cache a few seconds later
@@ -1295,7 +1452,9 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | — | Whose CPU is it | **The reader's, while they are there.** Presence is a held-open SSE connection plus the requests a live client already makes, page uploads included since ingestion moved to the browser. A job nobody is waiting for is skipped at claim, preempted mid-run, or dropped mid-upload (§4.16). Erring high on the threshold is deliberate: too high wastes a batch of one worker slot, too low takes a chapter from someone who never left. |
 | — | Unit of scheduling | **The first detection batch, not the chapter.** A chapter opens on batch one and fills in underneath the reader, so a fresh submission outranks the remaining batches of one already being read. Two lanes, and a hand-off only when fresh work is actually waiting to justify the scratch rebuild it costs (§4.17). |
 | — | Model isolation | ~~In-thread via `asyncio.to_thread`~~ — **done**. The detector runs in `apps/worker`, a separately deployable component; the API never imports torch. |
-| — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answered `503` for one increment; **since then it is a negotiation** — page hashes in, `needed_pages` out, the client `PUT`ing the bytes the server does not already have an answer for (§4.1). Two pieces of the replacement are still open: the worker's assembly stage (§4.5) and the browser's open-a-file flow (§5.3). |
+| — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answered `503` for one increment; **since then it is a negotiation** — page hashes in, `needed_pages` out, the client `PUT`ing the bytes the server does not already have an answer for (§4.1). The worker's half landed next: assembly reads those uploads and the cross-user prediction cache instead of fetching anything (§4.5), and `svr/download/` is gone entirely (§6.1). One piece of the replacement is still open, the browser's open-a-file flow (§5.3) — until it lands, a submitted chapter is panelled correctly but the reader has no page images to render it from (§4.8). |
+| — | Where a page's *bytes* live (**2026-08-27**) | **With the client, and transiently in `uploads/`.** The server keeps no copy of a page image past the job that needed it: `uploads/{id}/` is deleted on `ready` and on a verdict, and nothing re-publishes the bytes under `jobs/{id}/pages/` (§4.8). Predictions are the opposite and are shared across users forever, because coordinates are geometry *about* a page rather than a copy of it (§4.9). This splits what the pre-pivot design treated as one artifact, and the split is the whole reason a cross-user cache is defensible at all. |
+| — | Resume: one path or two (**2026-08-27**) | **One.** A continuation runs the same assembly a fresh job runs; `_restore_scratch` is deleted. Two paths were correct while a continuation's inputs (`jobs/{id}/pages/`, `jobs/{id}/preds/`) lived somewhere a fresh job never looked. Mirroring every prediction into the cache as its batch completes removed that difference, and a single path cannot drift from itself (§4.5, §4.17). Pre-pivot chapters keep a narrow second path, `_restore_legacy_chapter`, because the cache is keyed by content hash and nothing ever hashed their pages. |
 
 ---
 

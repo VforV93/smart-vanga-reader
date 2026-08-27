@@ -36,8 +36,14 @@ it was when the pipeline ran in-process.
 
 ### 1. Spaces
 
-Bucket `smart-vanga-reader` in `ams3`, **private**. Page images are
-served through short-lived presigned URLs, so nothing needs public read.
+Bucket `smart-vanga-reader` in `ams3`, **private**. Nothing in it needs
+public read: the one route that hands the browser bytes from the bucket,
+`GET /chapters/{id}/pages/{file}`, redirects to a short-lived presigned
+URL (`SVR_PRESIGNED_TTL_SECONDS`). That route only ever finds anything
+for chapters created before 2026-08-27 — a job submitted since has no
+page images in the bucket at all (§4.8 of the design note) — so on a
+bucket with no pre-pivot jobs left, presigning has nothing to sign and
+the setting stops mattering.
 
 Generate a **Spaces key** (API → Spaces Keys — *not* a Personal Access
 Token; a PAT cannot read bucket objects), scoped to this bucket with
@@ -69,6 +75,18 @@ the cross-user cache never hits. Check this whenever either component's
 env is edited — `.do/app.yaml` sets them on `ml-worker` only
 (`magi_v2_ultra` / `step-12000`), so the `api` component needs them set
 in the console to match, or it falls back to the code default `magi_v2`.
+
+Note which revision the worker writes under: the **configured**
+`SVR_MODEL_REVISION`, not the revision the loaded model reports about
+itself. Those are different values, and the difference is deliberate.
+`ModelInfo.revision` on a job's status is what actually got loaded and
+reads `unknown` for a stock `magi_v2`, which is the honest answer for
+provenance and the wrong one for a cache key — filing predictions under
+`unknown` would put them somewhere the API never probes. So a job whose
+status card shows `magi_v2 @ unknown` is not evidence of a
+misconfiguration. The thing to compare is the two components' env, and
+the thing to watch is whether the cache ever hits: a second submission of
+the same chapter should come back with an empty `needed_pages`.
 
 **Retiring a model orphans a prediction-cache namespace.** The cross-user
 prediction cache lives at `{prefix}preds/{detector}/{revision}/` (§4.8 of
@@ -404,11 +422,17 @@ secrets (see above).
 **Retention is deliberately absent.** A chapter averages 10 MB and the
 $5 Spaces plan includes 250 GiB — about 27,000 chapters — while a single
 worker at ~7 min/chapter would need months of continuous saturation to
-fill it. Storage is not the pressure point; the in-memory queue is. One
-caveat since ingestion moved to uploads: a submitted chapter's page bytes
-sit in `uploads/` and nothing removes them (see Known gaps), so once the
-assembly stage starts publishing page images as well, the same chapter
-occupies storage twice until that sweep is written.
+fill it. Storage is not the pressure point; the in-memory queue is.
+
+Uploads no longer add to that. This paragraph carried a caveat for one
+increment — page bytes sat in `uploads/` with nothing to remove them, and
+were expected to be duplicated again as per-job page images — and neither
+half survived. The worker deletes `uploads/{jobId}/` when a job reaches
+`ready` or fails with a verdict, and it never republishes the images at
+all, so what a finished chapter leaves behind is its predictions and its
+manifest. What does grow monotonically is the cross-user prediction cache
+under `{prefix}preds/`, which is small JSON per page and is *meant* to
+outlive every job that filled it.
 
 **`SVR_TRUSTED_PROXY_HOPS` is load-bearing and fails open.** The client
 IP is read that many entries from the right of `X-Forwarded-For`. On App
@@ -463,29 +487,33 @@ no-op, and dev builds never send). No backend involvement.
 - **Cold start re-downloads the checkpoint.** App Platform disks are
   ephemeral, so every restart pulls ~174 MB from Spaces. Same region,
   so seconds — but it is on the critical path before the first job.
-- **Ingestion is upload-based, and one stage of it is still missing.**
-  This bullet has read two wrong things in turn: first "URL ingestion
-  only; upload support (Phase 3) is not built", then "`POST /chapters`
-  answers `503 ingestion_disabled`". Neither holds. The API's half is
-  live: `POST /chapters` negotiates a page list and answers which pages
-  it needs, `PUT /chapters/{id}/pages/{hash}` takes the bytes, and the
-  job queues when the last one lands (§4.1 of the design note). What is
-  **not** built is the worker's assembly stage, which must read those
-  uploads back into scratch (§4.5). Until it lands, a *fresh* job that
-  reaches a worker fails as `internal` with a traceback in its
-  `error.log`; continuations still run end to end. In deployment terms:
-  do not expect a newly submitted chapter to become readable yet, and
-  read an `internal` failure at the assembly stage as this gap rather
-  than as a broken worker.
-- **Nothing deletes `uploads/`.** Page bytes land under
-  `{prefix}uploads/{jobId}/{pageHash}` and stay there. They are meant to
-  be transient (deleted on any terminal outcome), but the sweep belongs
-  with the assembly stage and ships with it. Until then `prod/uploads/`
-  grows with every submitted chapter, at roughly the size of the archive
-  minus whatever the prediction cache already answered. Deleting a
-  terminal job's prefix by hand is safe and costs only a re-upload if
-  anyone submits that chapter again; leave a job still in `downloading`
-  or `detecting` alone, since its uploads are the only copy of its pages.
+- **The browser half of ingestion is not built.** This bullet has read
+  three wrong things in turn: "URL ingestion only; upload support (Phase
+  3) is not built", then "`POST /chapters` answers `503
+  ingestion_disabled`", then "the worker's assembly stage is missing".
+  None hold. The server side is now complete end to end: `POST /chapters`
+  negotiates a page list, `PUT /chapters/{id}/pages/{hash}` takes the
+  bytes, the job queues when the last one lands, and the worker assembles
+  the chapter from those uploads plus the cross-user prediction cache and
+  panels it (§4.1, §4.5 of the design note). What is missing is in
+  `apps/web`: there is no open-a-file flow to unpack an archive, hash the
+  pages and upload them, and the reader has no source for page images now
+  that the server publishes none (§4.8). In deployment terms: the API and
+  worker are worth deploying and can be exercised with `curl`, but the
+  public site has no way to submit a chapter, so an idle worker and an
+  empty `prod/uploads/` are the expected steady state rather than a
+  symptom.
+- **Hand-deleting a half-panelled job's uploads is recoverable, but
+  wasteful.** The worker sweeps `{prefix}uploads/{jobId}/` on `ready`
+  and on a failure nobody will retry, and deliberately keeps it on a
+  hand-off, an `abandoned` and an `interrupted` — the job is
+  re-submittable and those bytes are the only copy of the pages it has
+  not reached (§4.8). If a sweep takes them anyway, the resume branch
+  re-checks what is still answerable and asks the returning client for
+  the missing pages (`needed_pages` is recomputed, not assumed empty),
+  so the chapter repairs itself on the next submission. Still: sweep
+  `uploads/` only for jobs that are `ready`, and leave everything else
+  alone — a kept upload is a page nobody has to re-send.
 
 ## Measured in production
 
@@ -531,5 +559,8 @@ Two things this deploy settled:
 | Worker 401s on every claim | token differs between the two components |
 | `WeightsNotFoundError` at boot | checkpoint not published, or `SVR_MODEL_REVISION` mismatch |
 | Jobs stay `queued` forever | no worker running, or it cannot reach the API |
+| Job fails `interrupted` seconds after being claimed | a page had neither a cached prediction nor uploaded bytes — the client never finished uploading, or `uploads/{jobId}/` was deleted by hand (see Known gaps) |
+| Job fails `internal` before reporting `detecting` | usually a submission whose page names collide by stem; `error.log` names both offenders |
+| Every submission asks for every page | `SVR_DETECTOR`/`SVR_MODEL_REVISION` differ between `api` and `ml-worker`, so the cache namespace the API probes is not the one the worker fills |
 | Manifest 500s on a `ready` job | artifacts deleted under a running API (see retention gap) |
 | Every route 404s | missing `preserve_path_prefix: true` — App Platform strips the matched prefix, so /healthz arrives as / |

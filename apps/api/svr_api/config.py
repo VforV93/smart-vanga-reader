@@ -92,8 +92,9 @@ class StorageSettings(BaseSettings):
         default="step-12000",
         description=(
             "Checkpoint identifier under models/{detector}/{revision}/ in "
-            "storage. Also what the worker reports as ModelInfo.revision, "
-            "and the second segment of the prediction-cache namespace."
+            "storage, and the second segment of the prediction-cache "
+            "namespace. Distinct from ModelInfo.revision, which is the "
+            "model's self-report and reads `unknown` for stock weights."
         ),
     )
 

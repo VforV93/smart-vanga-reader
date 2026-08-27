@@ -63,15 +63,18 @@ class WorkerSettings(StorageSettings):
         ),
     )
 
-    # ── Source fetch ─────────────────────────────────────────────
+    # ── Page assembly ────────────────────────────────────────────
     download_concurrency: int = Field(
         default=6,
         ge=1,
         description=(
-            "Page fetches in flight per job. Network-bound, so this does "
-            "not compete with the model threads above. Six is what a "
-            "browser opens per host; drop to 1 for the old serial "
-            "behaviour if the source ever objects."
+            "Storage reads in flight while a job's pages are assembled "
+            "into scratch — one per page, either a cached prediction or "
+            "the client's uploaded image. Network-bound, so this does "
+            "not compete with the model threads above. Named for the "
+            "third-party page fetches it used to bound (retired "
+            "2026-08-27); the reasoning carried over unchanged, since "
+            "these are the same round-trips against a different host."
         ),
     )
 
@@ -200,9 +203,9 @@ class WorkerSettings(StorageSettings):
     def scratch_dir(self) -> Path:
         """Disposable working directory for in-flight jobs.
 
-        ``svr.download`` and the detectors need real files, so a job runs
-        against local disk and uploads each stage's output to storage as
-        it completes. Nothing under here survives the job.
+        The detectors need real files, so a job assembles its pages onto
+        local disk and uploads each stage's output to storage as it
+        completes. Nothing under here survives the job.
         """
         return self.data_dir / "scratch"
 

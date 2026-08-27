@@ -242,9 +242,9 @@ class TestModelRevision:
 class TestJobLogContext:
     """A worker log line is useless if it doesn't say which job it is about.
 
-    The pipeline runs stages across `svr.download`, the detectors and
-    httpx, none of which take a job id — binding it for the life of the
-    task is what makes their output attributable.
+    The pipeline runs stages across storage, the detectors and httpx,
+    none of which take a job id — binding it for the life of the task is
+    what makes their output attributable.
     """
 
     async def test_job_id_is_bound_for_the_duration(self, stop: asyncio.Event):

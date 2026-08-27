@@ -66,6 +66,13 @@ async def run_forever(
                 predictor=predictor,
                 scratch_root=settings.scratch_dir,
                 batch_size=settings.detect_batch_size,
+                # The cache namespace as *configured*, which is what the
+                # API probes at submit time to decide which pages it
+                # needs bytes for — not `model_info.revision`, which
+                # reports the checkpoint actually loaded and is
+                # "unknown" for a stock magi_v2.
+                detector=settings.detector,
+                revision=settings.model_revision,
                 download_concurrency=settings.download_concurrency,
                 resume=job.resume,
             )

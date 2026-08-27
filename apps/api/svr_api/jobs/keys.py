@@ -17,10 +17,11 @@ Layout::
     preds/{detector}/{revision}/{page_hash}.json   # global cache
 
 Two prefixes sit outside ``jobs/`` deliberately. ``uploads/`` holds the
-only copies of user page bytes; deleting it at terminal states is the
-worker's job (the assembly stage's ``finally``, landing with it — until
-then nothing deletes it, see §4.8). Nothing under ``jobs/`` can be
-assumed to contain source images. ``preds/`` is the cross-user prediction cache: keyed by
+only copies of user page bytes; the worker deletes it on ``ready`` and
+on non-retryable failures, and keeps it across hand-offs and retryable
+failures so a continuation or resubmission still finds its pages
+(§4.8). Nothing under ``jobs/`` can be assumed to contain source
+images. ``preds/`` is the cross-user prediction cache: keyed by
 page content hash and namespaced by detector+revision, because the same
 page panelled by two model versions is two different (and differently
 shaped) answers. Predictions are geometry about a page, not a copy of
