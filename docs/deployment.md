@@ -58,6 +58,16 @@ sweeping the bucket root.
 This is the only stored content the pivot orphaned. Job artifacts under
 `prod/jobs/` are untouched and still served.
 
+**Retiring a model orphans a prediction-cache namespace.** The cross-user
+prediction cache lives at `{prefix}preds/{detector}/{revision}/` (§4.8 of
+the design doc), and its namespace comes from `SVR_DETECTOR` +
+`SVR_MODEL_REVISION` — shared settings both components must agree on.
+Changing either starts a fresh, empty namespace; nothing reads or reaps
+the old one. After a model upgrade, delete the previous
+`preds/{old_detector}/{old_revision}/` prefix once you are sure you will
+not roll back to it. Entries are small JSON, so this is hygiene rather
+than cost control, but the prefixes accumulate one per retired model.
+
 ### 2. Publish the model checkpoint
 
 `models/` is git-ignored, so the image ships without weights:

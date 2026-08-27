@@ -11,9 +11,9 @@ FastAPI service (`apps/api`, package `svr_api`), an ML worker (`apps/worker`, pa
 
 ```bash
 make dev                                        # api (:8000) + worker + web (:5173)
-.venv/bin/python -m pytest tests -q             # svr suite (~94 tests, torch-free, fast)
-.venv/bin/python -m pytest apps/api/tests -q    # API suite (~178 tests, torch-free)
-.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~76 tests)
+.venv/bin/python -m pytest tests -q             # svr suite (~95 tests, torch-free, fast)
+.venv/bin/python -m pytest apps/api/tests -q    # API suite (~187 tests, torch-free)
+.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~77 tests)
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
 git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint changed files
@@ -41,8 +41,10 @@ forfeits the hosting safe harbours, which is why the pivot happened. **Do not re
 server-side fetching of a user-named URL** — not as a convenience, not behind a flag,
 not "just for dev". Two things follow that are easy to misread as unfinished work:
 the pipeline's first stage (`_do_download`) is deliberately a raise, not a stub to
-fill in place, and `jobs/ids.py` lost `normalize_url`, so `job_id_for` now hashes an
-opaque key and **what that key should be is undecided**. Also dormant during the gap:
+fill in place, and job identity is now content-based: `jobs/ids.py` derives the job
+id from the ordered page content hashes (`chapter_id_for`, §4.9), which is what makes
+two users' identical chapters collapse to one job and one prediction set. Also
+dormant during the gap:
 the fresh lane is always empty, so `hand_off` (§2c/2d) can never fire and the submit
 rate limiter/queue-depth knobs are inert — the machinery is intact and wakes when the
 upload flow queues fresh work. See §4.10, §4.9 and the pivot row in §7 of
@@ -94,8 +96,10 @@ upload flow queues fresh work. See §4.10, §4.9 and the pivot row in §7 of
    `apps/web/src/types/api.ts` (needs manual update when schemas are added). Config changes
    touch `svr_api/config.py` + `apps/api/.env.example` (and `svr_worker/config.py` +
    `apps/worker/.env.example` for worker knobs) + usually codegen. Storage settings are
-   shared via `svr_api.config.StorageSettings`, which the worker inherits.
-   `apps/api/openapi.json` is gitignored — always regenerate.
+   shared via `svr_api.config.StorageSettings`, which the worker inherits — including
+   `SVR_DETECTOR`/`SVR_MODEL_REVISION`, shared because they name the prediction-cache
+   namespace both processes must agree on (§4.13); the knobs for *loading* the model
+   stay worker-only. `apps/api/openapi.json` is gitignored — always regenerate.
 7. No `Path(__file__).parents[N]` chains — use `svr.core.paths` or an `SVR_` env var.
 8. The design doc is `docs/webapp-architecture.md`; API code cites its § numbers inline.
    Deployment lives in `docs/deployment.md` + `.do/app.yaml`. **`.do/app.yaml` is

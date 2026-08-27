@@ -10,13 +10,28 @@ Layout::
     jobs/{job_id}/status.json
     jobs/{job_id}/error.log
     jobs/{job_id}/manifest.json
+    jobs/{job_id}/pages.json            # ordered page list (§4.9)
     jobs/{job_id}/pages/{filename}
     jobs/{job_id}/preds/{filename}
+    uploads/{job_id}/{page_hash}        # transient page bytes
+    preds/{detector}/{revision}/{page_hash}.json   # global cache
+
+Two prefixes sit outside ``jobs/`` deliberately. ``uploads/`` holds the
+only copies of user page bytes and is deleted when the job reaches a
+terminal state, so nothing under ``jobs/`` can be assumed to contain
+source images. ``preds/`` is the cross-user prediction cache: keyed by
+page content hash and namespaced by detector+revision, because the same
+page panelled by two model versions is two different (and differently
+shaped) answers. Predictions are geometry about a page, not a copy of
+it, which is why this cache may be shared between users when the page
+bytes themselves never are.
 """
 
 from __future__ import annotations
 
 JOBS_ROOT = "jobs/"
+UPLOADS_ROOT = "uploads/"
+PRED_CACHE_ROOT = "preds/"
 
 
 def job_prefix(job_id: str) -> str:
@@ -49,6 +64,23 @@ def preds_prefix(job_id: str) -> str:
 
 def pred_key(job_id: str, filename: str) -> str:
     return f"{preds_prefix(job_id)}{filename}"
+
+
+def pages_manifest_key(job_id: str) -> str:
+    """The submission's ordered page list: name, hash, dimensions."""
+    return f"{job_prefix(job_id)}pages.json"
+
+
+def upload_prefix(job_id: str) -> str:
+    return f"{UPLOADS_ROOT}{job_id}/"
+
+
+def upload_key(job_id: str, page_hash: str) -> str:
+    return f"{upload_prefix(job_id)}{page_hash}"
+
+
+def pred_cache_key(detector: str, revision: str, page_hash: str) -> str:
+    return f"{PRED_CACHE_ROOT}{detector}/{revision}/{page_hash}.json"
 
 
 def job_id_from_status_key(key: str) -> str | None:

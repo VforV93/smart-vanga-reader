@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from svr_api.jobs.ids import job_id_for
+from svr_api.jobs.ids import chapter_id_for
 from svr_api.schemas import QueuedJob
 
 INTERNAL_TOKEN = "test-internal-token"
@@ -58,7 +59,9 @@ def enqueue(client: TestClient, n: int | str = 1) -> str:
     ``test://`` source_url is opaque — nothing downstream parses it.
     """
     source = f"test://chapter/{n}"
-    job_id = job_id_for(source)
+    # A one-page chapter whose page hash encodes ``n``: content-hash
+    # identity, the way the upload flow derives real ids.
+    job_id = chapter_id_for([hashlib.sha256(source.encode()).hexdigest()])
     app = client.app
 
     async def _create_and_queue() -> None:

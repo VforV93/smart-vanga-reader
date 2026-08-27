@@ -75,6 +75,28 @@ class StorageSettings(BaseSettings):
         description="Spaces secret access key. Secret — never commit.",
     )
 
+    # ── Model identity ───────────────────────────────────────────
+    # Shared, though only the worker loads a model: these two names
+    # namespace the cross-user prediction cache
+    # (preds/{detector}/{revision}/{page_hash}.json), and the API needs
+    # them to answer "which pages already have predictions" at submit
+    # time. One definition here means the namespace the API checks and
+    # the one the worker fills cannot drift. Changing either value
+    # starts a fresh cache namespace; the old prefix needs a documented
+    # cleanup (see docs/deployment.md).
+    detector: Literal["magi_v2", "magi_v2_ultra", "magi_v3", "magi_v3_vanilla"] = Field(
+        default="magi_v2",
+        description="Detector backend: loaded by the worker, named by the API.",
+    )
+    model_revision: str = Field(
+        default="step-12000",
+        description=(
+            "Checkpoint identifier under models/{detector}/{revision}/ in "
+            "storage. Also what the worker reports as ModelInfo.revision, "
+            "and the second segment of the prediction-cache namespace."
+        ),
+    )
+
     # ── Logging ──────────────────────────────────────────────────
     # Shared, because the deployed log stream is one stream: App
     # Platform forwards both components' stdout to the same collector,

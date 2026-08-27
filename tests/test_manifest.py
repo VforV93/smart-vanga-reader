@@ -1,6 +1,12 @@
 from svr.core.schema import Annotation, Box
 from svr.detect.io import write_predictions
-from svr.reader.manifest import build_manifest, detect_filler_pages, reveal_boxes
+from svr.reader.manifest import (
+    PageSpec,
+    build_manifest,
+    detect_filler_pages,
+    pages_from_dir,
+    reveal_boxes,
+)
 
 
 def test_front_matter_run_detected():
@@ -94,16 +100,17 @@ def test_reveal_excludes_unordered_classes():
 
 
 def _write_page(tmp_path, boxes, *, width=500, height=800):
-    """Stage a one-page chapter on disk and return (pred_dir, pages_dir)."""
+    """Stage a one-page chapter and return (pred_dir, pages).
+
+    No image file exists: the page list carries the dimensions, which is
+    exactly the upload-flow situation build_manifest now serves.
+    """
     pred_dir = tmp_path / "preds"
-    pages_dir = tmp_path / "pages"
-    pages_dir.mkdir()
-    (pages_dir / "001.webp").write_bytes(b"")
     write_predictions(
         [Annotation(image="001.webp", width=width, height=height, boxes=boxes)],
         pred_dir,
     )
-    return pred_dir, pages_dir
+    return pred_dir, [PageSpec("001.webp", width, height)]
 
 
 def test_manifest_texts_hold_reveal_units_only(tmp_path):
@@ -115,8 +122,8 @@ def test_manifest_texts_hold_reveal_units_only(tmp_path):
         _b("tail", 140, 200, 170, 230),
         _b("character", 280, 220, 420, 390),
     ]
-    pred_dir, pages_dir = _write_page(tmp_path, boxes)
-    page = build_manifest(pred_dir, pages_dir)["pages"][0]
+    pred_dir, pages = _write_page(tmp_path, boxes)
+    page = build_manifest(pred_dir, pages)["pages"][0]
 
     assert [t["cls"] for t in page["panels"][0]["texts"]] == ["text"]
 
@@ -128,8 +135,8 @@ def test_manifest_marks_reveal_units_in_the_flat_box_list(tmp_path):
         _b("text", 80, 90, 220, 160),
         _b("face", 300, 250, 360, 320),
     ]
-    pred_dir, pages_dir = _write_page(tmp_path, boxes)
-    page = build_manifest(pred_dir, pages_dir)["pages"][0]
+    pred_dir, pages = _write_page(tmp_path, boxes)
+    page = build_manifest(pred_dir, pages)["pages"][0]
 
     # Every detection survives into `boxes`; `reveal` is what splits the
     # click-through sequence from the static overlays.
@@ -144,8 +151,8 @@ def test_manifest_reveal_candidate_outside_every_panel_stays_an_overlay(tmp_path
         _b("panel", 0, 400, 500, 800),
         _b("text", 100, 20, 400, 90),
     ]
-    pred_dir, pages_dir = _write_page(tmp_path, boxes)
-    page = build_manifest(pred_dir, pages_dir)["pages"][0]
+    pred_dir, pages = _write_page(tmp_path, boxes)
+    page = build_manifest(pred_dir, pages)["pages"][0]
 
     assert page["panels"][0]["texts"] == []
     assert [b["reveal"] for b in page["boxes"] if b["cls"] == "text"] == [False]
@@ -184,12 +191,12 @@ def _staged_chapter(tmp_path, n_pages, detected):
         ],
         pred_dir,
     )
-    return pred_dir, pages_dir
+    return pred_dir, pages_from_dir(pages_dir)
 
 
 def test_undetected_pages_are_emitted_as_pending(tmp_path):
-    pred_dir, pages_dir = _staged_chapter(tmp_path, n_pages=7, detected=5)
-    manifest = build_manifest(pred_dir, pages_dir, batch_size=5)
+    pred_dir, pages = _staged_chapter(tmp_path, n_pages=7, detected=5)
+    manifest = build_manifest(pred_dir, pages, batch_size=5)
 
     # The chapter's true length is known from the first batch — that is
     # what lets the reader show "page 3/7" before page 7 exists.
@@ -202,8 +209,8 @@ def test_undetected_pages_are_emitted_as_pending(tmp_path):
 
 
 def test_pending_pages_carry_real_dimensions(tmp_path):
-    pred_dir, pages_dir = _staged_chapter(tmp_path, n_pages=3, detected=1)
-    pending = build_manifest(pred_dir, pages_dir, batch_size=1)["pages"][2]
+    pred_dir, pages = _staged_chapter(tmp_path, n_pages=3, detected=1)
+    pending = build_manifest(pred_dir, pages, batch_size=1)["pages"][2]
 
     # Read from the image header, so the placeholder is laid out at the
     # same aspect ratio the real page will occupy.
@@ -212,8 +219,8 @@ def test_pending_pages_carry_real_dimensions(tmp_path):
 
 
 def test_page_order_and_length_survive_the_fill_in(tmp_path):
-    pred_dir, pages_dir = _staged_chapter(tmp_path, n_pages=6, detected=2)
-    partial = build_manifest(pred_dir, pages_dir, batch_size=2)
+    pred_dir, pages = _staged_chapter(tmp_path, n_pages=6, detected=2)
+    partial = build_manifest(pred_dir, pages, batch_size=2)
 
     # Detect the rest; the reader keeps its page indices across the swap,
     # so names and positions must not move.
@@ -224,7 +231,7 @@ def test_page_order_and_length_survive_the_fill_in(tmp_path):
         ],
         pred_dir,
     )
-    full = build_manifest(pred_dir, pages_dir, batch_size=2)
+    full = build_manifest(pred_dir, pages, batch_size=2)
 
     assert [p["image"] for p in partial["pages"]] == [p["image"] for p in full["pages"]]
     assert full["complete"] is True
@@ -265,7 +272,7 @@ def test_back_matter_is_not_flagged_while_pages_are_missing(tmp_path):
         pred_dir,
     )
 
-    pages = build_manifest(pred_dir, pages_dir, batch_size=2)["pages"]
+    pages = build_manifest(pred_dir, pages_from_dir(pages_dir), batch_size=2)["pages"]
     assert pages[1].get("skip", False) is False
 
 
@@ -275,8 +282,25 @@ def test_complete_chapter_still_flags_back_matter(tmp_path):
     assert detect_filler_pages(counts, closed=False) == set()
 
 
+def test_pages_from_dir_orders_and_filters(tmp_path):
+    from PIL import Image
+
+    pages_dir = tmp_path / "pages"
+    pages_dir.mkdir()
+    Image.new("RGB", (300, 400), "white").save(pages_dir / "002.png")
+    Image.new("RGB", (500, 800), "white").save(pages_dir / "001.webp")
+    (pages_dir / "notes.txt").write_text("not a page")
+    (pages_dir / "cover.psd").write_bytes(b"raw")
+
+    specs = pages_from_dir(pages_dir)
+
+    assert [s.name for s in specs] == ["001.webp", "002.png"]
+    assert (specs[0].width, specs[0].height) == (500, 800)
+    assert (specs[1].width, specs[1].height) == (300, 400)
+
+
 def test_batch_size_defaults_to_the_whole_chapter(tmp_path):
-    pred_dir, pages_dir = _staged_chapter(tmp_path, n_pages=4, detected=4)
-    manifest = build_manifest(pred_dir, pages_dir)
+    pred_dir, pages = _staged_chapter(tmp_path, n_pages=4, detected=4)
+    manifest = build_manifest(pred_dir, pages)
     assert manifest["batch_size"] == 4
     assert manifest["complete"] is True

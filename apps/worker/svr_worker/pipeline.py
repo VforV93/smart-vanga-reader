@@ -396,11 +396,15 @@ def _publish_manifest(
     time rather than patched, so the filler-page heuristic and reading
     order are always derived from the full set of predictions on hand.
     """
-    from svr.reader.manifest import build_manifest, write_manifest
+    from svr.reader.manifest import build_manifest, pages_from_dir, write_manifest
 
+    # Scratch still holds the images, so the page list is derived from
+    # disk. The upload flow replaces this with the submission's own list,
+    # which is what lets pages be deleted before the manifest stops
+    # being rebuilt.
     manifest = build_manifest(
         pred_dir=scratch / "preds",
-        pages_dir=scratch / "pages",
+        pages=pages_from_dir(scratch / "pages"),
         pages_base="pages",
         batch_size=batch_size,
     )

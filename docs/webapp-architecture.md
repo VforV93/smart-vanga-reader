@@ -20,7 +20,7 @@ rediscover.
 - Single-page web app: submit a chapter, watch a live progress card, then read it in the existing panel-aware reader. Until 2026-08-27 this goal read "paste a MangaKatana chapter URL". The *shape* of the flow survived the pivot; where the pages come from did not.
 - Reuse the existing Python `svr` pipeline as-is (`svr.detect.magi_v2`, `svr.reader.manifest`). The pipeline's first stage is a gap: the site connectors under `svr.download` went with the pivot (§6.1, §4.5). What survives there is source-agnostic and still useful — `fetch.py`'s paced concurrent image fetching and `base.py`'s typed `SourceError` hierarchy, which is what lets the runner map a failure onto a `JobError.code` without parsing strings.
 - Reuse the existing `web/reader.{html,css,js}` viewer with **no port**, mounted via `<iframe>`.
-- Deterministic job IDs so submitting the same chapter twice is a cache hit. **The mechanism is in transition** — the ID was a hash of the normalized source URL and there is no longer a URL to hash (§4.9). The goal itself is unchanged.
+- Deterministic job IDs so submitting the same chapter twice is a cache hit. The ID is a content hash of the chapter's ordered pages (§4.9), so the dedupe works across users and across differently-packed archives of the same pages.
 - Real-time progress via Server-Sent Events, with human-readable messages the server owns.
 - Keep the two apps (`api`, `web`) cleanly separated in a monorepo layout.
 
@@ -133,7 +133,7 @@ smart-vanga-reader/
 │   │   │   ├── config.py       # env-driven settings (pydantic-settings)
 │   │   │   ├── schemas.py      # Pydantic request/response models
 │   │   │   ├── jobs/
-│   │   │   │   ├── ids.py      # jobId derivation — see §4.9, in transition
+│   │   │   │   ├── ids.py      # jobId = chapter content hash — see §4.9
 │   │   │   │   ├── registry.py # in-memory + on-disk status
 │   │   │   │   ├── runner.py   # semaphore + pipeline orchestration
 │   │   │   │   └── events.py   # SSE fan-out
@@ -643,18 +643,32 @@ data: {"job_id":"a1b2…","state":"downloading","message":"Downloading page 3 of
 
 
 ```
-data/jobs/{jobId}/
+jobs/{jobId}/
 ├── status.json      # persisted JobStatus (includes all metadata from §4.15)
 ├── error.log        # full traceback if state=failed; absent otherwise
-├── pages/           # downloaded originals
+├── pages.json       # the submission's ordered page list: name, hash, dims (§4.9)
+├── pages/           # per-job page images (dies with the upload flow's rollout)
 │   ├── 001.webp
-│   ├── 002.jpg
 │   └── ...
-├── preds/           # magi outputs (kept for debugging)
+├── preds/           # magi outputs for this job (kept for debugging)
 │   ├── 001.json
 │   └── ...
 └── manifest.json    # served at /chapters/{id}/manifest with pages_base rewritten
+
+uploads/{jobId}/{page_hash}                    # transient page bytes, deleted at
+                                               # terminal state; the only copies
+preds/{detector}/{revision}/{page_hash}.json   # cross-user prediction cache
 ```
+
+The two roots outside `jobs/` are the pivot's storage story in miniature.
+`uploads/` holds user page bytes only while a job needs them and is deleted on
+any terminal outcome (kept across a hand-off, so a continuation still finds
+its pages). `preds/` is the global cache §4.9 describes: namespaced by
+detector+revision because the same page panelled by two model versions is two
+different answers, shared across users because coordinates are geometry about
+a page, not a copy of it. Changing `SVR_DETECTOR`/`SVR_MODEL_REVISION` starts
+a fresh namespace and orphans the old one — see docs/deployment.md for the
+cleanup.
 
 **Served manifest ≠ on-disk manifest.** The pipeline writes `manifest.json` with `pages_base: "pages"` (relative) so it stays compatible with `svr-reader serve`. The API rewrites `pages_base` to the absolute URL `/chapters/{jobId}/pages` on read, so the iframe can find images regardless of where the reader HTML is hosted.
 
@@ -662,22 +676,34 @@ data/jobs/{jobId}/
 
 ### 4.9 Cache / dedupe semantics
 
-> **Job identity is in transition.** The cache key *was* a deterministic hash of
-> the normalized source URL, and `svr_api/jobs/ids.py` held both halves of it.
-> The pivot (§4.10, §7) removed the URL, so `normalize_url` and the host
-> allowlist it enforced are gone from that module. `job_id_for` stays, now taking
-> an opaque key rather than a URL — the hashing was never the part that was
-> URL-specific. **What a job is identified by is currently an open question**,
-> answered by the ingestion flow that does not exist yet; this document does not
-> pre-empt it. Nothing new enters the cache meanwhile, because ingestion is
-> closed (§4.1).
->
-> What the replacement has to preserve is the property the URL hash bought: the
-> same chapter submitted twice must land on the same job, so the second
-> submission is a cache hit rather than a second run of the worker's only CPU.
-> Worth noting what the URL hash did *not* buy, since it bounds how good the bar
-> is — two different URLs for the same pages were two independent jobs and two
-> full detection runs.
+**A job is identified by its content.** Each page's identity is the SHA-256 of
+its raw image bytes (computed client-side during extraction, re-verified by the
+server at upload); the chapter's identity — and the job id — is
+`chapter_id_for(page_hashes)` in `svr_api/jobs/ids.py`: SHA-256 over the
+ordered, newline-joined page hashes, truncated to 32 hex chars. Order is part
+of identity, because the manifest's page order is part of what the id names.
+
+Three properties fall out, and they are the point:
+
+- **Dedupe is stronger than the URL hash ever was.** Two people holding
+  byte-identical chapters (the common case for a popular release) collapse to
+  one job id — one manifest, one detection run — no matter how their archives
+  were packed or named. The URL hash could not even see that case.
+- **Partial overlap dedupes per page.** Predictions are cached globally per
+  page hash (`preds/{detector}/{revision}/{page_hash}.json`, §4.8), so a
+  chapter sharing 38 of 40 pages with anything ever processed sends 2 pages to
+  the worker. Only the prediction JSON is shared between users; page bytes
+  never are (uploads are per-job and transient).
+- **The id length is a security parameter, not a URL-aesthetics choice.** The
+  id keys a cache shared between users. At the old 16 hex chars (64 bits) a
+  collision is ~2^32 work — feasible — and whoever finds one overwrites
+  someone else's chapter. 32 hex (128 bits) puts that out of reach. The upload
+  flow additionally verifies each page's claimed hash server-side before it
+  enters the cache (poisoning defence, §4.10-replacement, forthcoming).
+
+What byte-identity deliberately does not catch: two different *rips* of the
+same chapter (re-encoded JPEGs hash differently). That is the correct v1
+boundary — exact, cheap, unambiguous; perceptual hashing could close it later.
 
 The retired scheme, kept as the record of what a job ID used to mean:
 
@@ -794,6 +820,15 @@ class Settings(BaseSettings):
 > Note that `SVR_SEARCH_RATE_LIMIT` was the *browse* bucket only. Submission
 > rate limiting (`SVR_SUBMIT_LIMIT` / `SVR_SUBMIT_WINDOW_SECONDS`), the queue
 > depth cap and the body-size cap are untouched and still guard the queue.
+
+**`SVR_DETECTOR` and `SVR_MODEL_REVISION` are shared settings** (moved up from
+the worker into `svr_api.config.StorageSettings`, 2026-08-27). Only the worker
+*loads* a model, but the pair names the cross-user prediction-cache namespace
+(§4.8), which the API must check at submit time to answer "which pages do you
+need". One definition means the namespace the API checks and the one the
+worker fills cannot drift. Every other model knob (device, upsample, NMS
+values, weight distribution) stays worker-only; the API still never imports
+torch.
 
 ### 4.14 Logging & observability
 

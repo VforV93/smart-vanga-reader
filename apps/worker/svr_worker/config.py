@@ -76,14 +76,14 @@ class WorkerSettings(StorageSettings):
     )
 
     # ── Detector ─────────────────────────────────────────────────
-    # Moved here from the API in the worker split: this is the only
-    # process that loads a model. Default is `magi_v2` because the
-    # deployment target is CPU and v3's autoregressive decoder is too
-    # slow there for interactive reads.
-    detector: Literal["magi_v2", "magi_v2_ultra", "magi_v3", "magi_v3_vanilla"] = Field(
-        default="magi_v2",
-        description="Which detector backend to load at startup.",
-    )
+    # `detector` and `model_revision` moved UP into StorageSettings
+    # (2026-08-27): they name the cross-user prediction-cache namespace,
+    # which the API must be able to check at submit time, so both
+    # processes need one definition. Everything else about *loading*
+    # the model stays here — the API still never imports torch.
+    # Default is `magi_v2` because the deployment target is CPU and
+    # v3's autoregressive decoder is too slow there for interactive
+    # reads.
     device: Literal["auto", "cuda", "mps", "cpu"] = Field(
         default="auto",
         description="Torch device passed to the predictor.",
@@ -147,13 +147,6 @@ class WorkerSettings(StorageSettings):
     model_source: Literal["local", "spaces"] = Field(
         default="local",
         description="Where fine-tuned weights come from.",
-    )
-    model_revision: str = Field(
-        default="step-12000",
-        description=(
-            "Checkpoint identifier under models/{detector}/{revision}/ in "
-            "storage. Also what the worker reports as ModelInfo.revision."
-        ),
     )
     model_cache_dir: Path = Field(
         default=Path("data/models"),
