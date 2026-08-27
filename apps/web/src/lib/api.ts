@@ -63,11 +63,10 @@ async function throwApiError(r: Response, fallback: string): Promise<never> {
 }
 
 /*
- * There is no submit call here any more. `POST /chapters` survives only
- * to answer 503 `ingestion_disabled`, and the upload flow that replaces
- * it will send a file rather than a URL, so the old `submitChapter(url)`
- * wrapper is gone rather than parked — git history has it if the shape
- * of the request is ever worth revisiting.
+ * There is no submit call here yet. The API's negotiate-then-upload
+ * ingestion (POST /chapters with page hashes, then PUT per needed page)
+ * is live server-side; the client half lands with the open-a-file flow,
+ * which owns extraction, hashing and upload progress.
  */
 
 export async function getJob(jobId: string): Promise<JobStatus> {

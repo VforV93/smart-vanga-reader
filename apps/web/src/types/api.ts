@@ -24,6 +24,8 @@ export type Panel = S["Panel"];
 export type TextBox = S["TextBox"];
 export type Box = S["Box"];
 export type CreateChapterRequest = S["CreateChapterRequest"];
+export type PageRef = S["PageRef"];
+export type ChapterSubmitResponse = S["ChapterSubmitResponse"];
 
 /** ErrorCode is a Literal union in schemas.py — extract it for JobError. */
 export type ErrorCode = JobError["code"];

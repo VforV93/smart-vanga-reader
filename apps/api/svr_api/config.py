@@ -6,11 +6,11 @@ package root) is honoured; see ``.env.example`` for the full list of
 knobs.
 
 :class:`StorageSettings` holds the fields both deployables need — the
-API serves artifacts, the worker writes them, and both log into the same
-collected stream — so ``svr_worker`` can inherit it rather than restating
-that wiring and drifting from it.
-Detector configuration lives in the worker, not here: the API process no
-longer loads a model.
+API serves artifacts, the worker writes them, both log into the same
+collected stream, and both must agree on the prediction-cache namespace
+(detector + model revision) — so ``svr_worker`` can inherit it rather
+than restating that wiring and drifting from it. The knobs for *loading*
+a model stay in the worker: the API names the model, it never imports it.
 """
 
 from __future__ import annotations
@@ -277,13 +277,37 @@ class Settings(StorageSettings):
             "open — check the chapters.submit log line."
         ),
     )
-    max_request_bytes: int = Field(
-        default=64 * 1024,
+    max_pages_per_chapter: int = Field(
+        default=400,
+        ge=1,
+        description=(
+            "Pages one submission may declare. A long chapter is ~60 and "
+            "a fat omnibus volume ~300, so 400 is well clear of real "
+            "content while bounding what a single POST can commit the "
+            "worker to — every page past the cache is minutes of CPU."
+        ),
+    )
+    max_page_bytes: int = Field(
+        default=16 * 1024 * 1024,
         gt=0,
         description=(
-            "Request body cap. No current request carries bulk data, so "
-            "this is generous; it exists so an oversized body is refused "
-            "before it is buffered."
+            "Per-page upload cap. A 2000x3000 scan is ~1-3 MB as JPEG or "
+            "WebP and ~8 MB as a lossless PNG, so 16 MiB accepts anything "
+            "a real page can be while refusing an archive uploaded whole."
+        ),
+    )
+    max_request_bytes: int = Field(
+        default=256 * 1024,
+        gt=0,
+        description=(
+            "Body cap for every request *except* a page upload, which is "
+            "bulk by nature and gets max_page_bytes instead. Sized by the "
+            "largest of the rest: the negotiation body, which carries "
+            "max_pages_per_chapter page descriptors at roughly 120 bytes "
+            "each plus their filenames. 64 KiB was the old value and left "
+            "a 400-page submission with long filenames failing as "
+            "`request_too_large` — a limit sized before there was "
+            "anything to size it against."
         ),
     )
 

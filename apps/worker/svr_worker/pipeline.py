@@ -92,7 +92,6 @@ logger = structlog.get_logger(__name__)
 async def run_job(
     *,
     job_id: str,
-    source_url: str,
     client: ApiClient,
     storage: Storage,
     predictor: Predictor,
@@ -126,7 +125,7 @@ async def run_job(
             await _restore_scratch(job_id, scratch, client, storage)
         else:
             pages_upload = await _do_download(
-                job_id, source_url, scratch, client, storage, download_concurrency
+                job_id, scratch, client, storage, download_concurrency
             )
         await _do_detect(
             job_id, scratch, client, storage, predictor, batch_size, pages_upload
@@ -205,26 +204,29 @@ async def run_job(
 
 async def _do_download(
     job_id: str,
-    source_url: str,
     scratch: Path,
     client: ApiClient,
     storage: Storage,
     concurrency: int,
 ) -> asyncio.Task[None]:
-    """Unreachable: there is nothing left to download from.
+    """Not implemented yet: assembling a chapter from client uploads.
 
     The connectors that turned a chapter URL into page images are gone,
-    and ``POST /chapters`` refuses every submission, so no fresh job can
-    reach this stage — only continuations are queued, and those restore
-    their pages from storage. Raising rather than deleting the stage
-    keeps the shape of the pipeline visible while the upload flow that
-    supplies pages is written, and turns "somehow a fresh job got
-    queued" into one loud ``internal`` failure with a traceback in
+    and nothing replaces them — the browser now sends the pages itself,
+    and the API stores them under ``uploads/{job_id}/{page_hash}`` before
+    the job is ever queued (§4.9). What belongs here is the stage that
+    reads ``pages.json``, pulls those uploads (plus whatever the
+    prediction cache already answers) into scratch, and publishes them
+    as the job's page images. That is the next piece of work.
+
+    Raising rather than deleting the stage keeps the shape of the
+    pipeline visible, and turns "a fresh job got claimed before this
+    landed" into one loud ``internal`` failure with a traceback in
     ``error.log`` instead of a confusing empty chapter.
     """
     raise RuntimeError(
-        f"job {job_id} reached the download stage, but chapter ingestion is "
-        "disabled: nothing should be queued as fresh work."
+        f"job {job_id} reached the assembly stage, which does not read "
+        "client uploads yet."
     )
 
 

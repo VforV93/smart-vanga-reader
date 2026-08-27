@@ -9,7 +9,7 @@ differ, the differences are called out inline and the authority is
 now open with a retirement note instead of being deleted, because the argument
 behind each was sound for what Vanga was at the time and is worth not having to
 rediscover.
-**Scope:** Design of the browser-facing web application that wraps the `svr` pipeline (`detect` → `reader manifest`) so a chapter can be read with panel-aware rendering as soon as its first pages are analysed. This line used to end "so users can paste a MangaKatana chapter URL and read it immediately"; the ingestion half of that is retired and its replacement is not built, so `POST /chapters` currently answers `503` (§4.1).
+**Scope:** Design of the browser-facing web application that wraps the `svr` pipeline (`detect` → `reader manifest`) so a chapter can be read with panel-aware rendering as soon as its first pages are analysed. This line used to end "so users can paste a MangaKatana chapter URL and read it immediately"; the ingestion half of that is retired, and what replaces it is a negotiation followed by an upload from the browser (§4.1).
 
 ---
 
@@ -18,7 +18,7 @@ rediscover.
 ### Goals
 
 - Single-page web app: submit a chapter, watch a live progress card, then read it in the existing panel-aware reader. Until 2026-08-27 this goal read "paste a MangaKatana chapter URL". The *shape* of the flow survived the pivot; where the pages come from did not.
-- Reuse the existing Python `svr` pipeline as-is (`svr.detect.magi_v2`, `svr.reader.manifest`). The pipeline's first stage is a gap: the site connectors under `svr.download` went with the pivot (§6.1, §4.5). What survives there is source-agnostic and still useful — `fetch.py`'s paced concurrent image fetching and `base.py`'s typed `SourceError` hierarchy, which is what lets the runner map a failure onto a `JobError.code` without parsing strings.
+- Reuse the existing Python `svr` pipeline as-is (`svr.detect.magi_v2`, `svr.reader.manifest`). The pipeline's first stage is a gap: the site connectors under `svr.download` went with the pivot, and the assembly stage that replaces them is not written (§6.1, §4.5). What survives there is source-agnostic and still useful — `fetch.py`'s paced concurrent image fetching and `base.py`'s typed `SourceError` hierarchy, which is what lets the runner map a failure onto a `JobError.code` without parsing strings.
 - Reuse the existing `web/reader.{html,css,js}` viewer with **no port**, mounted via `<iframe>`.
 - Deterministic job IDs so submitting the same chapter twice is a cache hit. The ID is a content hash of the chapter's ordered pages (§4.9), so the dedupe works across users and across differently-packed archives of the same pages.
 - Real-time progress via Server-Sent Events, with human-readable messages the server owns.
@@ -56,12 +56,15 @@ rediscover.
                      │     /             — home               │
                      │     /read/:jobId  — <iframe> reader    │
                      │                                        │
+                     │   holds the pages: unpacks the archive │
+                     │   and hashes each page (§4.9)          │
                      └───────────────┬────────────────────────┘
-                                     │  HTTP (fetch + SSE)
+                                     │  HTTP (fetch + SSE + page PUTs)
                      ┌───────────────▼────────────────────────┐
                      │  apps/api  (FastAPI, no torch)         │
                      │                                        │
-                     │   POST /chapters      — 503 (§4.1)     │
+                     │   POST /chapters          — negotiate  │
+                     │   PUT  /chapters/{id}/pages/{hash}     │
                      │   GET  /jobs/{id}                      │
                      │   GET  /jobs/{id}/events   (SSE)       │
                      │   GET  /chapters/{id}/manifest         │
@@ -84,7 +87,7 @@ rediscover.
                                      │ push status
                      ┌───────────────┴────────────────────────┐
                      │  apps/worker  (no HTTP ingress)        │
-                     │   1. get pages — gap, see §4.5         │
+                     │   1. assemble pages — gap, see §4.5    │
                      │   2. detect    (svr.detect.*)          │
                      │   3. manifest  (svr.reader.*)          │
                      │   weights fetched from object storage  │
@@ -93,9 +96,12 @@ rediscover.
                      ┌───────────────▼────────────────────────┐
                      │  Storage  (Spaces, or local disk)      │
                      │    {prefix}jobs/{jobId}/status.json    │
+                     │                        pages.json      │
                      │                        pages/*.jpg     │
                      │                        preds/*.json    │
                      │                        manifest.json   │
+                     │    {prefix}uploads/{jobId}/{pageHash}  │
+                     │    {prefix}preds/{detector}/{rev}/…    │
                      │    models/{detector}/{revision}/…      │
                      └────────────────────────────────────────┘
 ```
@@ -113,9 +119,12 @@ this diagram never drew but the worker's stage 1 assumed: the upstream site. The
 made outbound requests to MangaKatana or MangaPlus and pulled a chapter's pages down on
 the user's instruction. That arrow is gone in both directions. Nothing in the deployment
 now fetches third-party content, and no request the API accepts can cause it to (§4.1,
-§4.10). Everything downstream of stage 1 — batched detection, manifest publication,
-the claim/report protocol, SSE fan-out — is untouched by this, which is why the diagram
-otherwise reads the same.
+§4.10). What took the upstream site's place is the browser: it unpacks the archive,
+hashes each page, and uploads the pages the server does not already have an answer for
+(§4.1, §4.9). The API is a store-and-forward point for those bytes and never reaches
+outward for them. Everything downstream of stage 1 — batched detection, manifest
+publication, the claim/report protocol, SSE fan-out — is untouched by this, which is
+why the diagram otherwise reads the same.
 
 ---
 
@@ -205,16 +214,21 @@ smart-vanga-reader/
 
 | Method | Path | Purpose | Success | Notable errors |
 |---|---|---|---|---|
-| `POST` | `/chapters` | Submit a chapter | — (see below) | `503 ingestion_disabled`, `422` on a malformed body |
+| `POST` | `/chapters` | Negotiate: page list in, needed pages out | `202`/`200 ChapterSubmitResponse` | `422` malformed body or `too_many_pages`, `429 rate_limited`, `503 queue_full` |
+| `PUT`  | `/chapters/{id}/pages/{hash}` | Upload one page's raw bytes | `200 JobStatus` | `400 hash_mismatch`, `404` unknown job or page, `409 not_accepting_pages`, `413 request_too_large` |
 | `GET`  | `/jobs/{id}` | Poll status snapshot | `200 JobStatus` | `404` |
 | `GET`  | `/jobs/{id}/events` | SSE status stream | `200 text/event-stream` | `404` |
 | `GET`  | `/chapters/{id}/manifest` | Reader manifest | `200 Manifest` | `404`, `409 not_ready` |
 | `GET`  | `/chapters/{id}/pages/{file}` | Page image | `200 image/*` | `404` |
 | `GET`  | `/healthz` | Liveness (for dev) | `200 {status:"ok"}` | — |
 
-Deliberately omitted: delete-chapter, retry-endpoint. Retry is implicit: `POST /chapters` on a `failed` job triggers a rerun (see §4.9) — which is true of the endpoint's design and unreachable while it is closed.
+Deliberately omitted: delete-chapter, retry-endpoint. Retry is implicit: re-submitting a `failed` job either replays the cached failure or rebuilds it, depending on whether anything was ever decided about the chapter (see §4.9).
 
-**Ingestion is closed, and `POST /chapters` is a stub.** It used to answer `202` for a fresh URL, `200` for one already known, and `400 invalid_url` for anything else. It now answers `503 ingestion_disabled` for every well-formed submission: the connectors that gave it something to do are gone (§6.1) and the flow that replaces them is not built. The route *and its request body* are kept rather than deleted. The route because it is the seam the replacement fills, and because a `503` with a typed code is a truthful answer a client can render, where a `404` would read as a bug and a `400 invalid_url` would be a lie about whose fault it is. The body because validating and discarding it keeps the client's failure modes unchanged across the gap: a malformed body is still a `422`, exactly as before. **Everything downstream of submit is unaffected** — a job that already exists still detects, streams, and reads exactly as the rest of this section describes.
+**Ingestion is a negotiation, then an upload.** `POST /chapters` carries no image bytes. It takes the ordered page list — `{hash, name, width, height}` per page, the hash being the client-computed SHA-256 of that page's raw bytes — plus the chapter's labels, and answers `ChapterSubmitResponse{status, needed_pages}`: `202` for a job it just created, `200` for one that already existed (a cache hit, one in flight, or a half-panelled chapter picked back up, §4.9). `needed_pages` is the subset of the submitted hashes whose bytes the server does not already hold: neither a prediction in the cross-user cache `preds/{detector}/{revision}/` nor an upload already sitting against this job. The client `PUT`s exactly those and nothing else. The last needed page to land moves the job to `queued` and enqueues it exactly once; a submission whose `needed_pages` comes back empty is answerable from cache and is enqueued immediately.
+
+**The page hash is in the path because the server checks it.** Every uploaded body is re-hashed and a mismatch is refused with `400 hash_mismatch`. That is the cache-poisoning defence, and it is what makes a *shared* prediction cache safe: predictions are keyed by page hash and read by everyone, so bytes accepted under a hash they do not have would hand somebody else's chapter an answer computed from this one. The upload is idempotent — re-sending a page that already landed is a no-op that returns the current status — which is what lets a client retry a request whose response it never saw. It is deliberately **not** rate limited: one chapter is one submission and hundreds of uploads, so a per-request budget here would throttle the very clients the submission limiter already counted once (§4.13).
+
+**What this replaced, and the interval in between.** Until 2026-08-27 the route took a MangaKatana chapter URL and answered `202` for a fresh one, `200` for one already known, `400 invalid_url` for anything else. When the connectors were deleted it spent one increment answering `503 ingestion_disabled` to every well-formed submission, keeping both the route and its request body rather than deleting them: the route because it was the seam the replacement would fill, and a typed `503` is an answer a client can render where a `404` would read as a bug and a `400 invalid_url` would be a lie about whose fault it is; the body because validating and discarding it kept the client's failure modes unchanged across the gap. That reasoning did its job and is now spent — nothing returns `ingestion_disabled`, and `CreateChapterRequest` describes pages rather than a URL. **Everything downstream of submit was unaffected throughout**, which is why the rest of this section reads the same as it did before either change.
 
 **Browsing is gone, and it is worth recording what it was.** Five routes lived in this table until 2026-08-27: `GET /search` and `GET /titles/{titleId}/chapters` over MangaPlus, `GET /search/katana` and `GET /titles/katana/{slug}/chapters` over MangaKatana, and `GET /catalog` over a pre-built series index held in Spaces. They shipped as two independent route pairs rather than one merged surface, and the reason was good: neither source carried the other's metadata (MangaPlus is keyed by an integer `titleId` and answered from a cached title catalogue, MangaKatana by a string `slug` scraped from server-rendered HTML, because it publishes no API at all), so a merged model would have been mostly-null on both sides. The one field they shared on purpose was `viewer_url`, which the client POSTed to `/chapters` — that kept the submit path identical whichever group a chapter came from, and it is the part of the design worth reusing if Vanga ever browses anything again.
 
@@ -242,15 +256,25 @@ Lives in `apps/api/svr_api/schemas.py`. These are the wire contract — the fron
 > the listing below, which is why this note names them rather than the listing
 > showing them struck through.
 >
-> **Two things in the listing are now counterfactual.** `CreateChapterRequest.url`
-> is described below as a MangaKatana chapter URL; the field survives, is still
-> validated, and is then discarded, so its description now says as much. Keeping
-> it means a malformed body is still a `422` and a well-formed one a `503`, which
-> is the same pair of failures a client already handles (§4.1). And the URL-shaped
-> error codes (`invalid_url`, `source_unreachable`, `chapter_not_found`,
-> `download_failed`) name failures of a fetch that no longer happens, and no path
-> produces any of them. They are still declared because removing them would be a
-> wire-contract change for no gain while ingestion is being rebuilt.
+> **The request half of the listing is counterfactual, and so is one field of
+> `JobStatus`.** `CreateChapterRequest.url` is gone: the request is now
+> `{pages: list[PageRef], chapter: ChapterMeta}`, and `PageRef`
+> (`hash`/`name`/`width`/`height`), `ChapterSubmitResponse` (`status` +
+> `needed_pages`) and `PageManifest` (the persisted submission, §4.8) are new
+> alongside it. `ChapterMeta` lost `page_count` — it is `len(pages)` on the
+> submission, and a second copy could only disagree — and gained `filename`, the
+> archive the reader opened, so a job can be shown back in the terms it was
+> submitted in. `JobStatus.source_url` is gone and `JobStatus.chapter` carries
+> the labels instead (§4.15). The `hash` field is pattern-constrained to
+> lowercase hex SHA-256 at the schema boundary, because it is a storage key:
+> an unconstrained string would let a submission name any object under
+> `uploads/` or `preds/`.
+>
+> **The URL-shaped error codes are still declared and still unreachable.**
+> `invalid_url`, `source_unreachable`, `chapter_not_found` and `download_failed`
+> name failures of a fetch that no longer happens, and no path produces any of
+> them. Removing them is a wire-contract change that buys nothing; they are
+> also the vocabulary a stored pre-pivot `status.json` may still use.
 
 ```python
 from enum import Enum
@@ -358,41 +382,47 @@ class Manifest(BaseModel):
 
 ### 4.3 Job state machine
 
-> **The top two edges are currently dead.** `POST` no longer creates a job
-> (§4.1), so nothing enters `queued` by submission, and `downloading` is
-> unreachable because stage 1 raises (§4.5). Every state and every other edge
-> below is live. A job re-queued at startup or handed off enters `detecting`
-> directly (§4.11, §4.17), which is the whole graph an existing chapter
-> traverses. `JobState.downloading` is still declared; it is simply never
-> assigned.
+> **`downloading` reversed direction with the pivot, and the diagram below is
+> updated for it.** It now means "receiving page bytes from the browser that
+> submitted the chapter", and it is the API that sets it, not a worker. The name
+> survived because the phase still means "the pages are being assembled" and
+> renaming it would have invalidated every stored `status.json` for a cosmetic
+> gain. The consequence that matters: a job in `downloading` is owned by nobody,
+> so `CLAIMED_STATES` is just `{detecting}`, the stale-job reaper skips it, and a
+> submitter who stops uploading is failed as `abandoned` by
+> `registry.abandon_idle_uploads` rather than as `interrupted` by the reaper
+> (§4.11, §4.16). One edge is still dead: the worker's assembly stage is not
+> written, so a *fresh* job that reaches a worker fails `internal` from `queued`
+> before it ever reports `detecting` (§4.5). Continuations traverse the graph in
+> full.
 
 ```
-       ┌──────────┐   nobody waiting, at claim
-POST → │  queued  │ ───────────────────────────► failed(abandoned)
-       └────┬─────┘
-            │  claimed by a worker
-            ▼
-       ┌─────────────┐   download fails
-       │ downloading │ ──────────────► failed
-       └────┬────────┘
-            │  all pages saved
-            ▼
-       ┌───────────┐   detect fails
-       │           │ ─────────────────────────► failed
-       │           │
-       │           │   nobody waiting, mid-run
-       │ detecting │ ─────────────────────────► failed(abandoned)
-       │           │
-       │           │   re-submitted, or found at startup
-       │           │ ◄───────────────────────── failed(abandoned)
-       │           │   with a manifest           and failed(interrupted)
-       └────┬──────┘   (§4.16, §4.17)
-            │
-            │  every batch detected
-            ▼
-       ┌───────┐
-       │ ready │  ← terminal
-       └───────┘
+                      ┌─────────────┐   submitter stops uploading
+POST, pages needed ─► │ downloading │ ───────────────────────────► failed(abandoned)
+                      └──────┬──────┘
+                             │  last needed page uploaded
+                             ▼
+                      ┌──────────┐   nobody waiting, at claim
+POST, all cached ───► │  queued  │ ───────────────────────────► failed(abandoned)
+                      └────┬─────┘
+                           │  claimed by a worker
+                           ▼
+                      ┌───────────┐   assembly or detect fails
+                      │           │ ─────────────────────────► failed
+                      │           │
+                      │           │   nobody waiting, mid-run
+                      │ detecting │ ─────────────────────────► failed(abandoned)
+                      │           │
+                      │           │   re-submitted, or found at startup
+                      │           │ ◄───────────────────────── failed(abandoned)
+                      │           │   with a manifest           and failed(interrupted)
+                      └────┬──────┘   (§4.16, §4.17)
+                           │
+                           │  every batch detected
+                           ▼
+                      ┌───────┐
+                      │ ready │  ← terminal
+                      └───────┘
 ```
 
 Two things about this that the original design did not have:
@@ -400,7 +430,9 @@ Two things about this that the original design did not have:
 * **`failed` is no longer always terminal in practice.** It still is as a *state* — the SSE stream closes, `finished_at` is set — but a failure in `RETRYABLE_ERROR_CODES` (`abandoned`, `interrupted`) can be brought back to `detecting` by `registry.resume()`, keeping everything already panelled. Only a chapter that never published a manifest is rebuilt from scratch (§4.9, §4.17).
 * **`detecting` does not imply "a worker is running this".** A chapter that handed its remaining batches back sits in `detecting` while its continuation waits in the queue with no owner. That is why the stale-job reaper has to be told what is queued (§4.11).
 
-State transitions are the **only** thing that emits SSE events (see §4.7). Progress updates within a state (e.g. page 3/24 downloaded) also emit events, throttled.
+State transitions are the **only** thing that emits SSE events (see §4.7). Progress updates within a state (e.g. detection page 3/24) also emit events, throttled.
+
+**`downloading` is the exception, and deliberately so.** A page `PUT` bumps the job's presence clock (§4.16) but does not write its status, so the state broadcasts twice in its life: once on entry, carrying "Waiting for N of M pages…", and once when the last needed page turns it into `queued`. Per-page upload progress is the client's own — it knows exactly how many pages it has sent — and routing each one through `registry.update` would buy a duplicate of that at the cost of a storage write and an SSE broadcast per page.
 
 #### 4.3a Progressive detection (batches)
 
@@ -439,14 +471,23 @@ Combines in-memory (for SSE fan-out and hot reads) with on-disk (for cache hits 
 
 > **The sketch below is the original design and has drifted.** `data_dir`
 > became a `Storage` (local disk or Spaces); `get_or_create` split into
-> `fetch`/`create` around a public `create_lock`; `load_from_disk` is
-> `load_from_storage`, and it no longer blanket-fails every non-terminal
-> job (§4.11) — it returns the resumable ones. The registry also tracks
-> two things that are deliberately **not** on `JobStatus`, because they
-> would each cost a durable write and an SSE broadcast per client
-> request: `_last_interest` (presence, §4.16) and `_handoffs`
-> (displacement budget, §4.17). Read `svr_api/jobs/registry.py` for the
-> real surface.
+> `fetch`/`create` around a public `create_lock`, and `create` takes the
+> submitted `ChapterMeta` where it used to take a `source_url`;
+> `load_from_disk` is `load_from_storage`, and it no longer blanket-fails
+> every non-terminal job (§4.11) — it returns the resumable ones. The
+> registry also tracks three things that are deliberately **not** on
+> `JobStatus`, because they would each cost a durable write and an SSE
+> broadcast per client request: `_last_interest` (presence, §4.16),
+> `_handoffs` (displacement budget, §4.17) and `_pending_uploads` (the
+> page hashes a submitting client still owes, §4.1). The last is in memory
+> only and that is a decision, not an oversight: a process replacement
+> mid-upload already fails the job — it is non-terminal with no manifest,
+> so `load_from_storage` marks it `interrupted` — and the client
+> re-submits. `record_upload` does its test-and-claim in one synchronous
+> step, with no `await` between "is anything still missing?" and "then it
+> is mine to queue", because a browser uploads several pages at once and
+> two handlers can both be one page short when they start. Read
+> `svr_api/jobs/registry.py` for the real surface.
 
 ```python
 # jobs/registry.py — sketch
@@ -495,22 +536,25 @@ class JobRegistry:
 > ignore that answer: they fire from a detector thread, and raising there
 > would land inside model code mid-forward-pass.
 >
-> **Stage 1 is a hole.** `svr.download.mangakatana` and `svr.download.mangaplus`,
-> which the `# ── 1. Download ──` block below called into, were deleted on
-> 2026-08-27 (§6.1). `_do_download` is still there and does nothing but raise a
-> bare `RuntimeError`, which lands as `internal` with a traceback in `error.log`.
-> That is deliberate, not an unfinished stub: nothing should ever be queued as
-> fresh work while ingestion is closed (§4.1), so if something is, the useful
-> outcome is one loud failure rather than a quietly empty chapter. Keeping the
-> function also keeps the pipeline's shape legible while its replacement is
-> written.
+> **Stage 1 is a hole, and it is now an *assembly* hole rather than a download
+> one.** `svr.download.mangakatana` and `svr.download.mangaplus`, which the
+> `# ── 1. Download ──` block below called into, were deleted on 2026-08-27
+> (§6.1). `_do_download` is still there and does nothing but raise a bare
+> `RuntimeError`, which lands as `internal` with a traceback in `error.log`.
+> What belongs in its place is the stage that reads `jobs/{id}/pages.json`,
+> pulls the client's uploads out of `uploads/{id}/` together with whatever the
+> prediction cache already answers, and publishes them as the job's page images
+> (§4.1, §4.9). Until that is written, a fresh job that reaches a worker fails
+> loudly rather than producing a quietly empty chapter, which is the useful
+> outcome of the two. Keeping the function keeps the pipeline's shape legible
+> meanwhile.
 >
 > **Continuations still run end to end**, which is the reason this is survivable
 > at all. `resume=True` never touched stage 1: a continuation rebuilds its pages
 > from storage (`_restore_scratch`, §4.17) and goes straight to detection. So a
 > chapter already in the bucket still detects, republishes and reads exactly as
-> described. Stages 2 and 3 are untouched and are what the upload flow will hand
-> its pages to.
+> described. Stages 2 and 3 are untouched and are what the assembly stage will
+> hand its pages to.
 
 
 ```python
@@ -632,7 +676,7 @@ async def job_events(job_id: str, registry: JobRegistry = Depends(get_registry))
 ```
 event: status
 id: 1
-data: {"job_id":"a1b2…","state":"downloading","message":"Downloading page 3 of 24…","progress":{"current":3,"total":24},"source_url":"…"}
+data: {"job_id":"a1b2…","state":"downloading","message":"Waiting for 12 of 40 pages…","chapter":{"series":"…","chapter":"12","title":null,"filename":"…"}}
 ```
 
 ### 4.8 Filesystem layout per job
@@ -647,7 +691,8 @@ jobs/{jobId}/
 ├── status.json      # persisted JobStatus (includes all metadata from §4.15)
 ├── error.log        # full traceback if state=failed; absent otherwise
 ├── pages.json       # the submission's ordered page list: name, hash, dims (§4.9)
-├── pages/           # per-job page images (dies with the upload flow's rollout)
+├── pages/           # per-job page images, served at GET /chapters/{id}/pages/{file}
+│                   # (written by assembly, §4.5 — not written by anything today)
 │   ├── 001.webp
 │   └── ...
 ├── preds/           # magi outputs for this job (kept for debugging)
@@ -655,15 +700,20 @@ jobs/{jobId}/
 │   └── ...
 └── manifest.json    # served at /chapters/{id}/manifest with pages_base rewritten
 
-uploads/{jobId}/{page_hash}                    # transient page bytes, deleted at
-                                               # terminal state; the only copies
+uploads/{jobId}/{page_hash}                    # page bytes as PUT by the client;
+                                               # the only copies until assembly
 preds/{detector}/{revision}/{page_hash}.json   # cross-user prediction cache
 ```
 
 The two roots outside `jobs/` are the pivot's storage story in miniature.
-`uploads/` holds user page bytes only while a job needs them and is deleted on
-any terminal outcome (kept across a hand-off, so a continuation still finds
-its pages). `preds/` is the global cache §4.9 describes: namespaced by
+`uploads/` holds the page bytes the client sent, written by
+`PUT /chapters/{id}/pages/{hash}` before the job is queued and read back by the
+assembly stage. It is meant to be transient — deleted on any terminal outcome,
+kept across a hand-off so a continuation still finds its pages — but **nothing
+deletes it yet**: the sweep belongs with the assembly stage (§4.5) and lands
+with it, so today an upload outlives its job. Treat that as a known gap, not as
+the design (see `docs/deployment.md`). `preds/` is the global cache §4.9
+describes: namespaced by
 detector+revision because the same page panelled by two model versions is two
 different answers, shared across users because coordinates are geometry about
 a page, not a copy of it. Changing `SVR_DETECTOR`/`SVR_MODEL_REVISION` starts
@@ -697,9 +747,10 @@ Three properties fall out, and they are the point:
 - **The id length is a security parameter, not a URL-aesthetics choice.** The
   id keys a cache shared between users. At the old 16 hex chars (64 bits) a
   collision is ~2^32 work — feasible — and whoever finds one overwrites
-  someone else's chapter. 32 hex (128 bits) puts that out of reach. The upload
-  flow additionally verifies each page's claimed hash server-side before it
-  enters the cache (poisoning defence, §4.10-replacement, forthcoming).
+  someone else's chapter. 32 hex (128 bits) puts that out of reach. Each page's
+  claimed hash is verified server-side before its bytes are stored, which is the
+  matching defence one level down: see the `400 hash_mismatch` row in §4.1 and
+  `upload_page` in `svr_api/routes/chapters.py`.
 
 What byte-identity deliberately does not catch: two different *rips* of the
 same chapter (re-encoded JPEGs hash differently). That is the correct v1
@@ -721,17 +772,27 @@ def job_id_for(url: str) -> str:
     return hashlib.sha1(normalize_url(url).encode()).hexdigest()[:16]
 ```
 
-`POST /chapters` behaviour. This is what the endpoint did, and what it must do again
-once ingestion reopens; today it answers `503` before reaching any of it (§4.1):
+`POST /chapters` behaviour. The ladder is keyed on what the registry answers for the
+derived job id — `fetch()`, not `get()`, so a job processed before the last restart is
+still a hit, its `status.json` having outlived the process. The old version of this
+table said "folder does not exist"; artifacts moved to object storage (§4.8) and the
+question is now "does the registry know this id, and is what it knows still usable":
 
-| On-disk state          | Response code | Behaviour                                    |
-|------------------------|---------------|----------------------------------------------|
-| folder does not exist  | `202`         | Create, enqueue, return JobStatus(queued)    |
-| `state=ready`          | `200`         | Return existing JobStatus (cache hit)        |
-| `state=downloading`    | `200`         | Return existing JobStatus (join in-flight)   |
-| `state=detecting`      | `200`         | Return existing JobStatus (join in-flight)   |
-| `state=queued`         | `200`         | Return existing JobStatus (join in-flight)   |
-| `state=failed`         | `200`         | Return existing JobStatus **as-is, no rerun**. Full `error.code` + `error.message` + server logs remain available. |
+| What the registry has                                        | Code  | Behaviour                                                                                          |
+|--------------------------------------------------------------|-------|----------------------------------------------------------------------------------------------------|
+| nothing                                                       | `202` | Create, write `pages.json`, answer `needed_pages`. Non-empty ⇒ `downloading`; empty ⇒ enqueued at once |
+| `ready` with a manifest                                       | `200` | Cache hit. `needed_pages: []`                                                                        |
+| `queued` or `detecting`                                       | `200` | Join in flight. `needed_pages: []`                                                                   |
+| `downloading`                                                 | `200` | Join an upload in progress; `needed_pages` is recomputed from storage, so a reopened tab can finish what it started |
+| `failed` with a verdict (`detect_failed`, …)                  | `200` | Returned **as-is, no rerun**. `error.code`, `error.message` and the server logs remain available      |
+| `failed(abandoned)`/`failed(interrupted)` **with** a manifest | `200` | `registry.resume()` plus a continuation on the low lane. `needed_pages: []` — the pages are already durable |
+| the same **without** a manifest, or `ready` whose manifest is gone | `202` | Discarded (`_discard_job`) and rebuilt as if new                                                |
+
+Two consequences worth stating plainly. **A `200` never asks for bytes except from a
+`downloading` job**, because every other state is already past needing them. And
+**resuming is the common way back into a half-built chapter**: a reader returning to
+one that was dropped or orphaned re-enters through this same `POST`, and the `202`
+rebuild is the fallback for when there is provably nothing to salvage (§4.17).
 
 The frontend can distinguish "fresh" from "reused" purely from the response code, but doesn't have to — the same SSE subscription works either way.
 
@@ -739,7 +800,7 @@ The frontend can distinguish "fresh" from "reused" purely from the response code
 
 **Exception: failures that reached no verdict.** `RETRYABLE_ERROR_CODES` in `svr_api/schemas.py` lists the codes where nothing was ever *decided* about the chapter — the worker died holding the claim (`interrupted`, §4.11), or the job was dropped because nobody was waiting for it (`abandoned`, §4.16). Re-submitting one of those discards the job and rebuilds it (`202`) rather than replaying the cached failure. The reasoning above does not apply to them: there is no diagnosis to preserve, and since the error card offers no retry, caching them would leave the chapter permanently unopenable.
 
-**Concurrency at the create step:** wrap the folder-existence check + folder creation in a global `asyncio.Lock`. The critical section is short (a `Path.exists` and `mkdir`), so contention is a non-issue.
+**Concurrency at the create step:** the whole ladder above runs under one global `asyncio.Lock` (`registry.create_lock`), including the per-page cache probes that compute `needed_pages`. The original note said the critical section was short — a `Path.exists` and a `mkdir` — and that stopped being true when the negotiation arrived: a long chapter costs about a second of probes in there. It is still the right trade against a submission budget of ten per client per hour, because the alternatives are two tabs creating the same job, or a joining client reading a page list that is still being written. The probes run at a bounded concurrency (16) so a 400-page negotiation does not open 400 connections to Spaces to answer itself.
 
 ### 4.10 URL validation — retired 2026-08-27
 
@@ -769,6 +830,8 @@ On `lifespan` startup, `registry.load_from_storage()`:
    * **It did not** — nothing to resume from, so it is mutated to `failed(interrupted)` and written back, as before.
 4. Partial `pages/` / `preds/` are left in place either way. For a resumable job they are the *input* to the continuation, not litter.
 
+A job in `downloading` always takes the second branch: it has published no manifest, and the set of pages its client still owed lived only in the old process's memory (§4.4). It becomes `failed(interrupted)`, which is retryable, so re-submitting the same chapter rebuilds the job. The upload itself is not lost with it: `_discard_job` deletes the `jobs/{id}/` prefix and `uploads/{id}/` is not under it, so `needed_pages` on the rebuild still sees every page that had already landed and asks only for the rest. The browser is holding the archive either way, which is what makes this recoverable at all.
+
 **The original rationale was the opposite, and it was right at the time.** It read: *"resuming a partial job is fragile (mangakatana might have rotated URLs, magi crashed for a reason). Failing fast lets the user retry."* That held while a partial job meant a half-finished download of unknown integrity. Two things changed it:
 
 * Progressive detection (§4.3a) made "partial" a well-defined prefix rather than an unknown state. Batches complete in order and their predictions are uploaded *before* the batch is announced, so what is in storage is always a consistent prefix, and `_completed_batches` can read the resume point straight off it. Nothing is inferred.
@@ -780,12 +843,13 @@ The old worry has not disappeared, it has just moved: a job that *crashed* (`det
 
 All errors that reach the user go through one of these paths:
 
-- **`400 invalid_url`** at `POST /chapters`: URL fails Pydantic or `normalize_url` validation. Rendered inline under the input field.
+- **Refusals at `POST /chapters`**, all rendered inline where the chapter was opened: `422` for a malformed body or `too_many_pages` (over `SVR_MAX_PAGES_PER_CHAPTER`), `429 rate_limited` with a `Retry-After`, `503 queue_full` when the fresh lane is full. This bullet used to read `400 invalid_url` for a URL failing Pydantic or `normalize_url`; both the code and the validator are gone (§4.10).
+- **Refusals at `PUT /chapters/{id}/pages/{hash}`**: `400 hash_mismatch` when the bytes do not hash to the name they were sent under, `404` for an unknown job or a hash this chapter does not use, `409 not_accepting_pages` for a job past `downloading` (re-submit to start over), `413 request_too_large` over `SVR_MAX_PAGE_BYTES`. A client that retries an upload it is unsure about gets a `200`, not a duplicate.
 - **`404` at any GET**: unknown `job_id`. Only reachable via a stale bookmark or a bug.
 - **`409 not_ready` at manifest GET**: job exists but isn't `ready` yet. Response body is the current `JobStatus`. Frontend can re-subscribe to SSE.
-- **`JobError` inside a terminal `failed` JobStatus**: pipeline errors. Rendered in `<ErrorCard>` with the `message` and a "Retry" button that just re-POSTs the URL.
+- **`JobError` inside a terminal `failed` JobStatus**: pipeline errors. Rendered in `<ErrorCard>` with the `message`. The original design gave that card a "Retry" button that re-POSTed the URL; there is no retry button, per §4.9's no-auto-retry policy and §5.3.
 
-Not every code is a pipeline error. `interrupted` (§4.11) and `abandoned` (§4.16) are the system giving up on a job rather than a verdict about the chapter, which is why they are in `RETRYABLE_ERROR_CODES` and re-submitting rebuilds. `abandoned` is nearly unreachable in the UI by construction — the job is dropped precisely because nobody was still watching — and shows up only for a backgrounded tab that reconnects after the fact, so its copy stays calm rather than error-shaped.
+Not every code is a pipeline error. `interrupted` (§4.11) and `abandoned` (§4.16) are the system giving up on a job rather than a verdict about the chapter, which is why they are in `RETRYABLE_ERROR_CODES` and re-submitting rebuilds. `abandoned` used to be nearly unreachable in the UI by construction, the job being dropped precisely because nobody was still watching. The upload phase gives it a second, genuinely visible cause: a client that stops sending pages for `SVR_JOB_ABANDONED_SECONDS` has its job failed the same way (§4.16), and that client may well still be looking at the tab. The copy has to stay calm and point at re-submitting, because in both cases nothing about the chapter went wrong.
 
 No uncaught 500s should be user-visible. Pipeline exceptions are caught inside `run_pipeline`, converted to `failed` state, and streamed as SSE.
 
@@ -819,7 +883,27 @@ class Settings(BaseSettings):
 >
 > Note that `SVR_SEARCH_RATE_LIMIT` was the *browse* bucket only. Submission
 > rate limiting (`SVR_SUBMIT_LIMIT` / `SVR_SUBMIT_WINDOW_SECONDS`), the queue
-> depth cap and the body-size cap are untouched and still guard the queue.
+> depth cap and the body-size cap are untouched and still guard the queue —
+> what reaches them is an upload negotiation instead of a URL.
+
+**Three knobs the upload flow added or resized** (`svr_api/config.py`,
+`apps/api/.env.example`):
+
+* `SVR_MAX_PAGES_PER_CHAPTER` (400) bounds the page list one `POST` may declare.
+  A long chapter is ~60 pages and a fat omnibus volume ~300, so this is clear of
+  real content while bounding what a single request can commit the worker to.
+* `SVR_MAX_PAGE_BYTES` (16 MiB) caps one page upload. A 2000x3000 scan is ~1-3 MB
+  as JPEG or WebP and ~8 MB as a lossless PNG, so this accepts any real page and
+  refuses an archive uploaded whole. It is a carve-out in the body-size
+  middleware, matched on the request path because middleware runs before routing,
+  and scoped so no other endpoint inherits the larger allowance. The upload
+  handler re-checks the length it actually received, which is the only cap a
+  chunked request without a `Content-Length` can be held to.
+* `SVR_MAX_REQUEST_BYTES` rose from 64 KiB to **256 KiB**. The old value was sized
+  for a `POST` carrying one URL, and that was right for what it guarded; the
+  negotiation body is now the largest thing that is not a page, at roughly 120
+  bytes per page descriptor plus filenames (a measured 400-page body runs to
+  ~93 KB). At 64 KiB a long submission failed as `request_too_large`.
 
 **`SVR_DETECTOR` and `SVR_MODEL_REVISION` are shared settings** (moved up from
 the worker into `svr_api.config.StorageSettings`, 2026-08-27). Only the worker
@@ -848,11 +932,11 @@ Every job carries the fields declared in `JobStatus` (see §4.2):
 | `created_at`       | at `POST /chapters` (first time)   | Cache age; useful for future GC and diagnostics  |
 | `updated_at`       | every `registry.update()` call     | Detect stuck jobs; sanity-check SSE freshness    |
 | `finished_at`      | on transition to `ready`/`failed`  | Compute stage durations after the fact           |
-| `model.name`       | at submit                          | Which detector was used                          |
-| `model.revision`   | at submit                          | HF commit SHA if the model exposes it, else `"unknown"`. Lets us detect stale cache after a model bump. |
-| `model.device`     | at submit                          | Debug perf differences between runs              |
+| `model.name`       | when a worker claims the job       | Which detector was used. Null until then: the API loads no model and could only guess, and the worker's answer stays true if workers are upgraded mid-queue |
+| `model.revision`   | when a worker claims the job       | The checkpoint identifier, else `"unknown"`. Lets us detect stale cache after a model bump |
+| `model.device`     | when a worker claims the job       | Debug perf differences between runs              |
 | `pipeline_version` | at submit                          | `importlib.metadata.version("svr")` — bump the `svr` package version whenever the manifest schema or postprocessing changes |
-| `source_url`       | at submit                          | Auditable — a cached job can be traced back to what created it. Still a field on `JobStatus`, but nothing writes a new one: no job is being created (§4.1) and the URL it recorded no longer exists as a concept (§4.9). |
+| `chapter`          | at submit, from `CreateChapterRequest.chapter` | Labels only (`series`, `chapter`, `title`, `filename`) so the status card can name what it is waiting on. **Replaces `source_url`**, which was removed from `JobStatus` with the upload flow: it recorded what created the job, and there is no longer a URL to record (§4.9). Nullable, because a `status.json` written before the pivot has no `chapter` and must keep loading. |
 
 Everything above is persisted in `status.json` — no separate metadata file, since `JobStatus` already covers it. On cache hit, the frontend gets all this back in the POST response and can display "cached from 2 days ago (magi_v2 @ ab12cd3)" if it wants to.
 
@@ -865,6 +949,7 @@ A chapter costs minutes of the worker's only CPU. Opening one and closing it aga
 | Touch | When |
 |---|---|
 | `registry.create()` | at submit |
+| `PUT /chapters/{id}/pages/{hash}` | every page the client uploads |
 | `GET /jobs/{id}` | reader mount, via `recordChapterView` |
 | `GET /jobs/{id}/events` | opening an SSE stream |
 | SSE `subscribe()`'s `finally` | that stream closing |
@@ -879,18 +964,23 @@ A **live SSE subscriber is presence in its own right**, whatever the timestamp s
 
 **Both pages that can be watching a job hold a stream.** The status card does (`job-status-card.tsx`), and so does the reader (`read.tsx`), which subscribes for the connection rather than the payload. Without the second one, a chapter being read while it fills in has only the iframe's 2.5s `setTimeout` speaking for it, and browsers throttle background-tab timers to roughly once a minute and stop them entirely in a frozen tab — so a reader that switched tabs could have its chapter dropped out from under it. An open connection needs no timer to keep ticking. `useJobEvents` closes the stream on a terminal state because an `EventSource` cannot distinguish a deliberate server close from a dropped connection and would otherwise reconnect every few seconds for the life of the tab.
 
-Two moments act on it, both against `SVR_JOB_ABANDONED_SECONDS` (45s):
+Uploading counts as presence for the obvious reason: someone pushing bytes at the server is as present as someone reading, and a slow connection must not look like an empty room. It is also what makes the third row of the next table safe.
+
+Three moments act on it, all against `SVR_JOB_ABANDONED_SECONDS` (45s):
 
 | Moment | Where | Effect |
 |---|---|---|
 | Queued, not yet claimed | `GET /internal/jobs/next` | Skipped and failed as `abandoned`; the claim loop moves to the next job on a shared deadline |
 | Claimed and running | `POST /internal/jobs/{id}/status` | The response carries the drop verdict; the worker unwinds at its next stage boundary |
+| Collecting uploads (`downloading`) | `registry.abandon_idle_uploads`, on the reap loop | Failed as `abandoned`. Nothing else would ever finish it: no worker owns the job, so the stale reaper does not look at it (§4.11), and a non-terminal job is still a cache hit that a returning reader could not get past |
+
+The third is the mirror of the first two rather than a special case. A job in `downloading` is waiting on `PUT`s from a browser, and every `PUT` touches it, so silence there means the tab was closed, the archive was too big for the connection, or the person changed their mind. `abandoned` rather than `interrupted` is the honest code: nothing broke, and it is retryable, so re-submitting the chapter picks it back up (§4.11).
 
 The second is the only way to reach a *running* job: workers have no ingress (§2), so there is nowhere to push a cancellation to and the status response is the whole channel. `svr_worker.pipeline` checks it after the download and after each detection batch, raising `JobAbandonedError` to unwind without reporting `ready`. Granularity is therefore one batch, and the check costs nothing extra on the wire. Per-page heartbeats deliberately ignore their answer — those fire from a detector thread, and raising there would propagate into model code mid-forward-pass.
 
 Once a job carries `abandoned`, further worker pushes are answered with the same verdict rather than applied, so in-flight heartbeats cannot mutate a terminal job and a late `ready` cannot resurrect a half-detected chapter. That guard is scoped to `abandoned` on purpose: a job the reaper gave up on as `interrupted` (§4.11) whose worker turns out to be alive should still be allowed to finish.
 
-The skip is self-targeting. A job can only go idle by waiting longer than the threshold, which only happens when the queue is already deep — on an idle system nothing changes.
+The claim-time skip is self-targeting. A queued job can only go idle by waiting longer than the threshold, which only happens when the queue is already deep — on an idle system nothing changes. The upload sweep has no such property and does not need one: its clock is the client's own silence, not contention, so it fires on an empty system too. That is the point of it.
 
 **Coming back is not the same as starting over.** A dropped chapter that published a manifest keeps everything it produced; re-submitting resumes it (§4.17) instead of rebuilding. Only a chapter that never published is discarded, because there is nothing to resume from.
 
@@ -958,17 +1048,20 @@ const router = createBrowserRouter([
 ]);
 ```
 
-- `/` — logo, URL input, status card when a job is running.
+- `/` — logo, recent chapters, status card when a job is running. The URL input this line described went with the pivot (§4.10) and the open-a-file control that replaces it has not landed (§5.3).
 - `/read/:jobId` — mounts the existing reader in an iframe (§5.5).
 
 ### 5.3 Home page state machine
 
-> **The `submitting` edge is closed.** `POST /chapters` answers `503` (§4.1), so
-> nothing can enter `running` by submission any more, and the search UI that fed
-> it was removed on 2026-08-27. The states from `running` onward are still live
+> **The `submitting` edge is closed on the client side only.** The API's half of
+> ingestion is live (§4.1), but `apps/web` has no submit call: the URL form and
+> the search UI that fed it were removed on 2026-08-27, and the open-a-file flow
+> that owns extraction, hashing and upload progress has not landed. So nothing
+> enters `running` by submission yet. The states from `running` onward are live
 > and still reached, by navigating to `/read/:jobId` for a job that already
-> exists. The transitions below are the design the upload flow will re-enter at
-> the top of, which is why they are described rather than struck out.
+> exists. When the client half lands, `submitting` becomes two steps rather than
+> one — `POST /chapters`, then a `PUT` per needed page — and the `400` branch
+> below is really the refusal set in §4.12.
 
 Mirrors the backend state machine, driven by SSE:
 
@@ -992,6 +1085,14 @@ submitting             ← POST /chapters
 **No in-app retry.** Per §4.9, the frontend does not offer a retry button. The error card renders `error.code` + `error.message` and hints that the operator should check `data/jobs/{jobId}/error.log`. If the user pastes the same URL again in the input field, they'll immediately get the cached failed status back — same result, no wasted GPU time.
 
 ### 5.4 Home page component tree
+
+> **The sketch below is the original design and no longer matches
+> `apps/web/src/routes/home.tsx`.** `<UrlForm>` is gone with the pivot (§4.10),
+> and with no way to submit there is nothing on this page to mount a
+> `<JobStatusCard>` or an `<ErrorCard>` for: the page is `<Brand>`, `<Hero>`,
+> `<ComingSoon>` and `<RecentChapters>`, plus the help panel and tour. The card
+> components still exist and are still wired to SSE — they are what the
+> open-a-file flow re-mounts here (§5.3). Read the route for the real tree.
 
 ```
 <HomePage>
@@ -1037,7 +1138,7 @@ Three tiers of feedback in one card:
 
 - **Message line**: `status.message`. The server owns the wording — the frontend never composes strings from state codes.
 - **Progress bar**: only rendered when `status.progress` is present. Uses shadcn `<Progress>`.
-- **Stage breadcrumb**: hardcoded ordered list `[downloading, detecting, ready]`. Icon by current `state`: past = `✓`, current = spinner, future = empty circle.
+- **Stage breadcrumb**: hardcoded ordered list `[downloading, detecting, ready]`. Icon by current `state`: past = `✓`, current = spinner, future = empty circle. The sketch's "Fetching chapter" / "Downloading pages" wording is pre-pivot: `downloading` now means the browser is *uploading* pages (§4.3), and the server's message for it reads "Waiting for N of M pages…". Whatever the card labels that step has to describe sending, not fetching.
 
 **Cache-hit UX:** if `POST` returns `200` with `state=ready`, we can skip rendering the card entirely and navigate immediately. Small quality-of-life win.
 
@@ -1191,10 +1292,10 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | 6 | CORS | Same-origin deployment. CORS config exists only for the Vite dev server (§4.13). Still true: in production `web` and `api` sit behind one hostname. |
 | 7 | Job GC | **Still not implemented, now a deliberate decision.** Measured: ~10 MB/chapter against 250 GiB included storage (~27k chapters), and one worker is too slow to fill it. When added, it must call `registry.evict()` as well as deleting objects, or the API keeps serving `ready` for chapters that no longer exist. |
 | — | Auto-retry on failed | **Never for a verdict** — a chapter that could not be fetched or panelled stays failed, with the full error in `error.log`. **Amended** for failures where nothing was ever decided: `abandoned` and `interrupted` are in `RETRYABLE_ERROR_CODES`, and re-submitting resumes (or rebuilds) rather than replaying the cached failure. See §4.9 / §4.16 / §4.17. |
-| — | Whose CPU is it | **The reader's, while they are there.** Presence is a held-open SSE connection plus the requests a live client already makes. A job nobody is waiting for is skipped at claim or preempted mid-run (§4.16). Erring high on the threshold is deliberate: too high wastes a batch of one worker slot, too low takes a chapter from someone who never left. |
+| — | Whose CPU is it | **The reader's, while they are there.** Presence is a held-open SSE connection plus the requests a live client already makes, page uploads included since ingestion moved to the browser. A job nobody is waiting for is skipped at claim, preempted mid-run, or dropped mid-upload (§4.16). Erring high on the threshold is deliberate: too high wastes a batch of one worker slot, too low takes a chapter from someone who never left. |
 | — | Unit of scheduling | **The first detection batch, not the chapter.** A chapter opens on batch one and fills in underneath the reader, so a fresh submission outranks the remaining batches of one already being read. Two lanes, and a hand-off only when fresh work is actually waiting to justify the scratch rebuild it costs (§4.17). |
 | — | Model isolation | ~~In-thread via `asyncio.to_thread`~~ — **done**. The detector runs in `apps/worker`, a separately deployable component; the API never imports torch. |
-| — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answers `503` until the replacement lands. |
+| — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answered `503` for one increment; **since then it is a negotiation** — page hashes in, `needed_pages` out, the client `PUT`ing the bytes the server does not already have an answer for (§4.1). Two pieces of the replacement are still open: the worker's assembly stage (§4.5) and the browser's open-a-file flow (§5.3). |
 
 ---
 
@@ -1203,9 +1304,10 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 > **Historical.** This sequence was proposed before implementation and was
 > followed; it is kept as the record of how the thing was built, not as a plan.
 > Step 1 built a connector that has since been deleted (§6.1), and step 8's
-> `UrlForm` submits to an endpoint that now answers `503` (§4.1). The
-> ingestion-shaped steps have no successor listed here yet, deliberately: the
-> replacement flow is not designed in this document.
+> `UrlForm` is gone: submission is now a negotiation plus a page upload, and the
+> URL it posted no longer exists as a concept (§4.1, §4.9). The ingestion-shaped
+> steps have no successor listed here, deliberately — the replacement flow is
+> described in §4.1 and §4.9 rather than re-planned here.
 
 Suggested implementation sequence, each step independently testable:
 

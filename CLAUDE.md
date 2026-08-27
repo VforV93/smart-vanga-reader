@@ -12,7 +12,7 @@ FastAPI service (`apps/api`, package `svr_api`), an ML worker (`apps/worker`, pa
 ```bash
 make dev                                        # api (:8000) + worker + web (:5173)
 .venv/bin/python -m pytest tests -q             # svr suite (~95 tests, torch-free, fast)
-.venv/bin/python -m pytest apps/api/tests -q    # API suite (~187 tests, torch-free)
+.venv/bin/python -m pytest apps/api/tests -q    # API suite (~234 tests, torch-free)
 .venv/bin/python -m pytest apps/worker/tests -q # worker suite (~77 tests)
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
@@ -32,23 +32,38 @@ make deploy-status                              # what's actually running
 
 ## Architecture invariants
 
-**0. Nothing in this repo fetches third-party content.** As of 2026-08-27 the
-MangaKatana and MangaPlus connectors, the browse/catalog routes and the search UI are
-deleted, and `POST /chapters` answers `503 ingestion_disabled` until the upload flow
-replaces them. This is not a temporary outage to be worked around: a service that
-reproduces content on a user's instruction is making that reproduction itself and
-forfeits the hosting safe harbours, which is why the pivot happened. **Do not re-add
-server-side fetching of a user-named URL** — not as a convenience, not behind a flag,
-not "just for dev". Two things follow that are easy to misread as unfinished work:
-the pipeline's first stage (`_do_download`) is deliberately a raise, not a stub to
-fill in place, and job identity is now content-based: `jobs/ids.py` derives the job
-id from the ordered page content hashes (`chapter_id_for`, §4.9), which is what makes
-two users' identical chapters collapse to one job and one prediction set. Also
-dormant during the gap:
-the fresh lane is always empty, so `hand_off` (§2c/2d) can never fire and the submit
-rate limiter/queue-depth knobs are inert — the machinery is intact and wakes when the
-upload flow queues fresh work. See §4.10, §4.9 and the pivot row in §7 of
-`docs/webapp-architecture.md`.
+**0. Nothing in this repo fetches third-party content. The browser sends the pages.**
+As of 2026-08-27 the MangaKatana and MangaPlus connectors, the browse/catalog routes
+and the search UI are deleted. Ingestion is a negotiation followed by an upload:
+`POST /chapters` takes the ordered page hashes plus chapter labels and answers
+`ChapterSubmitResponse{status, needed_pages}`, then the client `PUT`s each needed
+page's bytes to `/chapters/{job_id}/pages/{page_hash}` (§4.1, §4.9). This is not a
+temporary shape to be worked around: a service that reproduces content on a user's
+instruction is making that reproduction itself and forfeits the hosting safe
+harbours, which is why the pivot happened. **Do not re-add server-side fetching of a
+user-named URL** — not as a convenience, not behind a flag, not "just for dev".
+Four things follow that are easy to misread:
+   - **The page hash is the whole protocol.** Job identity is content-based
+     (`chapter_id_for` over the ordered page hashes, `jobs/ids.py`), the cross-user
+     prediction cache is keyed by page hash, and an upload's body is re-hashed
+     server-side before it is stored (`400 hash_mismatch`). That last check is the
+     cache-poisoning defence, not a formality: bytes stored under a hash they do not
+     have would hand somebody else's chapter an answer computed from this one.
+   - **`downloading` means "receiving pages from the browser".** The state kept its
+     name through the pivot; the direction reversed. It is therefore *not* in
+     `CLAIMED_STATES` (only `detecting` is) — no worker owns a job in it, so
+     `reap_stale` must not touch it, and `registry.abandon_idle_uploads` fails it as
+     `abandoned` instead when the submitter goes quiet.
+   - **The pipeline's first stage (`_do_download`) still raises**, but it is now the
+     unwritten *assembly* stage: read `pages.json`, pull the uploads and the cached
+     predictions into scratch. It is a deliberate loud failure, not a stub to fill
+     with a downloader.
+   - **`needed_pages` is a cache answer, not a diff of what you sent.** A page is
+     unneeded if its prediction is already in `preds/{detector}/{revision}/` or its
+     bytes are already uploaded against this job, so an empty list queues the job
+     immediately and a reopened tab can finish an interrupted upload.
+
+   See §4.1, §4.9, §4.10 and the pivot row in §7 of `docs/webapp-architecture.md`.
 
 1. **`svr.core` is torch-free** (schema, order, geometry, paths). CI installs with no
    extras and imports it. Device/dtype helpers live in `svr.detect.device` for this reason.

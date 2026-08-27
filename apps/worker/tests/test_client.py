@@ -31,14 +31,12 @@ class TestClaim:
 
     async def test_200_returns_the_job(self):
         def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                200, json={"job_id": "abc", "source_url": "https://mk/c1"}
-            )
+            return httpx.Response(200, json={"job_id": "abc", "resume": True})
 
         job = await _client(handler).claim()
         assert job is not None
         assert job.job_id == "abc"
-        assert job.source_url == "https://mk/c1"
+        assert job.resume is True
 
     async def test_sends_the_bearer_token(self):
         seen: list[str | None] = []

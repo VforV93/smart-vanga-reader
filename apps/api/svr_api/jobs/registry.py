@@ -35,6 +35,7 @@ from svr_api.jobs import keys
 from svr_api.schemas import (
     CLAIMED_STATES,
     TERMINAL_STATES,
+    ChapterMeta,
     JobError,
     JobState,
     JobStatus,
@@ -67,6 +68,12 @@ class JobRegistry:
         # chapter back. Capped, or a chapter could be displaced forever
         # by a steady arrival of fresh work and never fill in.
         self._handoffs: dict[str, int] = {}
+        # Page hashes a submitting client still owes before the job can
+        # be queued. In memory only, and deliberately: a process
+        # replacement mid-upload already fails the job (it is
+        # non-terminal with no manifest, so `load_from_storage` marks it
+        # `interrupted`), and the client resubmits.
+        self._pending_uploads: dict[str, set[str]] = {}
         self._min_interval = 1.0 / max(tick_hz, 0.01)
         self.create_lock = asyncio.Lock()  # public: guards submit critical section
 
@@ -105,14 +112,15 @@ class JobRegistry:
         self,
         *,
         job_id: str,
-        source_url: str,
+        chapter: ChapterMeta | None,
         pipeline_version: str,
     ) -> JobStatus:
         """Create a fresh job entry (in-memory + durable ``status.json``).
 
         Callers should hold :attr:`create_lock` around the existence
-        check + this call so two concurrent POSTs for the same URL don't
-        race. Raises :class:`JobAlreadyExistsError` on collision.
+        check + this call so two concurrent submissions of the same
+        chapter don't race. Raises :class:`JobAlreadyExistsError` on
+        collision.
         """
         if job_id in self._jobs or await asyncio.to_thread(
             self._storage.exists, keys.status_key(job_id)
@@ -125,7 +133,7 @@ class JobRegistry:
                 job_id=job_id,
                 state=JobState.queued,
                 message="Starting…",
-                source_url=source_url,
+                chapter=chapter,
                 created_at=now,
                 updated_at=now,
                 state_started_at=now,
@@ -196,11 +204,13 @@ class JobRegistry:
     ) -> list[str]:
         """Fail jobs whose worker stopped reporting. Returns the ids reaped.
 
-        Only ``downloading`` / ``detecting`` are considered: those states
-        are set exclusively by a worker that has claimed the job, so
-        silence there means the worker is gone. ``queued`` is excluded
-        on purpose — a queued job legitimately has no owner yet and may
-        wait a long time behind a deep queue.
+        Only ``detecting`` is considered: it is the one state a worker
+        that has claimed the job sets, so silence there means the worker
+        is gone. ``queued`` is excluded on purpose — a queued job
+        legitimately has no owner yet and may wait a long time behind a
+        deep queue — and so is ``downloading``, which since the pivot
+        means "the browser is uploading pages" and belongs to
+        :meth:`abandon_idle_uploads` instead.
 
         ``queued_ids`` is what is waiting in the queue right now, and
         exists because hand-offs broke the "``detecting`` implies owned"
@@ -243,6 +253,57 @@ class JobRegistry:
                 progress=None,
             )
         return stale
+
+    async def abandon_idle_uploads(self, max_idle_seconds: float) -> list[str]:
+        """Drop jobs whose submitter stopped uploading. Returns the ids.
+
+        The mirror of :meth:`reap_stale`, for the phase no worker owns.
+        A job in ``downloading`` is waiting on ``PUT``s from the browser
+        that submitted it, and every one of those touches the job — so
+        silence here means the tab was closed, the archive was too big
+        for the connection, or the person changed their mind. Left
+        alone, the job would sit non-terminal forever, holding a cache
+        entry that a returning reader could never get past.
+
+        ``abandoned`` rather than ``interrupted`` because it is
+        retryable and blames the right side: nothing broke, nobody is
+        waiting. Re-submitting the same chapter rebuilds it.
+        """
+        stalled = [
+            status.job_id
+            for status in list(self._jobs.values())
+            if status.state is JobState.downloading
+            and self.is_abandoned(status.job_id, max_idle_seconds)
+        ]
+        for job_id in stalled:
+            logger.info("registry.upload_abandoned", job_id=job_id)
+            await self.abandon(job_id)
+        return stalled
+
+    # ── Pending uploads ──────────────────────────────────────────
+
+    def expect_uploads(self, job_id: str, page_hashes: Collection[str]) -> None:
+        """Record the pages a client must send before the job can queue."""
+        self._pending_uploads[job_id] = set(page_hashes)
+
+    def record_upload(self, job_id: str, page_hash: str) -> bool:
+        """Mark one page durable. ``True`` iff it completed the chapter.
+
+        The test and the claim happen in one synchronous step on
+        purpose. A browser uploads several pages at once, so two ``PUT``
+        handlers can both be one page short when they start; an ``await``
+        between "is anything still missing?" and "then it's mine to
+        queue" is all it takes for both to enqueue the same chapter.
+        There is no await here, so the event loop cannot interleave, and
+        exactly one caller sees ``True``.
+        """
+        outstanding = self._pending_uploads.get(job_id)
+        if outstanding is None:
+            return False
+        outstanding.discard(page_hash)
+        if outstanding:
+            return False
+        return self._pending_uploads.pop(job_id, None) is not None
 
     # ── Interest tracking ────────────────────────────────────────
 
@@ -316,11 +377,15 @@ class JobRegistry:
         reader could never escape — ``chapters._is_reusable`` rebuilds on
         this code rather than replaying it.
 
-        Used at two moments: a queued job skipped at claim, and a running
-        one preempted when it reports progress. The status comes back
-        because the second of those *is* the worker's response, and it is
-        the only way to tell a running worker to stop.
+        Used at three moments: a queued job skipped at claim, a running
+        one preempted when it reports progress, and a submission whose
+        client stopped uploading. The status comes back because the
+        second of those *is* the worker's response, and it is the only
+        way to tell a running worker to stop.
         """
+        # Anything it still owed is moot: the job is terminal, so its
+        # uploads can no longer complete it.
+        self._pending_uploads.pop(job_id, None)
         return await self.update(
             job_id,
             state=JobState.failed,
@@ -351,6 +416,7 @@ class JobRegistry:
         self._last_broadcast.pop(job_id, None)
         self._last_interest.pop(job_id, None)
         self._handoffs.pop(job_id, None)
+        self._pending_uploads.pop(job_id, None)
 
     async def write_error_log(self, job_id: str, text: str) -> None:
         """Persist the full exception trace next to ``status.json``."""
@@ -460,11 +526,7 @@ class JobRegistry:
                 logger.info("registry.resumable", job_id=job_id)
                 self._last_interest[job_id] = time.monotonic()
                 self._jobs[job_id] = status
-                resumable.append(
-                    QueuedJob(
-                        job_id=job_id, source_url=status.source_url, resume=True
-                    )
-                )
+                resumable.append(QueuedJob(job_id=job_id, resume=True))
                 continue
             if status.state not in TERMINAL_STATES:
                 now = datetime.now(timezone.utc)

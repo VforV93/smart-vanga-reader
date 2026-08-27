@@ -191,7 +191,7 @@ class TestPushStatus:
 class TestInMemoryQueue:
     async def test_put_then_claim_returns_the_job(self):
         q = InMemoryQueue()
-        await q.put(QueuedJob(job_id="a", source_url="https://x/1"))
+        await q.put(QueuedJob(job_id="a"))
         claimed = await q.claim(timeout=1)
         assert claimed is not None and claimed.job_id == "a"
 
@@ -201,7 +201,7 @@ class TestInMemoryQueue:
     async def test_fifo_order(self):
         q = InMemoryQueue()
         for i in "abc":
-            await q.put(QueuedJob(job_id=i, source_url="https://x/1"))
+            await q.put(QueuedJob(job_id=i))
         assert [(await q.claim(1)).job_id for _ in "abc"] == ["a", "b", "c"]
 
     async def test_waiting_claim_wakes_on_put(self):
@@ -210,7 +210,7 @@ class TestInMemoryQueue:
 
         async def put_soon() -> None:
             await asyncio.sleep(0.05)
-            await q.put(QueuedJob(job_id="late", source_url="https://x/1"))
+            await q.put(QueuedJob(job_id="late"))
 
         asyncio.create_task(put_soon())
         claimed = await asyncio.wait_for(q.claim(timeout=5), timeout=2)
@@ -219,13 +219,13 @@ class TestInMemoryQueue:
     async def test_timeout_leaves_the_queue_usable(self):
         q = InMemoryQueue()
         assert await q.claim(timeout=0.05) is None
-        await q.put(QueuedJob(job_id="after", source_url="https://x/1"))
+        await q.put(QueuedJob(job_id="after"))
         assert (await q.claim(timeout=1)).job_id == "after"
 
     async def test_depth_tracks_pending_jobs(self):
         q = InMemoryQueue()
         assert q.depth() == 0
-        await q.put(QueuedJob(job_id="a", source_url="https://x/1"))
+        await q.put(QueuedJob(job_id="a"))
         assert q.depth() == 1
         await q.claim(timeout=1)
         assert q.depth() == 0
@@ -235,6 +235,6 @@ class TestInMemoryQueue:
 async def test_concurrent_claims_never_double_hand_out(wait: float):
     """Ten workers racing on one job: exactly one wins."""
     q = InMemoryQueue()
-    await q.put(QueuedJob(job_id="only", source_url="https://x/1"))
+    await q.put(QueuedJob(job_id="only"))
     results = await asyncio.gather(*(q.claim(timeout=wait) for _ in range(10)))
     assert [r for r in results if r is not None].__len__() == 1

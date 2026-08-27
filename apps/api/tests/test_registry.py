@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from svr_api.jobs.registry import JobAlreadyExistsError, JobRegistry
 from svr_api.schemas import (
+    ChapterMeta,
     JobError,
     JobProgress,
     JobState,
@@ -29,7 +30,7 @@ class TestCreate:
     ):
         status = await registry.create(
             job_id="abc123",
-            source_url="chapter-1",
+            chapter=ChapterMeta(series="Test", chapter="1"),
             pipeline_version="0.0.1",
         )
         assert status.state == JobState.queued
@@ -48,7 +49,7 @@ class TestCreate:
     async def test_create_twice_same_id_raises(self, registry: JobRegistry):
         kwargs = dict(
             job_id="dup",
-            source_url="chapter-1",
+            chapter=ChapterMeta(series="Test", chapter="1"),
             pipeline_version="0.0.1",
         )
         await registry.create(**kwargs)
@@ -60,7 +61,7 @@ class TestUpdate:
     async def _seed(self, registry: JobRegistry) -> JobStatus:
         return await registry.create(
             job_id="job1",
-            source_url="chapter-1",
+            chapter=ChapterMeta(series="Test", chapter="1"),
             pipeline_version="0.0.1",
         )
 
@@ -122,7 +123,7 @@ class TestStateTimings:
     async def _seed(self, registry: JobRegistry) -> JobStatus:
         return await registry.create(
             job_id="timings",
-            source_url="chapter-1",
+            chapter=ChapterMeta(series="Test", chapter="1"),
             pipeline_version="0.0.1",
         )
 
@@ -177,7 +178,7 @@ class TestInterruptionFreezesDuration:
         reg1 = JobRegistry(LocalStorage(tmp_path))
         await reg1.create(
             job_id="int1",
-            source_url="chapter-1",
+            chapter=ChapterMeta(series="Test", chapter="1"),
             pipeline_version="0.0.1",
         )
         await reg1.update("int1", state=JobState.downloading, message="…")
@@ -196,7 +197,7 @@ class TestSubscribe:
     async def _seed(self, registry: JobRegistry) -> JobStatus:
         return await registry.create(
             job_id="jobsse",
-            source_url="chapter-1",
+            chapter=ChapterMeta(series="Test", chapter="1"),
             pipeline_version="0.0.1",
         )
 
@@ -275,7 +276,7 @@ class TestLoadFromStorage:
         reg1 = JobRegistry(LocalStorage(tmp_path))
         await reg1.create(
             job_id="ready1",
-            source_url="chapter-1",
+            chapter=ChapterMeta(series="Test", chapter="1"),
             pipeline_version="0.0.1",
         )
         await reg1.update("ready1", state=JobState.ready, message="Ready!")
@@ -290,7 +291,7 @@ class TestLoadFromStorage:
         reg1 = JobRegistry(LocalStorage(tmp_path))
         await reg1.create(
             job_id="mid",
-            source_url="chapter-1",
+            chapter=ChapterMeta(series="Test", chapter="1"),
             pipeline_version="0.0.1",
         )
         await reg1.update("mid", state=JobState.downloading, message="…")

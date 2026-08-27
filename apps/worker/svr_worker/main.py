@@ -61,7 +61,6 @@ async def run_forever(
             await client.report(job.job_id, JobStatusUpdate(model=model_info))
             await run_job(
                 job_id=job.job_id,
-                source_url=job.source_url,
                 client=client,
                 storage=storage,
                 predictor=predictor,

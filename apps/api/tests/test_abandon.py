@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 from svr_api.jobs.registry import JobRegistry
-from svr_api.schemas import JobState
+from svr_api.schemas import ChapterMeta, JobState
 from svr_api.storage import LocalStorage
 
 from .conftest import enqueue
@@ -29,7 +29,7 @@ def registry(tmp_path) -> JobRegistry:
 async def _seed(registry: JobRegistry, job_id: str) -> None:
     await registry.create(
         job_id=job_id,
-        source_url="chapter-1",
+        chapter=ChapterMeta(series="Test", chapter="1"),
         pipeline_version="0.0.1",
     )
 

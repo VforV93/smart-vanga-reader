@@ -12,22 +12,68 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field
 
 # ── Requests ─────────────────────────────────────────────────────────────
 
+# Lowercase hex SHA-256. Enforced at the schema boundary because the
+# hash is a storage key: an unconstrained string would let a submission
+# name any object under ``uploads/`` or ``preds/``.
+SHA256_HEX = r"^[0-9a-f]{64}$"
 
-class CreateChapterRequest(BaseModel):
-    """The body ``POST /chapters`` still validates while it is disabled.
 
-    Ingestion by URL is gone with the connectors, the route rejects
-    every submission (see :mod:`svr_api.routes.chapters`), and nothing
-    in the repo posts this shape any more. It is kept only so the
-    endpoint stays fully typed in the OpenAPI dump until the upload
-    flow replaces it wholesale; only tests exercise it.
+class PageRef(BaseModel):
+    """One page as the client describes it, before any bytes are sent.
+
+    ``hash`` is the SHA-256 of the page's raw image bytes, computed
+    client-side while unpacking the archive. It is a claim, not a fact,
+    until ``PUT /chapters/{id}/pages/{hash}`` re-hashes the body and
+    compares — which is what keeps the shared prediction cache from
+    being poisoned (§4.9).
+
+    ``width``/``height`` come from the client because it has already
+    decoded the image to display it, and the API never will: it holds
+    no image library and the bytes only pass through it.
     """
 
-    url: Annotated[HttpUrl, Field(description="Unused; submissions are refused.")]
+    hash: Annotated[str, Field(pattern=SHA256_HEX)]
+    name: str
+    width: Annotated[int, Field(gt=0)]
+    height: Annotated[int, Field(gt=0)]
+
+
+class ChapterMeta(BaseModel):
+    """What the chapter calls itself.
+
+    Labels only — nothing downstream keys on these, which is why they
+    are free-form strings rather than a parsed series/volume/number.
+    The page count is deliberately absent: it is ``len(pages)`` on the
+    submission, and a second copy could only ever disagree with it.
+    """
+
+    series: str
+    chapter: str
+    title: str | None = None
+    # The archive the reader opened, kept so a job can be shown back to
+    # the person who submitted it in the terms they submitted it.
+    filename: str | None = None
+
+
+class CreateChapterRequest(BaseModel):
+    """A negotiation, not an upload: page identities first, bytes after.
+
+    The client sends the ordered page list; the API answers with the
+    subset whose bytes it actually needs (:class:`ChapterSubmitResponse`).
+    Everything already in the cross-user prediction cache is skipped, so
+    a chapter that overlaps one already processed uploads only its
+    differences (§4.9).
+
+    The upper bound on ``pages`` is ``SVR_MAX_PAGES_PER_CHAPTER`` and is
+    checked in the route, since it is configuration rather than shape.
+    """
+
+    pages: Annotated[list[PageRef], Field(min_length=1)]
+    chapter: ChapterMeta
 
 
 # ── Job status ───────────────────────────────────────────────────────────
@@ -35,6 +81,11 @@ class CreateChapterRequest(BaseModel):
 
 class JobState(str, Enum):
     queued = "queued"
+    # Receiving page bytes from the client that submitted the chapter.
+    # It kept the name it had when the *server* did the fetching: the
+    # phase still means "the pages are being assembled", the direction
+    # reversed with the pivot (§4.10), and a renamed state would have
+    # broken every stored status.json for a cosmetic gain.
     downloading = "downloading"
     detecting = "detecting"
     ready = "ready"
@@ -45,10 +96,12 @@ TERMINAL_STATES: frozenset[JobState] = frozenset({JobState.ready, JobState.faile
 
 # States only a worker that has claimed the job can set. Silence in one
 # of these means the worker is gone, which is what the registry's stale
-# reaper keys on. `queued` is deliberately absent: it has no owner yet.
-CLAIMED_STATES: frozenset[JobState] = frozenset(
-    {JobState.downloading, JobState.detecting}
-)
+# reaper keys on. `queued` is deliberately absent: it has no owner yet —
+# and so is `downloading`, since the pivot. A job receiving uploads is
+# owned by the browser, not a worker, and reaping it as `interrupted`
+# would blame a worker that was never involved; the registry's
+# upload sweep drops it as `abandoned` instead.
+CLAIMED_STATES: frozenset[JobState] = frozenset({JobState.detecting})
 
 
 class JobProgress(BaseModel):
@@ -81,13 +134,6 @@ class JobError(BaseModel):
     message: str  # user-safe; full traceback lives in {job_dir}/error.log
 
 
-class ChapterMeta(BaseModel):
-    series: str
-    chapter: str
-    title: str | None = None
-    page_count: int
-
-
 class ModelInfo(BaseModel):
     """Which detector produced the manifest for this job.
 
@@ -112,8 +158,11 @@ class JobStatus(BaseModel):
     # rather than waiting for ``state == ready``.
     batches: JobProgress | None = None
     error: JobError | None = None
+    # Recorded from the submission, so the status card can name the
+    # chapter it is waiting on. Null for jobs stored before the pivot,
+    # whose metadata was scraped rather than supplied — those status.json
+    # objects must keep loading, so this cannot become required.
     chapter: ChapterMeta | None = None
-    source_url: str
 
     # Metadata (§4.15)
     created_at: datetime
@@ -136,6 +185,40 @@ class JobStatus(BaseModel):
     state_durations_ms: dict[str, int] = Field(default_factory=dict)
 
 
+class ChapterSubmitResponse(BaseModel):
+    """The answer to a negotiation: the job, and what it still needs.
+
+    ``needed_pages`` is the subset of the submitted hashes whose bytes
+    the server does not already hold — neither as a prediction in the
+    cross-user cache nor as an upload against this job. The client
+    ``PUT``s exactly those and nothing else; an empty list means the
+    chapter is answerable from cache and is queued already.
+    """
+
+    status: JobStatus
+    needed_pages: list[str]
+
+
+class PageManifest(BaseModel):
+    """``jobs/{id}/pages.json`` — the submission, as persisted (§4.8).
+
+    Written once at create time and never rewritten, because it is what
+    the job *is*: change a page and the id changes with it. The worker
+    reads it to know the page order and filenames, since nothing else in
+    storage records them — uploads are keyed by content hash, which is
+    orderless by construction.
+    """
+
+    chapter: ChapterMeta
+    pages: list[PageRef]
+    # The hashes the client was asked to upload, i.e. those not already
+    # in the prediction cache when the job was negotiated. Kept because
+    # it is the difference between "this page came from a stranger's
+    # cached prediction" and "this page's bytes are in uploads/", which
+    # the worker needs and cannot re-derive once the cache has moved on.
+    needed: list[str]
+
+
 # ── Worker protocol (internal; not part of the browser-facing API) ───────
 
 
@@ -149,12 +232,10 @@ class QueuedJob(BaseModel):
     """
 
     job_id: str
-    source_url: str
-    # A continuation: the chapter is already downloaded and openable, and
+    # A continuation: the chapter is already assembled and openable, and
     # what is left is the batches after the first. The worker rebuilds
-    # its scratch from storage instead of re-fetching from the source,
-    # since the claim may land on a different worker than the one that
-    # downloaded it.
+    # its scratch from storage, since the claim may land on a different
+    # worker than the one that started the chapter.
     resume: bool = False
 
 

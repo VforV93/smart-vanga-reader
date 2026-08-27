@@ -34,6 +34,7 @@ from svr_api.config import Settings, get_settings
 from svr_api.jobs.queue import InMemoryQueue, JobQueue
 from svr_api.jobs.registry import JobRegistry
 from svr_api.logging import configure_logging
+from svr_api.ratelimit import RateLimiter
 from svr_api.routes import chapters as chapters_routes
 from svr_api.routes import internal as internal_routes
 from svr_api.routes import jobs as jobs_routes
@@ -73,6 +74,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the process that was running them (§4.17).
     for job in registry.load_from_storage():
         await queue.put_continuation(job)
+    app.state.submit_limiter = RateLimiter(
+        capacity=settings.submit_limit,
+        per_seconds=settings.submit_window_seconds,
+    )
     app.state.settings = settings
 
     reaper = asyncio.create_task(_reap_loop(registry, app.state.queue, settings))
@@ -88,13 +93,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 async def _reap_loop(
     registry: JobRegistry, queue: JobQueue, settings: Settings
 ) -> None:
-    """Periodically fail jobs whose worker stopped reporting.
+    """Periodically drop jobs that nothing is going to finish.
 
-    The queue is in-process, so nothing else notices a worker that dies
-    holding a claim — the common case being a redeploy terminating the
-    outgoing container mid-chapter. Without this the job sits in
-    ``detecting`` forever and, because a non-terminal job is still a
-    cache hit, re-submitting the URL cannot recover it either.
+    Two ways that happens, and they are not the same failure. A worker
+    can die holding a claim — the common case being a redeploy
+    terminating the outgoing container mid-chapter — and the queue is
+    in-process, so nothing else notices; the job sits in ``detecting``
+    forever and, because a non-terminal job is still a cache hit,
+    re-submitting the chapter cannot recover it either. Or the *client*
+    can vanish mid-upload, leaving a job in ``downloading`` waiting for
+    page bytes that will never arrive. Both end up stuck; only the first
+    is anyone's fault, which is why they get different error codes.
 
     The queue is passed in because a job that handed its remaining
     batches back is ``detecting`` with no owner and nothing reporting,
@@ -109,6 +118,11 @@ async def _reap_loop(
             )
             if reaped:
                 logger.warning("api.reaped", jobs=reaped)
+            stalled = await registry.abandon_idle_uploads(
+                settings.job_abandoned_seconds
+            )
+            if stalled:
+                logger.info("api.uploads_abandoned", jobs=stalled)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -141,12 +155,26 @@ def create_app() -> FastAPI:
     async def _limit_body_size(request, call_next):
         """Refuse oversized bodies before they are buffered.
 
-        Only Content-Length is checked: a chunked request without one is
-        rare here (the sole POST carries a small JSON object) and
-        streaming the body to measure it would defeat the purpose.
+        Two caps, because one request carries bulk data and the rest do
+        not: a page upload gets ``max_page_bytes``, everything else the
+        far smaller ``max_request_bytes``. Matched on the path rather
+        than the resolved route, since middleware runs before routing —
+        and scoped tightly enough that no other endpoint inherits the
+        larger allowance.
+
+        Only Content-Length is checked: streaming the body to measure it
+        would defeat the purpose. The upload handler re-checks the length
+        it actually received, which is the only cap a chunked request
+        without a declared length can be held to.
         """
+        limit = (
+            settings.max_page_bytes
+            if request.method == "PUT"
+            and chapters_routes.PAGE_UPLOAD_PATH.match(request.url.path)
+            else settings.max_request_bytes
+        )
         declared = request.headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > settings.max_request_bytes:
+        if declared and declared.isdigit() and int(declared) > limit:
             return JSONResponse(
                 status_code=413,
                 content={

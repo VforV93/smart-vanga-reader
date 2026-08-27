@@ -1,12 +1,10 @@
-"""Tests for the abuse protections that are not tied to ingestion.
+"""Tests for the abuse protections that are not ingestion-specific.
 
-The app is public, so the request-size cap, the client-IP resolution the
-rate limiter keys on, and the token bucket itself are all still load
-bearing. What is gone is the *submission* limiting they used to guard:
-``POST /chapters`` refuses everything, so the per-client budget and the
-queue-depth bound have no call site until pages arrive by upload. Their
-mechanisms are exercised directly here so the pieces the next ingestion
-path picks up are known good rather than untested for a release.
+The app is public, so the request-size cap, the client-IP resolution
+the rate limiter keys on, and the token bucket itself are all load
+bearing. Their mechanisms are exercised directly here; the submission
+budget and the queue-depth bound are tested through the route that
+enforces them, in ``test_ingestion.py``.
 """
 
 from __future__ import annotations
@@ -25,18 +23,42 @@ from .conftest import enqueue
 
 class TestBodySizeCap:
     def test_oversized_body_is_refused(self, api_client: TestClient):
+        cap = api_client.app.state.settings.max_request_bytes
         r = api_client.post(
             "/chapters",
-            content=b"x" * (64 * 1024 + 1),
+            content=b"x" * (cap + 1),
             headers={"Content-Type": "application/json"},
         )
         assert r.status_code == 413
         assert r.json()["detail"]["code"] == "request_too_large"
 
     def test_a_normal_body_reaches_the_route(self, api_client: TestClient):
-        """413 is the middleware; 503 means the request got past it."""
-        r = api_client.post("/chapters", json={"url": "https://example.com/c/1"})
-        assert r.status_code == 503
+        """413 is the middleware; 422 means the request got past it."""
+        r = api_client.post("/chapters", json={"pages": [], "chapter": {}})
+        assert r.status_code == 422
+
+    def test_the_largest_legal_submission_fits(self, api_client: TestClient):
+        """The cap is sized on this body, so it has to hold one.
+
+        A full-length submission with generous filenames is the biggest
+        request the API takes that is not a page upload. If it does not
+        fit, every long chapter fails as `request_too_large` with
+        nothing to suggest the size is why.
+        """
+        settings = api_client.app.state.settings
+        body = {
+            "chapter": {"series": "S" * 200, "chapter": "1", "filename": "f" * 200},
+            "pages": [
+                {
+                    "hash": f"{i:064x}",
+                    "name": f"{'page' * 25}_{i:04d}.webp",
+                    "width": 1600,
+                    "height": 2300,
+                }
+                for i in range(settings.max_pages_per_chapter)
+            ],
+        }
+        assert api_client.post("/chapters", json=body).status_code == 202
 
 
 class TestStaleArtifacts:

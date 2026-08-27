@@ -19,8 +19,10 @@ Three independently deployable components sharing one Spaces bucket:
              │
      ┌───────▼────────────────────────────────┐
      │ Spaces  smart-vanga-reader (ams3)      │
-     │   prod/jobs/{id}/…   artifacts         │
-     │   dev/jobs/{id}/…    local development │
+     │   prod/jobs/{id}/…      artifacts      │
+     │   prod/uploads/{id}/…   page bytes     │
+     │   prod/preds/{det}/{rev}/…  pred cache │
+     │   dev/…                 local dev      │
      │   models/{detector}/{revision}/…       │
      └────────────────────────────────────────┘
 ```
@@ -57,6 +59,16 @@ sweeping the bucket root.
 
 This is the only stored content the pivot orphaned. Job artifacts under
 `prod/jobs/` are untouched and still served.
+
+**Both components must set `SVR_DETECTOR` and `SVR_MODEL_REVISION` to the
+same values.** The API reads them to answer "which of these pages do you
+already have a prediction for" at submit time; the worker reads them to
+pick what it loads and where it writes. Disagreement is silent: the API
+probes a namespace nothing fills, every page is reported as needed, and
+the cross-user cache never hits. Check this whenever either component's
+env is edited — `.do/app.yaml` sets them on `ml-worker` only
+(`magi_v2_ultra` / `step-12000`), so the `api` component needs them set
+in the console to match, or it falls back to the code default `magi_v2`.
 
 **Retiring a model orphans a prediction-cache namespace.** The cross-user
 prediction cache lives at `{prefix}preds/{detector}/{revision}/` (§4.8 of
@@ -361,8 +373,19 @@ Platform's router.
 
 Submissions are limited to `SVR_SUBMIT_LIMIT` per client per
 `SVR_SUBMIT_WINDOW_SECONDS` (10/hour), the queue's **fresh** lane is
-capped at `SVR_MAX_QUEUE_DEPTH` (503 past it), and bodies over
-`SVR_MAX_REQUEST_BYTES` are refused with 413 before being buffered.
+capped at `SVR_MAX_QUEUE_DEPTH` (503 past it), a submission may declare
+at most `SVR_MAX_PAGES_PER_CHAPTER` pages (400, 422 past it), and bodies
+over `SVR_MAX_REQUEST_BYTES` (256 KiB) are refused with 413 before being
+buffered.
+
+Page uploads are the exception to that last cap, and the exception is
+deliberate: `PUT /chapters/{id}/pages/{hash}` is bulk by nature and gets
+`SVR_MAX_PAGE_BYTES` (16 MiB) instead, matched on the request path in the
+body-size middleware. It is also **not** rate limited, because one
+chapter is one submission and hundreds of uploads — the submission
+limiter counted that client once already. The ceiling a single client can
+push is therefore its submission budget times the page and size caps, not
+an unbounded stream.
 
 The limiter is a token bucket, not a fixed window: the two settings
 combine into a refill rate (10/3600 = one token every 6 minutes) against
@@ -370,16 +393,22 @@ a burst of 10. Pasting a few chapters at once is fine; emptying the
 bucket then costs 6 minutes per submission, with no hourly reset. It is
 per-process memory, so a restart clears every bucket.
 
-Two scheduling knobs are **not** in `.do/app.yaml` and run on their code
-defaults: `SVR_JOB_ABANDONED_SECONDS` (45) and `SVR_MAX_HANDOFFS_PER_JOB`
-(3). See §4.16 / §4.17 of the design note. Because they are not in the
-spec, changing either in production means editing the code default and
-shipping `make deploy-api` — not a console tweak.
+None of these caps are in `.do/app.yaml`, nor are the two scheduling
+knobs `SVR_JOB_ABANDONED_SECONDS` (45) and `SVR_MAX_HANDOFFS_PER_JOB` (3)
+(§4.16 / §4.17 of the design note). They all run on their code defaults,
+so changing one in production means editing the default and shipping
+`make deploy-api`, not a console tweak. Adding one to the spec is not a
+shortcut either: applying that file to the running app wipes the three
+secrets (see above).
 
 **Retention is deliberately absent.** A chapter averages 10 MB and the
 $5 Spaces plan includes 250 GiB — about 27,000 chapters — while a single
 worker at ~7 min/chapter would need months of continuous saturation to
-fill it. Storage is not the pressure point; the in-memory queue is.
+fill it. Storage is not the pressure point; the in-memory queue is. One
+caveat since ingestion moved to uploads: a submitted chapter's page bytes
+sit in `uploads/` and nothing removes them (see Known gaps), so once the
+assembly stage starts publishing page images as well, the same chapter
+occupies storage twice until that sweep is written.
 
 **`SVR_TRUSTED_PROXY_HOPS` is load-bearing and fails open.** The client
 IP is read that many entries from the right of `X-Forwarded-For`. On App
@@ -434,17 +463,29 @@ no-op, and dev builds never send). No backend involvement.
 - **Cold start re-downloads the checkpoint.** App Platform disks are
   ephemeral, so every restart pulls ~174 MB from Spaces. Same region,
   so seconds — but it is on the critical path before the first job.
-- **There is no ingestion path.** This bullet used to read "URL ingestion
-  only; upload support (Phase 3) is not built". Neither is true now:
-  `POST /chapters` answers `503 ingestion_disabled`. The source connectors
-  were removed on 2026-08-27 (§4.10 and §6.1 of the design note) and the
-  upload flow replacing them is not built. A running API and worker still
-  serve, detect and read every job already in the bucket, so the front
-  door is closed rather than the deployment broken. The one thing that
-  still reaches the queue is a continuation re-enqueued at API startup
-  (§4.17 of the design note), so `Jobs stay queued forever` in the
-  troubleshooting table below is still a real symptom, just a much rarer
-  one than it used to be.
+- **Ingestion is upload-based, and one stage of it is still missing.**
+  This bullet has read two wrong things in turn: first "URL ingestion
+  only; upload support (Phase 3) is not built", then "`POST /chapters`
+  answers `503 ingestion_disabled`". Neither holds. The API's half is
+  live: `POST /chapters` negotiates a page list and answers which pages
+  it needs, `PUT /chapters/{id}/pages/{hash}` takes the bytes, and the
+  job queues when the last one lands (§4.1 of the design note). What is
+  **not** built is the worker's assembly stage, which must read those
+  uploads back into scratch (§4.5). Until it lands, a *fresh* job that
+  reaches a worker fails as `internal` with a traceback in its
+  `error.log`; continuations still run end to end. In deployment terms:
+  do not expect a newly submitted chapter to become readable yet, and
+  read an `internal` failure at the assembly stage as this gap rather
+  than as a broken worker.
+- **Nothing deletes `uploads/`.** Page bytes land under
+  `{prefix}uploads/{jobId}/{pageHash}` and stay there. They are meant to
+  be transient (deleted on any terminal outcome), but the sweep belongs
+  with the assembly stage and ships with it. Until then `prod/uploads/`
+  grows with every submitted chapter, at roughly the size of the archive
+  minus whatever the prediction cache already answered. Deleting a
+  terminal job's prefix by hand is safe and costs only a re-upload if
+  anyone submits that chapter again; leave a job still in `downloading`
+  or `detecting` alone, since its uploads are the only copy of its pages.
 
 ## Measured in production
 

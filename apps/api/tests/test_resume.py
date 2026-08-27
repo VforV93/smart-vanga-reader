@@ -8,8 +8,8 @@ the worker rebuilds scratch from storage and derives its position from
 the predictions there, so no cursor is needed.
 
 The other resume entry point — the reader returning to a dropped
-chapter and resubmitting it — lost its route when ingestion was
-disabled for the pivot; the upload flow's tests take that over.
+chapter and resubmitting it — now goes through the upload negotiation,
+and lives in ``test_ingestion.py``.
 """
 
 from __future__ import annotations
@@ -17,10 +17,8 @@ from __future__ import annotations
 import pytest
 from svr_api.jobs import keys
 from svr_api.jobs.registry import JobRegistry
-from svr_api.schemas import JobState
+from svr_api.schemas import ChapterMeta, JobState
 from svr_api.storage import LocalStorage
-
-_URL = "test://chapter/{}"
 
 
 class TestResumeOnRestart:
@@ -35,7 +33,9 @@ class TestResumeOnRestart:
     ) -> None:
         registry = JobRegistry(storage, tick_hz=100.0)
         await registry.create(
-            job_id=job_id, source_url=_URL.format(1), pipeline_version="0.0.1"
+            job_id=job_id,
+            chapter=ChapterMeta(series="Test", chapter="1"),
+            pipeline_version="0.0.1",
         )
         if state is not JobState.queued:
             await registry.update(job_id, state=state, message="working")

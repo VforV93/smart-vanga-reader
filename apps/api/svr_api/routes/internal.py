@@ -163,9 +163,7 @@ async def push_status(
 
     if _should_hand_off(update, status, registry, queue, settings):
         registry.record_handoff(job_id)
-        await queue.put_continuation(
-            QueuedJob(job_id=job_id, source_url=status.source_url, resume=True)
-        )
+        await queue.put_continuation(QueuedJob(job_id=job_id, resume=True))
         logger.info(
             "internal.handoff",
             job_id=job_id,

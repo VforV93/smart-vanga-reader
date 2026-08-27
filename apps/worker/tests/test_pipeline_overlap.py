@@ -131,7 +131,7 @@ def fake_pages(monkeypatch):
     a connector keeps the tests pinned to the pipeline's own shape.
     """
 
-    async def _acquire(job_id, source_url, scratch, client, storage, concurrency):
+    async def _acquire(job_id, scratch, client, storage, concurrency):
         pages_dir = scratch / "pages"
         pages_dir.mkdir(parents=True, exist_ok=True)
         for i in range(1, _PAGES + 1):
@@ -155,13 +155,11 @@ def fake_pages(monkeypatch):
     monkeypatch.setattr(pipeline, "_do_download", _acquire)
 
 
-def test_the_real_download_stage_raises_loudly(tmp_path: Path):
-    """The gap contract: a fresh job somehow reaching the dead stage
-    must fail with a traceback, not produce an empty chapter."""
-    with pytest.raises(RuntimeError, match="ingestion is disabled"):
-        asyncio.run(
-            pipeline._do_download("j1", "test://c1", tmp_path, None, None, 1)
-        )
+def test_the_real_assembly_stage_raises_loudly(tmp_path: Path):
+    """The gap contract: a fresh job reaching the unwritten stage must
+    fail with a traceback, not produce an empty chapter."""
+    with pytest.raises(RuntimeError, match="does not read client uploads"):
+        asyncio.run(pipeline._do_download("j1", tmp_path, None, None, 1))
 
 
 async def _run(
@@ -169,7 +167,6 @@ async def _run(
 ) -> None:
     await run_job(
         job_id="job1",
-        source_url="chapter-1",
         client=client,
         storage=storage,
         predictor=predictor,
@@ -313,13 +310,14 @@ class TestUploadDir:
             _upload_dir(BrokenStorage(), tmp_path, "jobs/j/pages/")
 
 
-class TestIngestionIsDisabled:
-    """Nothing can supply a fresh chapter's pages, and it says so.
+class TestAssemblyIsUnwritten:
+    """Nothing here reads client uploads yet, and it says so.
 
-    ``POST /chapters`` refuses every submission, so only continuations
-    reach a worker and those restore their pages from storage. A fresh
-    job arriving here means something upstream is wrong, and the worker
-    has to fail loudly rather than panel an empty directory.
+    The API now collects a chapter's pages from the browser and stores
+    them under ``uploads/{job_id}/``; the stage that pulls those into
+    scratch is the next piece of work. Until it lands, a fresh job
+    reaching a worker has to fail loudly rather than panel an empty
+    directory.
     """
 
     async def test_a_fresh_job_fails_rather_than_producing_an_empty_chapter(
@@ -330,7 +328,6 @@ class TestIngestionIsDisabled:
 
         await run_job(
             job_id="job1",
-            source_url="chapter-1",
             client=client,
             storage=storage,
             predictor=SignallingPredictor(storage),
@@ -348,7 +345,6 @@ class TestIngestionIsDisabled:
 
         await run_job(
             job_id="job1",
-            source_url="chapter-1",
             client=RecordingClient(),
             storage=storage,
             predictor=SignallingPredictor(storage),
