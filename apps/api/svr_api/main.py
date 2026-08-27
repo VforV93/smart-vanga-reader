@@ -34,7 +34,6 @@ from svr_api.config import Settings, get_settings
 from svr_api.jobs.queue import InMemoryQueue, JobQueue
 from svr_api.jobs.registry import JobRegistry
 from svr_api.logging import configure_logging
-from svr_api.ratelimit import RateLimiter
 from svr_api.routes import chapters as chapters_routes
 from svr_api.routes import internal as internal_routes
 from svr_api.routes import jobs as jobs_routes
@@ -74,10 +73,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # the process that was running them (§4.17).
     for job in registry.load_from_storage():
         await queue.put_continuation(job)
-    app.state.submit_limiter = RateLimiter(
-        capacity=settings.submit_limit,
-        per_seconds=settings.submit_window_seconds,
-    )
     app.state.settings = settings
 
     reaper = asyncio.create_task(_reap_loop(registry, app.state.queue, settings))

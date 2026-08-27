@@ -169,10 +169,11 @@ export interface components {
          * CreateChapterRequest
          * @description The body ``POST /chapters`` still validates while it is disabled.
          *
-         *     Ingestion by URL is gone with the connectors, and the route rejects
-         *     every submission (see :mod:`svr_api.routes.chapters`). The shape is
-         *     kept so the client's request and error handling survive the gap the
-         *     upload flow closes.
+         *     Ingestion by URL is gone with the connectors, the route rejects
+         *     every submission (see :mod:`svr_api.routes.chapters`), and nothing
+         *     in the repo posts this shape any more. It is kept only so the
+         *     endpoint stays fully typed in the OpenAPI dump until the upload
+         *     flow replaces it wholesale; only tests exercise it.
          */
         CreateChapterRequest: {
             /**

@@ -42,8 +42,11 @@ server-side fetching of a user-named URL** — not as a convenience, not behind 
 not "just for dev". Two things follow that are easy to misread as unfinished work:
 the pipeline's first stage (`_do_download`) is deliberately a raise, not a stub to
 fill in place, and `jobs/ids.py` lost `normalize_url`, so `job_id_for` now hashes an
-opaque key and **what that key should be is undecided**. See §4.10, §4.9 and the
-pivot row in §7 of `docs/webapp-architecture.md`.
+opaque key and **what that key should be is undecided**. Also dormant during the gap:
+the fresh lane is always empty, so `hand_off` (§2c/2d) can never fire and the submit
+rate limiter/queue-depth knobs are inert — the machinery is intact and wakes when the
+upload flow queues fresh work. See §4.10, §4.9 and the pivot row in §7 of
+`docs/webapp-architecture.md`.
 
 1. **`svr.core` is torch-free** (schema, order, geometry, paths). CI installs with no
    extras and imports it. Device/dtype helpers live in `svr.detect.device` for this reason.

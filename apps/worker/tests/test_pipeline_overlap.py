@@ -155,6 +155,15 @@ def fake_pages(monkeypatch):
     monkeypatch.setattr(pipeline, "_do_download", _acquire)
 
 
+def test_the_real_download_stage_raises_loudly(tmp_path: Path):
+    """The gap contract: a fresh job somehow reaching the dead stage
+    must fail with a traceback, not produce an empty chapter."""
+    with pytest.raises(RuntimeError, match="ingestion is disabled"):
+        asyncio.run(
+            pipeline._do_download("j1", "test://c1", tmp_path, None, None, 1)
+        )
+
+
 async def _run(
     client, storage, predictor, tmp_path: Path, *, batch_size: int = _PAGES
 ) -> None:

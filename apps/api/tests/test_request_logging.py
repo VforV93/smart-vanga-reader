@@ -47,7 +47,6 @@ def logged_client(
     monkeypatch.setenv("SVR_STORAGE", "local")
     monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
     monkeypatch.setenv("SVR_INTERNAL_TOKEN", INTERNAL_TOKEN)
-    monkeypatch.setenv("SVR_CATALOGUE_WARM_ON_STARTUP", "false")
 
     from svr_api.config import get_settings
 

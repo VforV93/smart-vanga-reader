@@ -46,8 +46,7 @@ class Predictor(Protocol):
         """Run the detector on each page and return one Annotation per input.
 
         ``on_progress(done, total)`` is invoked as pages complete
-        (1-indexed), mirroring ``svr.download.download_chapter``. It
-        exists because detection is the longest phase by far, and
+        (1-indexed). It exists because detection is the longest phase by far, and
         without it a caller cannot distinguish "working" from "hung" —
         which is the whole difficulty of supervising a remote worker.
 
