@@ -1,18 +1,19 @@
 # smart-vanga-reader
 
-Smart online manga reader: parse pages into panels + text regions, render intelligently.
-Four parts: the `svr` Python library (`src/svr`), a FastAPI service (`apps/api`, package
-`svr_api`), an ML worker (`apps/worker`, package `svr_worker`), and a React webapp
-(`apps/web`) that embeds a vanilla-JS reader (`apps/web/public/reader/`, no build step —
-also served standalone by `svr-reader serve`).
+Smart online reader for comics **the user supplies**: parse pages into panels + text
+regions, render intelligently. Four parts: the `svr` Python library (`src/svr`), a
+FastAPI service (`apps/api`, package `svr_api`), an ML worker (`apps/worker`, package
+`svr_worker`), and a React webapp (`apps/web`) that embeds a vanilla-JS reader
+(`apps/web/public/reader/`, no build step — also served standalone by
+`svr-reader serve`).
 
 ## Commands
 
 ```bash
 make dev                                        # api (:8000) + worker + web (:5173)
-.venv/bin/python -m pytest tests -q             # svr suite (~97 tests, torch-free, fast)
-.venv/bin/python -m pytest apps/api/tests -q    # API suite (~100 tests, torch-free)
-.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~18 tests)
+.venv/bin/python -m pytest tests -q             # svr suite (~94 tests, torch-free, fast)
+.venv/bin/python -m pytest apps/api/tests -q    # API suite (~178 tests, torch-free)
+.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~76 tests)
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
 git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint changed files
@@ -30,6 +31,19 @@ make deploy-status                              # what's actually running
 - Frontend package manager is **npm** (`package-lock.json` is committed).
 
 ## Architecture invariants
+
+**0. Nothing in this repo fetches third-party content.** As of 2026-08-27 the
+MangaKatana and MangaPlus connectors, the browse/catalog routes and the search UI are
+deleted, and `POST /chapters` answers `503 ingestion_disabled` until the upload flow
+replaces them. This is not a temporary outage to be worked around: a service that
+reproduces content on a user's instruction is making that reproduction itself and
+forfeits the hosting safe harbours, which is why the pivot happened. **Do not re-add
+server-side fetching of a user-named URL** — not as a convenience, not behind a flag,
+not "just for dev". Two things follow that are easy to misread as unfinished work:
+the pipeline's first stage (`_do_download`) is deliberately a raise, not a stub to
+fill in place, and `jobs/ids.py` lost `normalize_url`, so `job_id_for` now hashes an
+opaque key and **what that key should be is undecided**. See §4.10, §4.9 and the
+pivot row in §7 of `docs/webapp-architecture.md`.
 
 1. **`svr.core` is torch-free** (schema, order, geometry, paths). CI installs with no
    extras and imports it. Device/dtype helpers live in `svr.detect.device` for this reason.

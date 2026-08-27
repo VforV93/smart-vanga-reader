@@ -259,78 +259,10 @@ class Settings(StorageSettings):
         default=64 * 1024,
         gt=0,
         description=(
-            "Request body cap. Submissions carry only a URL, so this is "
-            "generous; it exists so an oversized body is refused before "
-            "it is buffered."
+            "Request body cap. No current request carries bulk data, so "
+            "this is generous; it exists so an oversized body is refused "
+            "before it is buffered."
         ),
-    )
-
-    # ── URL / source validation ──────────────────────────────────
-    # Both connectors are listed so reverting to MangaKatana is a
-    # front-end change, not a redeploy: the API already accepts its URLs.
-    allowed_hosts: set[str] = Field(
-        default_factory=lambda: {
-            "mangaplus.shueisha.co.jp",
-            "www.mangaplus.shueisha.co.jp",
-            "mangakatana.com",
-            "www.mangakatana.com",
-        },
-        description="Host allowlist for chapter submissions.",
-    )
-
-    # ── MangaPlus search ─────────────────────────────────────────
-    mangaplus_language: str = Field(
-        default="eng",
-        description=(
-            "Content language for search and chapter listings. MangaPlus "
-            "publishes several; the UI currently exposes English only."
-        ),
-    )
-    catalog_index_ttl_seconds: float = Field(
-        default=60.0,
-        gt=0.0,
-        description=(
-            "How long the pre-built catalog's index stays cached in memory. "
-            "Short, unlike the upstream catalogue's hour: it only changes "
-            "when the builder runs, and a newly-archived series should "
-            "appear in search promptly."
-        ),
-    )
-    catalogue_ttl_seconds: float = Field(
-        default=3600.0,
-        gt=0.0,
-        description=(
-            "How long a cached MangaPlus title list stays usable. Refreshed "
-            "lazily on the first search after it expires — an idle deployment "
-            "never refreshes at all."
-        ),
-    )
-    search_limit: int = Field(
-        default=40,
-        gt=0,
-        description="Maximum titles returned by GET /search.",
-    )
-    catalogue_warm_on_startup: bool = Field(
-        default=True,
-        description=(
-            "Fetch the title list during startup so the first search is "
-            "instant. Turn off where the network is unavailable or unwanted — "
-            "the test suite does, and search still works by loading lazily."
-        ),
-    )
-    search_rate_limit: int = Field(
-        default=60,
-        gt=0,
-        description=(
-            "Browse requests allowed per IP per window. One bucket covers "
-            "all browse routes — /search, /search/katana, /catalog and both "
-            "chapter-list routes — since each can reach an upstream source."
-        ),
-    )
-    search_rate_window_seconds: int = Field(
-        default=60,
-        gt=0,
-        description="Window for search_rate_limit.",
     )
 
     # ── SSE ──────────────────────────────────────────────────────

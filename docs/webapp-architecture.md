@@ -1,11 +1,15 @@
 # Smart Vanga Reader — Web App Architecture Plan
 
-**Status:** Implemented, then superseded in part by the deployment work.
-The design below is what was built for the single-machine phase. Where it
-and reality now differ, the differences are called out inline and the
-authority is `docs/deployment.md`. Nothing here is aspirational: the
-callouts mark what *changed*, not what is planned.
-**Scope:** Design of the browser-facing web application that wraps the existing `svr` pipeline (`download` → `detect` → `reader manifest`) so users can paste a MangaKatana chapter URL and read it immediately.
+**Status:** Implemented, then superseded in part by the deployment work, and
+again on 2026-08-27 by the pivot to user-supplied content (§7). The design
+below is what was built for the single-machine phase. Where it and reality now
+differ, the differences are called out inline and the authority is
+`docs/deployment.md`. Nothing here is aspirational: the callouts mark what
+*changed*, not what is planned. The sections the pivot retired (§4.10, §6.1)
+now open with a retirement note instead of being deleted, because the argument
+behind each was sound for what Vanga was at the time and is worth not having to
+rediscover.
+**Scope:** Design of the browser-facing web application that wraps the `svr` pipeline (`detect` → `reader manifest`) so a chapter can be read with panel-aware rendering as soon as its first pages are analysed. This line used to end "so users can paste a MangaKatana chapter URL and read it immediately"; the ingestion half of that is retired and its replacement is not built, so `POST /chapters` currently answers `503` (§4.1).
 
 ---
 
@@ -13,10 +17,10 @@ callouts mark what *changed*, not what is planned.
 
 ### Goals
 
-- Single-page web app: paste a MangaKatana chapter URL, watch a live progress card, then read the chapter in the existing panel-aware reader.
-- Reuse the existing Python `svr` pipeline as-is (`svr.download`, `svr.detect.magi_v2`, `svr.reader.manifest`).
+- Single-page web app: submit a chapter, watch a live progress card, then read it in the existing panel-aware reader. Until 2026-08-27 this goal read "paste a MangaKatana chapter URL". The *shape* of the flow survived the pivot; where the pages come from did not.
+- Reuse the existing Python `svr` pipeline as-is (`svr.detect.magi_v2`, `svr.reader.manifest`). The pipeline's first stage is a gap: the site connectors under `svr.download` went with the pivot (§6.1, §4.5). What survives there is source-agnostic and still useful — `fetch.py`'s paced concurrent image fetching and `base.py`'s typed `SourceError` hierarchy, which is what lets the runner map a failure onto a `JobError.code` without parsing strings.
 - Reuse the existing `web/reader.{html,css,js}` viewer with **no port**, mounted via `<iframe>`.
-- Deterministic job IDs so re-pasting the same URL is a cache hit.
+- Deterministic job IDs so submitting the same chapter twice is a cache hit. **The mechanism is in transition** — the ID was a hash of the normalized source URL and there is no longer a URL to hash (§4.9). The goal itself is unchanged.
 - Real-time progress via Server-Sent Events, with human-readable messages the server owns.
 - Keep the two apps (`api`, `web`) cleanly separated in a monorepo layout.
 
@@ -49,7 +53,7 @@ callouts mark what *changed*, not what is planned.
                      │  Browser                               │
                      │                                        │
                      │   apps/web (React + Vite)              │
-                     │     /             — home + input       │
+                     │     /             — home               │
                      │     /read/:jobId  — <iframe> reader    │
                      │                                        │
                      └───────────────┬────────────────────────┘
@@ -57,7 +61,7 @@ callouts mark what *changed*, not what is planned.
                      ┌───────────────▼────────────────────────┐
                      │  apps/api  (FastAPI, no torch)         │
                      │                                        │
-                     │   POST /chapters                       │
+                     │   POST /chapters      — 503 (§4.1)     │
                      │   GET  /jobs/{id}                      │
                      │   GET  /jobs/{id}/events   (SSE)       │
                      │   GET  /chapters/{id}/manifest         │
@@ -80,7 +84,7 @@ callouts mark what *changed*, not what is planned.
                                      │ push status
                      ┌───────────────┴────────────────────────┐
                      │  apps/worker  (no HTTP ingress)        │
-                     │   1. download  (svr.download.*)        │
+                     │   1. get pages — gap, see §4.5         │
                      │   2. detect    (svr.detect.*)          │
                      │   3. manifest  (svr.reader.*)          │
                      │   weights fetched from object storage  │
@@ -104,6 +108,15 @@ direction is inverted: the worker long-polls for a claim and pushes progress bac
 pipeline used — SSE fan-out is untouched. The `Semaphore(1)` that serialized the pipeline
 is gone; concurrency is now `SVR_WORKER_CONCURRENCY` on the worker.
 
+**Changed again by the pivot (2026-08-27).** There used to be a fourth participant that
+this diagram never drew but the worker's stage 1 assumed: the upstream site. The worker
+made outbound requests to MangaKatana or MangaPlus and pulled a chapter's pages down on
+the user's instruction. That arrow is gone in both directions. Nothing in the deployment
+now fetches third-party content, and no request the API accepts can cause it to (§4.1,
+§4.10). Everything downstream of stage 1 — batched detection, manifest publication,
+the claim/report protocol, SSE fan-out — is untouched by this, which is why the diagram
+otherwise reads the same.
+
 ---
 
 ## 3. Repository layout
@@ -120,7 +133,7 @@ smart-vanga-reader/
 │   │   │   ├── config.py       # env-driven settings (pydantic-settings)
 │   │   │   ├── schemas.py      # Pydantic request/response models
 │   │   │   ├── jobs/
-│   │   │   │   ├── ids.py      # URL normalize + jobId hash
+│   │   │   │   ├── ids.py      # jobId derivation — see §4.9, in transition
 │   │   │   │   ├── registry.py # in-memory + on-disk status
 │   │   │   │   ├── runner.py   # semaphore + pipeline orchestration
 │   │   │   │   └── events.py   # SSE fan-out
@@ -153,9 +166,7 @@ smart-vanga-reader/
 │           └── reader/          # symlink or copy of ../../web (the vanilla reader)
 │
 ├── src/svr/                    # ← EXISTING, unchanged in this phase
-│   ├── download/
-│   │   ├── mha.py              # existing
-│   │   └── mangakatana/        # NEW (§6.1) — download.py + browse.py
+│   ├── download/               # connectors RETIRED (§6.1); base.py + fetch.py stay
 │   ├── detect/
 │   ├── reader/                 # ← cli.py updated: new _WEB_DIR path (§6.3)
 │   └── ...
@@ -173,6 +184,15 @@ smart-vanga-reader/
 └── Makefile                    # dev orchestration (see §6.2)
 ```
 
+> **What the pivot removed from this tree.** `svr/download/mangakatana/` and
+> `svr/download/mangaplus/` (connectors and browse scrapers),
+> `svr_api/routes/search.py`, `svr_api/catalog.py` and the browse/catalog
+> response models in `svr_api/schemas.py` (§4.1, §4.2), `scripts/build_catalog.py`,
+> and the search UI under `apps/web/src/`.
+> The DO Spaces bucket's `catalog/mangaplus/` prefix, which held the pre-built
+> series index `GET /catalog` served, is orphaned with them — see
+> `docs/deployment.md`. Everything else in this tree is as described.
+
 **Why not Turborepo/Nx:** two apps, one shared lib, two toolchains (Python + Node). A Makefile is enough; adding a JS-centric monorepo tool for a mostly-Python project buys nothing right now. Revisit if we add more Node packages.
 
 **Why keep `src/svr/` where it is:** the existing pipeline works and has tests. Moving it to `packages/svr/` is churn with no benefit for this milestone. `apps/api` imports it via a path dependency in its `pyproject.toml`.
@@ -185,25 +205,52 @@ smart-vanga-reader/
 
 | Method | Path | Purpose | Success | Notable errors |
 |---|---|---|---|---|
-| `POST` | `/chapters` | Submit URL, get JobStatus | `202` fresh / `200` existing | `400 invalid_url` |
+| `POST` | `/chapters` | Submit a chapter | — (see below) | `503 ingestion_disabled`, `422` on a malformed body |
 | `GET`  | `/jobs/{id}` | Poll status snapshot | `200 JobStatus` | `404` |
 | `GET`  | `/jobs/{id}/events` | SSE status stream | `200 text/event-stream` | `404` |
 | `GET`  | `/chapters/{id}/manifest` | Reader manifest | `200 Manifest` | `404`, `409 not_ready` |
 | `GET`  | `/chapters/{id}/pages/{file}` | Page image | `200 image/*` | `404` |
 | `GET`  | `/healthz` | Liveness (for dev) | `200 {status:"ok"}` | — |
-| `GET`  | `/search` | Find MangaPlus series | `200 SearchResponse` | `503 source_unreachable`, `429` |
-| `GET`  | `/titles/{titleId}/chapters` | MangaPlus chapter list | `200 TitleChaptersResponse` | `404`, `429` |
-| `GET`  | `/search/katana` | Find MangaKatana series | `200 KatanaSearchResponse` | `503 source_unreachable`, `429` |
-| `GET`  | `/titles/katana/{slug}/chapters` | MangaKatana chapter list | `200 KatanaTitleChaptersResponse` | `404`, `503`, `429` |
-| `GET`  | `/catalog` | Pre-built series held in storage | `200 CatalogResponse` | `429` |
 
-Deliberately omitted: delete-chapter, retry-endpoint. Retry is implicit: `POST /chapters` on a `failed` job triggers a rerun (see §4.9).
+Deliberately omitted: delete-chapter, retry-endpoint. Retry is implicit: `POST /chapters` on a `failed` job triggers a rerun (see §4.9) — which is true of the endpoint's design and unreachable while it is closed.
 
-**Both sources are browsable.** The original design had MangaKatana arrive only as a pasted chapter URL; discovery is now behind the API for both, in two independent route pairs. MangaPlus is keyed by an integer `titleId` and answered from a cached title catalogue; MangaKatana is keyed by a string `slug` and scraped from the site's server-rendered HTML, since it publishes no API at all. They stay separate rather than merged because neither carries the other's metadata — the single field they share on purpose is `viewer_url`, which is what the client POSTs to `/chapters`, so the submit path is identical whichever group a chapter came from. Pasting a MangaKatana URL still works and always did.
+**Ingestion is closed, and `POST /chapters` is a stub.** It used to answer `202` for a fresh URL, `200` for one already known, and `400 invalid_url` for anything else. It now answers `503 ingestion_disabled` for every well-formed submission: the connectors that gave it something to do are gone (§6.1) and the flow that replaces them is not built. The route *and its request body* are kept rather than deleted. The route because it is the seam the replacement fills, and because a `503` with a typed code is a truthful answer a client can render, where a `404` would read as a bug and a `400 invalid_url` would be a lie about whose fault it is. The body because validating and discarding it keeps the client's failure modes unchanged across the gap: a malformed body is still a `422`, exactly as before. **Everything downstream of submit is unaffected** — a job that already exists still detects, streams, and reads exactly as the rest of this section describes.
+
+**Browsing is gone, and it is worth recording what it was.** Five routes lived in this table until 2026-08-27: `GET /search` and `GET /titles/{titleId}/chapters` over MangaPlus, `GET /search/katana` and `GET /titles/katana/{slug}/chapters` over MangaKatana, and `GET /catalog` over a pre-built series index held in Spaces. They shipped as two independent route pairs rather than one merged surface, and the reason was good: neither source carried the other's metadata (MangaPlus is keyed by an integer `titleId` and answered from a cached title catalogue, MangaKatana by a string `slug` scraped from server-rendered HTML, because it publishes no API at all), so a merged model would have been mostly-null on both sides. The one field they shared on purpose was `viewer_url`, which the client POSTed to `/chapters` — that kept the submit path identical whichever group a chapter came from, and it is the part of the design worth reusing if Vanga ever browses anything again.
+
+What retired them is not a flaw in that design. It is that the service no longer fetches third-party content on a user's behalf at all (§4.10, §7), so there is nothing left to browse.
 
 ### 4.2 Pydantic models
 
 Lives in `apps/api/svr_api/schemas.py`. These are the wire contract — the frontend generates its TS types from these (see §5.6).
+
+> **The listing below is the original design and has drifted; `schemas.py` is
+> the authority.** Since it was written: `JobStatus` grew `batches` (§4.3a) plus
+> `state_started_at` and `state_durations_ms` for per-phase timings, and its
+> `model` became nullable because the API loads no detector and cannot know at
+> submit time which one will run; `ModelInfo.name` widened to the four detectors
+> the worker can load; the error codes became a standalone `ErrorCode` alias with
+> `abandoned` added (§4.16); `Page` grew `pending` and `Manifest` grew `complete`
+> and `batch_size` (§4.3a); and the worker protocol added `QueuedJob`,
+> `JobStatusUpdate` and `WorkerDirective` (§4.17). Read the file for the real
+> shapes.
+>
+> **Deleted on 2026-08-27 with the browse routes (§4.1):** `TitleSummary`,
+> `SearchResponse`, `ChapterSummary`, `TitleChaptersResponse`,
+> `KatanaChapterSummary`, `KatanaTitleSummary`, `KatanaSearchResponse`,
+> `KatanaTitleChaptersResponse`, `CatalogTitle`, `CatalogResponse`. They post-date
+> the listing below, which is why this note names them rather than the listing
+> showing them struck through.
+>
+> **Two things in the listing are now counterfactual.** `CreateChapterRequest.url`
+> is described below as a MangaKatana chapter URL; the field survives, is still
+> validated, and is then discarded, so its description now says as much. Keeping
+> it means a malformed body is still a `422` and a well-formed one a `503`, which
+> is the same pair of failures a client already handles (§4.1). And the URL-shaped
+> error codes (`invalid_url`, `source_unreachable`, `chapter_not_found`,
+> `download_failed`) name failures of a fetch that no longer happens, and no path
+> produces any of them. They are still declared because removing them would be a
+> wire-contract change for no gain while ingestion is being rebuilt.
 
 ```python
 from enum import Enum
@@ -310,6 +357,14 @@ class Manifest(BaseModel):
 **Note on the ordered/unordered split:** only panels and the reveal units inside them carry a reading position. `Panel.texts` holds one entry per utterance — when a detector emits both a balloon shell and a tight box around its lettering, only the lettering survives (`svr.reader.manifest.reveal_boxes`). Everything else the detector saw (characters, faces, tails, sfx, consumed shells) has no reading position and lives only in `Page.boxes`, where the reader draws it as a static, per-class-toggleable overlay. `RevealClass` is the subset of `svr/core/schema.py`'s classes that can be revealed; keep both in sync with future class additions.
 
 ### 4.3 Job state machine
+
+> **The top two edges are currently dead.** `POST` no longer creates a job
+> (§4.1), so nothing enters `queued` by submission, and `downloading` is
+> unreachable because stage 1 raises (§4.5). Every state and every other edge
+> below is live. A job re-queued at startup or handed off enters `detecting`
+> directly (§4.11, §4.17), which is the whole graph an existing chapter
+> traverses. `JobState.downloading` is still declared; it is simply never
+> assigned.
 
 ```
        ┌──────────┐   nobody waiting, at claim
@@ -439,6 +494,23 @@ class JobRegistry:
 > failure, so neither reports one. The per-page heartbeats deliberately
 > ignore that answer: they fire from a detector thread, and raising there
 > would land inside model code mid-forward-pass.
+>
+> **Stage 1 is a hole.** `svr.download.mangakatana` and `svr.download.mangaplus`,
+> which the `# ── 1. Download ──` block below called into, were deleted on
+> 2026-08-27 (§6.1). `_do_download` is still there and does nothing but raise a
+> bare `RuntimeError`, which lands as `internal` with a traceback in `error.log`.
+> That is deliberate, not an unfinished stub: nothing should ever be queued as
+> fresh work while ingestion is closed (§4.1), so if something is, the useful
+> outcome is one loud failure rather than a quietly empty chapter. Keeping the
+> function also keeps the pipeline's shape legible while its replacement is
+> written.
+>
+> **Continuations still run end to end**, which is the reason this is survivable
+> at all. `resume=True` never touched stage 1: a continuation rebuilds its pages
+> from storage (`_restore_scratch`, §4.17) and goes straight to detection. So a
+> chapter already in the bucket still detects, republishes and reads exactly as
+> described. Stages 2 and 3 are untouched and are what the upload flow will hand
+> its pages to.
 
 
 ```python
@@ -590,7 +662,24 @@ data/jobs/{jobId}/
 
 ### 4.9 Cache / dedupe semantics
 
-Cache key = deterministic hash of the normalized URL:
+> **Job identity is in transition.** The cache key *was* a deterministic hash of
+> the normalized source URL, and `svr_api/jobs/ids.py` held both halves of it.
+> The pivot (§4.10, §7) removed the URL, so `normalize_url` and the host
+> allowlist it enforced are gone from that module. `job_id_for` stays, now taking
+> an opaque key rather than a URL — the hashing was never the part that was
+> URL-specific. **What a job is identified by is currently an open question**,
+> answered by the ingestion flow that does not exist yet; this document does not
+> pre-empt it. Nothing new enters the cache meanwhile, because ingestion is
+> closed (§4.1).
+>
+> What the replacement has to preserve is the property the URL hash bought: the
+> same chapter submitted twice must land on the same job, so the second
+> submission is a cache hit rather than a second run of the worker's only CPU.
+> Worth noting what the URL hash did *not* buy, since it bounds how good the bar
+> is — two different URLs for the same pages were two independent jobs and two
+> full detection runs.
+
+The retired scheme, kept as the record of what a job ID used to mean:
 
 ```python
 def normalize_url(raw: str) -> str:
@@ -606,7 +695,8 @@ def job_id_for(url: str) -> str:
     return hashlib.sha1(normalize_url(url).encode()).hexdigest()[:16]
 ```
 
-`POST /chapters` behaviour:
+`POST /chapters` behaviour. This is what the endpoint did, and what it must do again
+once ingestion reopens; today it answers `503` before reaching any of it (§4.1):
 
 | On-disk state          | Response code | Behaviour                                    |
 |------------------------|---------------|----------------------------------------------|
@@ -619,44 +709,28 @@ def job_id_for(url: str) -> str:
 
 The frontend can distinguish "fresh" from "reused" purely from the response code, but doesn't have to — the same SSE subscription works either way.
 
-**No auto-retry policy.** A failed job stays failed forever until its folder is manually deleted (`rm -rf data/jobs/{jobId}`). Rationale: the user asked for full visibility into what went wrong, and silent re-runs would mask flaky detector behaviour or bad chapter URLs. A DELETE endpoint / retry button can be added later once we understand the real failure modes.
+**No auto-retry policy.** A failed job stays failed forever until it is manually deleted. This used to say `rm -rf data/jobs/{jobId}`, which stopped being true when artifacts moved to object storage (§4.8): the objects to remove are the `jobs/{jobId}/` key prefix, and the API also has to be told, or its in-memory registry keeps answering for a job whose artifacts are gone (see the GC row in §7). Rationale: the user asked for full visibility into what went wrong, and silent re-runs would mask flaky detector behaviour or bad chapter URLs. A DELETE endpoint / retry button can be added later once we understand the real failure modes.
 
 **Exception: failures that reached no verdict.** `RETRYABLE_ERROR_CODES` in `svr_api/schemas.py` lists the codes where nothing was ever *decided* about the chapter — the worker died holding the claim (`interrupted`, §4.11), or the job was dropped because nobody was waiting for it (`abandoned`, §4.16). Re-submitting one of those discards the job and rebuilds it (`202`) rather than replaying the cached failure. The reasoning above does not apply to them: there is no diagnosis to preserve, and since the error card offers no retry, caching them would leave the chapter permanently unopenable.
 
 **Concurrency at the create step:** wrap the folder-existence check + folder creation in a global `asyncio.Lock`. The critical section is short (a `Path.exists` and `mkdir`), so contention is a non-issue.
 
-### 4.10 URL validation
+### 4.10 URL validation — retired 2026-08-27
 
-Two layers:
+> **Retired with URL ingestion itself.** This section specified two layers of
+> validation on a submitted chapter URL: `HttpUrl` on `CreateChapterRequest`,
+> catching malformed input at request-parse time with a `400`; then a domain
+> layer in `normalize_url`, enforcing a host allowlist (`SVR_ALLOWED_HOSTS`) and
+> delegating the path-shape check to whichever connector owned the host. The
+> MangaKatana shape it enforced was
+> `^/manga/[a-z0-9._-]+/c[0-9]+(\.[0-9]+)?(v[0-9]+)?/?$`, derived from the
+> reference URL `https://mangakatana.com/manga/boku-no-hero-academia.551/c1`.
+> None of it exists now: `normalize_url`, the `allowed_hosts` setting, and both
+> connectors' URL parsers were removed together.
 
-1. **Pydantic layer** (in `CreateChapterRequest`): `HttpUrl` catches malformed URLs at request parse time (`400`).
-2. **Domain layer** (in `normalize_url` inside the runner): host allowlist + path shape check.
+**Why it was there, and why the argument was right.** Checking up front turned a bad submission into an honest `400` in milliseconds instead of a confusing download failure minutes later, which is a real UX win paid for with some rigidity — the section said plainly that if real chapter URLs started failing, the regex should be loosened or dropped. It also earned a second job once MangaKatana became browsable: a scraped link the regex would refuse was evidence that the site had changed its URL shape, so the scraper dropped such links rather than listing chapters that could never be submitted. Both arguments survive the thing they were about. Any validator standing between untrusted user input and a pipeline that costs minutes of CPU wants exactly this shape, and the upload flow will need its own version of it.
 
-MangaKatana chapter URLs follow the pattern:
-```
-https://mangakatana.com/manga/{series-slug}/c{chapter-number}
-```
-Reference URL (My Hero Academia ch. 1): `https://mangakatana.com/manga/boku-no-hero-academia.551/c1`
-
-Observations from the sample:
-- The slug can contain dots and digits (`boku-no-hero-academia.551`) — likely `{name}.{internal-id}`.
-- Chapter segment starts with `c` followed by an integer, optionally decimal (`c1.5`) or version-suffixed (`c1v2`).
-
-Validator:
-
-```python
-_CHAPTER_PATH_RE = re.compile(
-    r"^/manga/[a-z0-9._-]+/c[0-9]+(\.[0-9]+)?(v[0-9]+)?/?$"
-)
-
-def _validate_mangakatana_path(path: str) -> None:
-    if not _CHAPTER_PATH_RE.match(path):
-        raise InvalidUrlError("URL is not a MangaKatana chapter page")
-```
-
-If the check is wrong we get honest `400`s (fast to fix) instead of confusing download failures. Trade-off vs. accepting anything on `mangakatana.com`: the up-front check gives a much better UX at the cost of some rigidity. If we start seeing false negatives with real chapter URLs, loosen or drop the regex.
-
-Since MangaKatana became browsable (§4.1), most of these URLs are no longer pasted — `GET /titles/katana/{slug}/chapters` hands them back verbatim from the site's own hrefs, which is exactly the shape this regex accepts. That makes the validator a check on pasted input rather than the only gate, and gives it a second job: a browse result the regex would refuse is a signal the site changed its URL shape, so the scraper drops such links rather than listing chapters that could never be submitted.
+**What retired it was not the validator but what it validated.** The reasoning recorded for the pivot (§7) is that Vanga fetching a chapter from a third-party site on a user's instruction is the fact pattern the CJEU decided in *VCAST v RTI*: a service that reproduces content on the user's behalf is making that reproduction itself, and does not shelter behind either the user's private-copying exception or the hosting safe harbours. A hostname allowlist cannot help with that, because the allowlist is precisely the mechanism by which the service, rather than the user, chose the source. Content the user supplies moves the reproduction back to the user, which is where the original design had assumed it was.
 
 ### 4.11 Restart recovery
 
@@ -706,6 +780,21 @@ class Settings(BaseSettings):
 
 **Committed `apps/api/.env.example`** lists every variable with the default value and a one-line explanation. Actual `.env` is git-ignored.
 
+> **`allowed_hosts` in the sketch above is gone, along with eight more.** The
+> pivot removed `SVR_ALLOWED_HOSTS` (there is no URL to check a host on, §4.10),
+> `SVR_MANGAPLUS_LANGUAGE` and `SVR_MANGAPLUS_SECRET` (the connector), and
+> `SVR_CATALOG_INDEX_TTL_SECONDS`, `SVR_CATALOGUE_TTL_SECONDS`,
+> `SVR_CATALOGUE_WARM_ON_STARTUP`, `SVR_SEARCH_LIMIT`, `SVR_SEARCH_RATE_LIMIT`
+> and `SVR_SEARCH_RATE_WINDOW_SECONDS` (the browse routes, §4.1). All nine are
+> out of `apps/api/.env.example`; `SVR_MANGAPLUS_SECRET` was the one the worker
+> also read, and it is out of `apps/worker/.env.example` too. None of them were
+> in `.do/app.yaml`, so no deployed component was setting one and nothing has to
+> be unset in the console.
+>
+> Note that `SVR_SEARCH_RATE_LIMIT` was the *browse* bucket only. Submission
+> rate limiting (`SVR_SUBMIT_LIMIT` / `SVR_SUBMIT_WINDOW_SECONDS`), the queue
+> depth cap and the body-size cap are untouched and still guard the queue.
+
 ### 4.14 Logging & observability
 
 - `structlog` (or stdlib `logging` with a JSON formatter) for structured logs.
@@ -728,7 +817,7 @@ Every job carries the fields declared in `JobStatus` (see §4.2):
 | `model.revision`   | at submit                          | HF commit SHA if the model exposes it, else `"unknown"`. Lets us detect stale cache after a model bump. |
 | `model.device`     | at submit                          | Debug perf differences between runs              |
 | `pipeline_version` | at submit                          | `importlib.metadata.version("svr")` — bump the `svr` package version whenever the manifest schema or postprocessing changes |
-| `source_url`       | at submit                          | Auditable — a cached job can always be traced back to the original paste |
+| `source_url`       | at submit                          | Auditable — a cached job can be traced back to what created it. Still a field on `JobStatus`, but nothing writes a new one: no job is being created (§4.1) and the URL it recorded no longer exists as a concept (§4.9). |
 
 Everything above is persisted in `status.json` — no separate metadata file, since `JobStatus` already covers it. On cache hit, the frontend gets all this back in the POST response and can display "cached from 2 days ago (magi_v2 @ ab12cd3)" if it wants to.
 
@@ -838,6 +927,13 @@ const router = createBrowserRouter([
 - `/read/:jobId` — mounts the existing reader in an iframe (§5.5).
 
 ### 5.3 Home page state machine
+
+> **The `submitting` edge is closed.** `POST /chapters` answers `503` (§4.1), so
+> nothing can enter `running` by submission any more, and the search UI that fed
+> it was removed on 2026-08-27. The states from `running` onward are still live
+> and still reached, by navigating to `/read/:jobId` for a job that already
+> exists. The transitions below are the design the upload flow will re-enter at
+> the top of, which is why they are described rather than struck out.
 
 Mirrors the backend state machine, driven by SSE:
 
@@ -994,51 +1090,41 @@ This keeps the frontend origin-relative (`fetch("/chapters", …)`) and avoids C
 
 ## 6. Required new code in `svr`
 
-### 6.1 MangaKatana connector (`svr/download/mangakatana/`)
+### 6.1 Source connectors — retired 2026-08-27
 
-Genuinely new — the existing `svr/download/mha.py` is for a different site. The
-package splits into `download.py` (chapter download, below) and `browse.py`
-(search + book-page scrapers behind the `/search/katana` and
-`/titles/katana/{slug}/chapters` routes). One browse-side contract worth knowing:
-the source's search page names no author, so `/search/katana` returns instantly
-with empty `author` fields and the server fills the top results' authors into its
-cache a few seconds later from the site's search-suggestion endpoint — clients
-that want them refetch the same query once or twice (the webapp does exactly
-that). Download contract:
+> **Deleted.** `svr/download/mangakatana/` and `svr/download/mangaplus/` are
+> gone, and with them `download_chapter(url, out_dir, *, on_progress) ->
+> ChapterMeta` — the contract the pipeline's stage 1 called, which raised
+> `SourceUnreachableError`, `ChapterNotFoundError` and `DownloadFailedError` so
+> the runner could map them one-for-one onto `JobError.code`. The MangaKatana
+> package had split into `download.py` and a `browse.py` holding the search and
+> book-page scrapers behind the `/search/katana` and
+> `/titles/katana/{slug}/chapters` routes (§4.1). Nothing in the repo fetches a
+> chapter from a third-party site any more.
 
-```python
-def download_chapter(
-    url: str,
-    out_dir: Path,
-    *,
-    on_progress: Callable[[int, int], None] | None = None,
-) -> ChapterMeta:
-    """Download every page from a MangaKatana chapter URL.
+**Two things learned here are worth keeping.** The first is the typed-exception
+discipline: the connector raised named errors rather than `RuntimeError`, so the
+runner mapped each to a user-facing `JobError.code` without parsing strings. Any
+future ingestion path should do the same. The second is the browse-side latency
+trick, which was genuinely non-obvious: MangaKatana's search page names no
+author, so `/search/katana` returned immediately with empty `author` fields and
+the server filled the top results' authors into its cache a few seconds later
+from the site's search-suggestion endpoint, leaving clients to refetch the same
+query once or twice. That shape — answer now with what you have, backfill the
+expensive field, let the client re-ask — is reusable well beyond scraping.
 
-    Args:
-        url: normalized chapter URL (validated upstream).
-        out_dir: destination for image files (created if missing).
-        on_progress: called after each page save with (i, total), 1-indexed.
+**What retired them** is the pivot (§4.10, §7), not any defect in the code. They
+worked, including from DigitalOcean egress; see the production measurements in
+`docs/deployment.md`.
 
-    Returns:
-        ChapterMeta with series, chapter, title (if scrapable), page_count.
+### 6.2 Progress callback on download — retired with §6.1
 
-    Raises:
-        SourceUnreachableError, ChapterNotFoundError, DownloadFailedError.
-    """
-```
-
-Implementation notes:
-- Reuse `curl_cffi` with Chrome impersonation — MangaKatana is likely also behind Cloudflare.
-- Scrape page image URLs from the chapter HTML. Pattern needs verification (see §7).
-- Zero-padded filenames matching the pattern the existing pipeline expects (`001.webp` etc.).
-- Extract series/chapter/title from the page for `ChapterMeta`.
-
-**Typed exceptions**, not generic `RuntimeError`s — the runner maps them 1:1 to `JobError.code`.
-
-### 6.2 Progress callback on download
-
-Adds a single `on_progress` parameter, called from the download loop. Non-breaking: default `None` preserves current behaviour. No progress callback for detect (Magi runs atomically).
+> **Gone with the connectors.** This added a single `on_progress` parameter to
+> the download loop, called once per page save with `(i, total)`, and it is what
+> drove the "Downloading page 7 of 24…" line in the status card (§5.5). There is
+> no download loop left to call it from. The per-page progress the reader still
+> sees during `detecting` comes from the detector's own heartbeat, which is a
+> separate mechanism and is unaffected (§4.16).
 
 ### 6.3 Reader move + `svr-reader serve` CLI update
 
@@ -1062,7 +1148,7 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 
 | # | Question | Decision |
 |---|----------|----------|
-| 1 | MangaKatana URL pattern | Reference URL: `https://mangakatana.com/manga/boku-no-hero-academia.551/c1`. Regex in §4.10 updated accordingly. |
+| 1 | MangaKatana URL pattern | ~~Reference URL: `https://mangakatana.com/manga/boku-no-hero-academia.551/c1`. Regex in §4.10 updated accordingly.~~ **Moot** since 2026-08-27: there is no URL to match (see the pivot row below, and §4.10). |
 | 2 | Monorepo tooling | Makefile only. No Turbo / Bun scripts / Nx. |
 | 3 | `.env.example` | Committed at `apps/api/.env.example`. Real `.env` git-ignored. |
 | 4 | Reader location | **Moved** from root `web/` to `apps/web/public/reader/`. `svr-reader serve` CLI updated accordingly (§6.3). |
@@ -1073,10 +1159,18 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | — | Whose CPU is it | **The reader's, while they are there.** Presence is a held-open SSE connection plus the requests a live client already makes. A job nobody is waiting for is skipped at claim or preempted mid-run (§4.16). Erring high on the threshold is deliberate: too high wastes a batch of one worker slot, too low takes a chapter from someone who never left. |
 | — | Unit of scheduling | **The first detection batch, not the chapter.** A chapter opens on batch one and fills in underneath the reader, so a fresh submission outranks the remaining batches of one already being read. Two lanes, and a hand-off only when fresh work is actually waiting to justify the scratch rebuild it costs (§4.17). |
 | — | Model isolation | ~~In-thread via `asyncio.to_thread`~~ — **done**. The detector runs in `apps/worker`, a separately deployable component; the API never imports torch. |
+| — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answers `503` until the replacement lands. |
 
 ---
 
 ## 8. Delivery order (once approved)
+
+> **Historical.** This sequence was proposed before implementation and was
+> followed; it is kept as the record of how the thing was built, not as a plan.
+> Step 1 built a connector that has since been deleted (§6.1), and step 8's
+> `UrlForm` submits to an endpoint that now answers `503` (§4.1). The
+> ingestion-shaped steps have no successor listed here yet, deliberately: the
+> replacement flow is not designed in this document.
 
 Suggested implementation sequence, each step independently testable:
 

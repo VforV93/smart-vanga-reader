@@ -41,6 +41,23 @@ Generate a **Spaces key** (API → Spaces Keys — *not* a Personal Access
 Token; a PAT cannot read bucket objects), scoped to this bucket with
 read + write + delete.
 
+**`catalog/mangaplus/` is orphaned and should be deleted.** It held the
+pre-built series catalog that `GET /catalog` served: `index.json`,
+`titles/{title_id}.json`, and `chapters/{chapter_id}.zip` — the last of
+which is archived page images, so this prefix is the one part of the
+bucket that is not small. The route, its builder script and every reader
+of the prefix were removed on 2026-08-27 (§4.1 of the design note), so
+nothing writes it, reads it, or would notice it going.
+
+Delete it from the Spaces console, or with any S3 client pointed at
+`https://ams3.digitaloceanspaces.com`. It sits *outside* `prod/` and
+`dev/`, so a recursive delete scoped to `catalog/` cannot reach job
+artifacts — which is also the reason to scope it explicitly rather than
+sweeping the bucket root.
+
+This is the only stored content the pivot orphaned. Job artifacts under
+`prod/jobs/` are untouched and still served.
+
 ### 2. Publish the model checkpoint
 
 `models/` is git-ignored, so the image ships without weights:
@@ -290,8 +307,9 @@ Measured on a real 22-page chapter, not estimated:
 headroom for a longer chapter. 2 GiB is the honest choice.
 
 Throughput on one shared vCPU: **~1.3 s/page** for detection (vs 0.4 s
-on Apple-silicon MPS). A 52-page chapter is roughly 40 s download +
-70 s detect.
+on Apple-silicon MPS), so roughly 70 s to detect a 52-page chapter. This
+line used to add "+ 40 s download" in front of that; there is no download
+stage any more (§6.1 of the design note).
 
 Routing: `web` owns `/` as a catch-all and `api` owns the longer
 prefixes (`/chapters`, `/jobs`, `/healthz`), which win on longest-prefix
@@ -406,10 +424,17 @@ no-op, and dev builds never send). No backend involvement.
 - **Cold start re-downloads the checkpoint.** App Platform disks are
   ephemeral, so every restart pulls ~174 MB from Spaces. Same region,
   so seconds — but it is on the critical path before the first job.
-- **URL ingestion only.** Upload support (Phase 3) is not built. Source
-  reachability from a datacenter IP was verified from an Azure runner;
-  DigitalOcean's egress is a different ASN and is only truly proven by
-  this deployment.
+- **There is no ingestion path.** This bullet used to read "URL ingestion
+  only; upload support (Phase 3) is not built". Neither is true now:
+  `POST /chapters` answers `503 ingestion_disabled`. The source connectors
+  were removed on 2026-08-27 (§4.10 and §6.1 of the design note) and the
+  upload flow replacing them is not built. A running API and worker still
+  serve, detect and read every job already in the bucket, so the front
+  door is closed rather than the deployment broken. The one thing that
+  still reaches the queue is a continuation re-enqueued at API startup
+  (§4.17 of the design note), so `Jobs stay queued forever` in the
+  troubleshooting table below is still a real symptom, just a much rarer
+  one than it used to be.
 
 ## Measured in production
 
@@ -433,8 +458,13 @@ Two things this deploy settled:
 - **SSE is not buffered** by App Platform's router. Frames arrived
   incrementally across the full 406 s job, so `use-job-events.ts` needs
   no polling fallback.
-- **Scraping works from DigitalOcean egress.** The Azure-runner probe
-  was only a proxy for this; the real thing downloads 52 pages in 33 s.
+- **Scraping worked from DigitalOcean egress** — 52 pages in 33 s. This
+  settled a genuinely open question at the time and then stopped
+  mattering. Source fetching was removed on 2026-08-27 (§4.10 of the
+  design note), and with it the manual `source-reachability` workflow
+  and its probe script, which had been answering the same question from
+  an Azure runner as a stand-in for this measurement. The 33 s download
+  row above is history, not something to expect.
 
 ## Troubleshooting
 

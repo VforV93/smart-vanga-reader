@@ -11,11 +11,7 @@ from svr_api.jobs import keys
 from svr_api.jobs.registry import JobRegistry
 from svr_api.schemas import JobState
 
-_URL = "https://mangakatana.com/manga/boku-no-hero-academia.551/c1"
-
-
-def _create_job(api_client: TestClient) -> str:
-    return api_client.post("/chapters", json={"url": _URL}).json()["job_id"]
+from .conftest import enqueue
 
 
 def _make_ready(api_client: TestClient, job_id: str) -> None:
@@ -55,7 +51,7 @@ class TestManifest:
         assert r.status_code == 404
 
     def test_409_when_not_ready(self, api_client: TestClient):
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         r = api_client.get(f"/chapters/{job_id}/manifest")
         assert r.status_code == 409
         assert r.json()["status"]["state"] == "queued"
@@ -63,7 +59,7 @@ class TestManifest:
     def test_returns_manifest_with_absolute_pages_base(
         self, api_client: TestClient
     ):
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _make_ready(api_client, job_id)
         r = api_client.get(f"/chapters/{job_id}/manifest")
         assert r.status_code == 200
@@ -81,7 +77,7 @@ class TestPartialManifest:
     """
 
     def test_served_while_still_detecting(self, api_client: TestClient):
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _seed_partial(api_client, job_id)
 
         r = api_client.get(f"/chapters/{job_id}/manifest")
@@ -97,7 +93,7 @@ class TestPartialManifest:
         A heuristically-cached response would freeze the chapter at the
         batch it first saw.
         """
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _seed_partial(api_client, job_id)
         r = api_client.get(f"/chapters/{job_id}/manifest")
         assert r.headers["cache-control"] == "no-store"
@@ -105,7 +101,7 @@ class TestPartialManifest:
     def test_409_while_detecting_with_nothing_published_yet(
         self, api_client: TestClient
     ):
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         registry: JobRegistry = api_client.app.state.registry
         asyncio.run(
             registry.update(job_id, state=JobState.detecting, message="Detecting…")
@@ -122,7 +118,7 @@ class TestPartialManifest:
         Serving it would leave the reader polling forever instead of
         showing the error.
         """
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _seed_partial(api_client, job_id)
         registry: JobRegistry = api_client.app.state.registry
         asyncio.run(
@@ -177,7 +173,7 @@ class TestPageImage:
         assert r.status_code == 404
 
     def test_404_missing_file(self, api_client: TestClient):
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _make_ready(api_client, job_id)
         r = api_client.get(f"/chapters/{job_id}/pages/002.webp")
         assert r.status_code == 404
@@ -185,7 +181,7 @@ class TestPageImage:
     def test_serves_page_bytes_with_cache_header(
         self, api_client: TestClient
     ):
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _make_ready(api_client, job_id)
         r = api_client.get(f"/chapters/{job_id}/pages/001.webp")
         assert r.status_code == 200
@@ -202,7 +198,7 @@ class TestPageImage:
         API. The local backend returns None from presigned_url and never
         takes this path, so it has to be forced here.
         """
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _make_ready(api_client, job_id)
 
         registry: JobRegistry = api_client.app.state.registry
@@ -228,7 +224,7 @@ class TestPageImage:
         A signed URL is a bearer token for one object — signing the wrong
         key would hand a reader access to another job's pages.
         """
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _make_ready(api_client, job_id)
 
         registry: JobRegistry = api_client.app.state.registry
@@ -244,7 +240,7 @@ class TestPageImage:
         assert seen == [keys.page_key(job_id, "001.webp")]
 
     def test_rejects_path_traversal(self, api_client: TestClient):
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _make_ready(api_client, job_id)
         r = api_client.get(f"/chapters/{job_id}/pages/..%2Fmanifest.json")
         # 400 (our validator) or 404 (starlette normalizes) — never 200.
@@ -254,7 +250,7 @@ class TestPageImage:
         )
 
     def test_rejects_disallowed_extension(self, api_client: TestClient):
-        job_id = _create_job(api_client)
+        job_id = enqueue(api_client)
         _make_ready(api_client, job_id)
         r = api_client.get(f"/chapters/{job_id}/pages/status.json")
         assert r.status_code == 400

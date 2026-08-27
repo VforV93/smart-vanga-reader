@@ -1,14 +1,17 @@
-"""Tests for submission limiting, queue bounds, and stale-cache recovery.
+"""Tests for the abuse protections that are not tied to ingestion.
 
-These protect the two things a public deploy actually exposes: the
-in-memory job queue (unbounded, so anyone could fill it and starve real
-submissions) and the worker's CPU. Storage is not the pressure point —
-the bucket holds ~27k chapters and one worker cannot fill it.
+The app is public, so the request-size cap, the client-IP resolution the
+rate limiter keys on, and the token bucket itself are all still load
+bearing. What is gone is the *submission* limiting they used to guard:
+``POST /chapters`` refuses everything, so the per-client budget and the
+queue-depth bound have no call site until pages arrive by upload. Their
+mechanisms are exercised directly here so the pieces the next ingestion
+path picks up are known good rather than untested for a release.
 """
 
 from __future__ import annotations
 
-import asyncio
+from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,118 +20,7 @@ from svr_api.jobs.registry import JobRegistry
 from svr_api.ratelimit import RateLimiter, TokenBucket
 from svr_api.schemas import JobState
 
-_URL = "https://mangakatana.com/manga/boku-no-hero-academia.551/c{}"
-
-
-def _submit(client: TestClient, n: int = 1, **kw):
-    return client.post("/chapters", json={"url": _URL.format(n)}, **kw)
-
-
-class TestSubmitLimit:
-    def test_within_budget_is_allowed(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ):
-        for i in range(1, 6):
-            assert _submit(api_client, i).status_code in (200, 202)
-
-    def test_exhausted_budget_returns_429(
-        self, tmp_path, monkeypatch: pytest.MonkeyPatch
-    ):
-        monkeypatch.setenv("SVR_SUBMIT_LIMIT", "3")
-        monkeypatch.setenv("SVR_DATA_DIR", str(tmp_path))
-        monkeypatch.setenv("SVR_STORAGE", "local")
-        monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
-        monkeypatch.setenv("SVR_INTERNAL_TOKEN", "t")
-        from svr_api.config import get_settings
-
-        get_settings.cache_clear()
-        from svr_api.main import create_app
-
-        with TestClient(create_app()) as c:
-            codes = [_submit(c, i).status_code for i in range(1, 6)]
-        assert codes[:3] == [202, 202, 202]
-        assert codes[3:] == [429, 429]
-
-    def test_429_carries_retry_after(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setenv("SVR_SUBMIT_LIMIT", "1")
-        monkeypatch.setenv("SVR_DATA_DIR", str(tmp_path))
-        monkeypatch.setenv("SVR_STORAGE", "local")
-        monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
-        monkeypatch.setenv("SVR_INTERNAL_TOKEN", "t")
-        from svr_api.config import get_settings
-
-        get_settings.cache_clear()
-        from svr_api.main import create_app
-
-        with TestClient(create_app()) as c:
-            _submit(c, 1)
-            r = _submit(c, 2)
-        assert r.status_code == 429
-        assert int(r.headers["retry-after"]) >= 1
-        assert r.json()["detail"]["code"] == "rate_limited"
-
-    def test_rejected_submission_creates_no_job(
-        self, tmp_path, monkeypatch: pytest.MonkeyPatch
-    ):
-        """A throttled request must not leave a status.json behind."""
-        monkeypatch.setenv("SVR_SUBMIT_LIMIT", "1")
-        monkeypatch.setenv("SVR_DATA_DIR", str(tmp_path))
-        monkeypatch.setenv("SVR_STORAGE", "local")
-        monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
-        monkeypatch.setenv("SVR_INTERNAL_TOKEN", "t")
-        from svr_api.config import get_settings
-
-        get_settings.cache_clear()
-        from svr_api.main import create_app
-
-        with TestClient(create_app()) as c:
-            _submit(c, 1)
-            _submit(c, 2)
-            registry: JobRegistry = c.app.state.registry
-            assert len(list(registry.storage.list_prefix(keys.JOBS_ROOT))) == 1
-
-
-class TestQueueBound:
-    def test_full_queue_returns_503(self, tmp_path, monkeypatch: pytest.MonkeyPatch):
-        """The queue lives in memory; unbounded growth is the real DoS."""
-        monkeypatch.setenv("SVR_MAX_QUEUE_DEPTH", "2")
-        monkeypatch.setenv("SVR_SUBMIT_LIMIT", "100")
-        monkeypatch.setenv("SVR_DATA_DIR", str(tmp_path))
-        monkeypatch.setenv("SVR_STORAGE", "local")
-        monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
-        monkeypatch.setenv("SVR_INTERNAL_TOKEN", "t")
-        from svr_api.config import get_settings
-
-        get_settings.cache_clear()
-        from svr_api.main import create_app
-
-        with TestClient(create_app()) as c:
-            codes = [_submit(c, i).status_code for i in range(1, 5)]
-            r = _submit(c, 9)
-        assert codes[:2] == [202, 202]
-        assert r.status_code == 503
-        assert r.json()["detail"]["code"] == "queue_full"
-
-    def test_draining_the_queue_admits_again(
-        self, tmp_path, monkeypatch: pytest.MonkeyPatch
-    ):
-        monkeypatch.setenv("SVR_MAX_QUEUE_DEPTH", "1")
-        monkeypatch.setenv("SVR_SUBMIT_LIMIT", "100")
-        monkeypatch.setenv("SVR_DATA_DIR", str(tmp_path))
-        monkeypatch.setenv("SVR_STORAGE", "local")
-        monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
-        monkeypatch.setenv("SVR_INTERNAL_TOKEN", "t")
-        from svr_api.config import get_settings
-
-        get_settings.cache_clear()
-        from svr_api.main import create_app
-
-        with TestClient(create_app()) as c:
-            assert _submit(c, 1).status_code == 202
-            assert _submit(c, 2).status_code == 503
-            # A worker claims the queued job, freeing a slot.
-            c.get("/internal/jobs/next?wait=1", headers={"Authorization": "Bearer t"})
-            assert _submit(c, 3).status_code == 202
+from .conftest import enqueue
 
 
 class TestBodySizeCap:
@@ -141,11 +33,13 @@ class TestBodySizeCap:
         assert r.status_code == 413
         assert r.json()["detail"]["code"] == "request_too_large"
 
-    def test_normal_body_passes(self, api_client: TestClient):
-        assert _submit(api_client, 1).status_code == 202
+    def test_a_normal_body_reaches_the_route(self, api_client: TestClient):
+        """413 is the middleware; 503 means the request got past it."""
+        r = api_client.post("/chapters", json={"url": "https://example.com/c/1"})
+        assert r.status_code == 503
 
 
-class TestStaleCache:
+class TestStaleArtifacts:
     """A cached `ready` job whose artifacts are gone must not be served.
 
     Found while testing Phase 2: deleting a job's objects under a running
@@ -153,19 +47,17 @@ class TestStaleCache:
     request 500'd until a restart.
     """
 
-    def _make_ready(self, client: TestClient, job_id: str) -> JobRegistry:
-        registry: JobRegistry = client.app.state.registry
-        registry.storage.put_bytes(
-            keys.manifest_key(job_id), b'{"chapter":"1","pages":[]}', "application/json"
-        )
-        asyncio.run(registry.update(job_id, state=JobState.ready, message="Ready!"))
-        return registry
-
     def test_manifest_404s_and_evicts_when_artifacts_vanish(
         self, api_client: TestClient
     ):
-        job_id = _submit(api_client, 1).json()["job_id"]
-        registry = self._make_ready(api_client, job_id)
+        job_id = enqueue(api_client)
+        registry: JobRegistry = api_client.app.state.registry
+        registry.storage.put_bytes(
+            keys.manifest_key(job_id), b'{"chapter":"1","pages":[]}', "application/json"
+        )
+        api_client.portal.call(
+            partial(registry.update, job_id, state=JobState.ready, message="Ready!")
+        )
         assert api_client.get(f"/chapters/{job_id}/manifest").status_code == 200
 
         registry.storage.delete_prefix(keys.job_prefix(job_id))
@@ -173,30 +65,6 @@ class TestStaleCache:
         r = api_client.get(f"/chapters/{job_id}/manifest")
         assert r.status_code == 404          # not the old 500
         assert registry.get(job_id) is None  # and forgotten
-
-    def test_resubmitting_after_a_sweep_rebuilds(self, api_client: TestClient):
-        """The user-visible half: pasting the URL again must work."""
-        job_id = _submit(api_client, 1).json()["job_id"]
-        registry = self._make_ready(api_client, job_id)
-        registry.storage.delete_prefix(keys.job_prefix(job_id))
-
-        r = _submit(api_client, 1)
-        assert r.status_code == 202  # fresh job, not a 200 cache hit
-        assert r.json()["state"] == "queued"
-
-    def test_intact_ready_job_still_cache_hits(self, api_client: TestClient):
-        job_id = _submit(api_client, 1).json()["job_id"]
-        self._make_ready(api_client, job_id)
-        r = _submit(api_client, 1)
-        assert r.status_code == 200
-        assert r.json()["state"] == "ready"
-
-    def test_non_ready_jobs_skip_the_check(self, api_client: TestClient):
-        """A queued job has no manifest yet; that is not staleness."""
-        job_id = _submit(api_client, 1).json()["job_id"]
-        r = _submit(api_client, 1)
-        assert r.status_code == 200
-        assert r.json()["job_id"] == job_id
 
 
 class TestClientIdentity:

@@ -6,7 +6,6 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 dependencies = [
-  "beautifulsoup4>=4.12",
   "curl_cffi>=0.7",
   "pillow>=10.0",
   "numpy>=1.26",
@@ -64,7 +63,6 @@ dev = [
 ]
 
 [project.scripts]
-svr-download = "svr.download.cli:main"
 svr-detect = "svr.detect.cli:main"
 svr-eval = "svr.eval.cli:main"
 svr-viz = "svr.eval.viz:main"

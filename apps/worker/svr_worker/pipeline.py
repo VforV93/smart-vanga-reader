@@ -1,4 +1,4 @@
-"""Pipeline execution: download → detect in batches → publish manifest.
+"""Pipeline execution: acquire pages → detect in batches → publish manifest.
 
 Moved out of the API in the worker split. Updates are pushed to the API
 over :class:`~svr_worker.client.ApiClient` instead of mutating a registry
@@ -6,15 +6,23 @@ in the same process; the API applies them through the same
 ``registry.update``, so persistence, throttling, and SSE fan-out behave
 identically.
 
-**Why detection is batched.** The download is quick and whole-chapter —
-a reader can't start without the images anyway. Detection is the long
-pole, and it used to be one opaque block: nothing was readable until the
-last page was panelled. Now pages are detected ``detect_batch_size`` at a
-time and the manifest is republished after each batch, so the chapter
-becomes openable once the *first* batch lands and fills in underneath the
-reader as the rest arrive. Every manifest names every page — the ones not
-yet detected are marked pending — so the reader knows the chapter's real
-length and holds a placeholder per page from its very first fetch. See
+**The first stage is currently a hole.** :func:`_do_download` used to
+fetch a chapter from a manga site; those connectors are gone and nothing
+replaces them until pages arrive by upload, so it raises. Only
+continuations — which restore their pages from storage — can run end to
+end today. Everything from detection onwards is unchanged and is what
+the upload flow will hand its pages to.
+
+**Why detection is batched.** Acquiring the pages is quick and
+whole-chapter — a reader can't start without the images anyway.
+Detection is the long pole, and it used to be one opaque block: nothing
+was readable until the last page was panelled. Now pages are detected
+``detect_batch_size`` at a time and the manifest is republished after
+each batch, so the chapter becomes openable once the *first* batch lands
+and fills in underneath the reader as the rest arrive. Every manifest
+names every page — the ones not yet detected are marked pending — so the
+reader knows the chapter's real length and holds a placeholder per page
+from its very first fetch. See
 :func:`svr.reader.manifest.build_manifest`.
 
 **Scratch vs storage.** ``svr.download`` and the detectors work in real
@@ -36,9 +44,9 @@ tens of seconds — enough for any chapter.
 
 **Where a run can be cut short.** A chapter costs minutes of a CPU
 worker, and the reader who asked for it may well have closed it. The API
-answers every status report with the job's current state, so the two
-stage boundaries — after the download, and after each detection batch —
-check that answer and unwind via
+answers every status report with the job's current state, so the stage
+boundaries — after the pages are in hand, and after each detection batch
+— check that answer and unwind via
 :class:`~svr_worker.client.JobAbandonedError` if the job has been
 dropped. Granularity is therefore one batch, and the check costs nothing
 extra on the wire. The per-page heartbeats deliberately ignore their
@@ -55,15 +63,12 @@ import asyncio
 import contextlib
 import shutil
 import traceback
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 import structlog
-from svr_api import catalog
 from svr_api.jobs import keys
 from svr_api.schemas import (
-    ChapterMeta,
     JobError,
     JobProgress,
     JobState,
@@ -73,7 +78,6 @@ from svr_api.storage import Storage
 
 from svr.detect.base import Predictor
 from svr.download import base as source
-from svr.download import mangakatana, mangaplus
 from svr.reader.manifest import PAGE_SUFFIXES
 from svr_worker.client import (
     ApiClient,
@@ -83,10 +87,6 @@ from svr_worker.client import (
 )
 
 logger = structlog.get_logger(__name__)
-
-# What every connector's entry point looks like, as far as this module
-# cares: (url, out_dir, *, concurrency, on_progress) -> ChapterMeta.
-Downloader = Callable[..., source.ChapterMeta]
 
 
 async def run_job(
@@ -203,64 +203,6 @@ async def run_job(
 # ── Stage helpers ────────────────────────────────────────────────────────
 
 
-async def _fetch_from_catalog(
-    source_url: str,
-    pages_dir: Path,
-    storage: Storage,
-    client: ApiClient,
-    job_id: str,
-) -> ChapterMeta | None:
-    """Unpack the chapter from the pre-built catalog, if it is there.
-
-    Only MangaPlus viewer URLs are catalogued; anything else (a legacy
-    MangaKatana URL) returns ``None`` and takes the network path. A
-    catalog miss is the normal case for an uncatalogued chapter and is
-    silent — the fallback download handles it.
-
-    Returns the connector's own :class:`ChapterMeta` on a hit so the
-    caller cannot tell the pages came from the catalog rather than the
-    source, or ``None`` to signal "not catalogued, fetch it".
-    """
-    try:
-        chapter_id = mangaplus.parse_viewer_url(source_url)
-    except source.InvalidUrlError:
-        return None
-
-    meta = await asyncio.to_thread(
-        catalog.fetch_chapter, storage, chapter_id, pages_dir
-    )
-    if meta is None:
-        return None
-
-    logger.info("pipeline.catalog_hit", job_id=job_id, chapter_id=chapter_id)
-    await client.report(
-        job_id,
-        JobStatusUpdate(message="Loading chapter from catalog…", progress=None),
-    )
-    return meta
-
-
-def _downloader_for(source_url: str) -> Downloader:
-    """Pick the connector that owns this URL.
-
-    Dispatch is by *recognition*, not by a host table: each connector
-    already decides what it accepts in its own URL parser, and duplicating
-    that here is how the two drift apart. MangaPlus is tried first because
-    it is the browsable default; anything it disowns goes to MangaKatana,
-    whose parser rejects a URL that is neither — and that rejection is the
-    ``invalid_url`` the caller reports, raised from the connector rather
-    than invented here.
-
-    The two ``download_chapter`` functions take the same arguments by
-    design, so the caller does not branch on which one it got.
-    """
-    try:
-        mangaplus.parse_viewer_url(source_url)
-    except source.InvalidUrlError:
-        return mangakatana.download_chapter
-    return mangaplus.download_chapter
-
-
 async def _do_download(
     job_id: str,
     source_url: str,
@@ -269,75 +211,20 @@ async def _do_download(
     storage: Storage,
     concurrency: int,
 ) -> asyncio.Task[None]:
-    """Fetch the chapter, then hand back the page upload as a task.
+    """Unreachable: there is nothing left to download from.
 
-    Returning the upload instead of awaiting it is what lets detection
-    start the moment the bytes are on local disk. The caller owns the
-    task and must await it before reporting ``ready``.
+    The connectors that turned a chapter URL into page images are gone,
+    and ``POST /chapters`` refuses every submission, so no fresh job can
+    reach this stage — only continuations are queued, and those restore
+    their pages from storage. Raising rather than deleting the stage
+    keeps the shape of the pipeline visible while the upload flow that
+    supplies pages is written, and turns "somehow a fresh job got
+    queued" into one loud ``internal`` failure with a traceback in
+    ``error.log`` instead of a confusing empty chapter.
     """
-    await client.report(
-        job_id,
-        JobStatusUpdate(
-            state=JobState.downloading,
-            message="Fetching chapter…",
-            progress=None,
-        ),
-    )
-
-    loop = asyncio.get_running_loop()
-
-    def _on_page(done: int, total: int) -> None:
-        # Called from a download worker thread. Marshall the async
-        # report onto the worker's loop; block until it lands so we
-        # don't build an unbounded backlog of in-flight requests.
-        #
-        # `done` is a completed-page count, not an index — pages are
-        # fetched concurrently and finish out of order.
-        fut = asyncio.run_coroutine_threadsafe(
-            client.report(
-                job_id,
-                JobStatusUpdate(
-                    message=f"Downloading page {done} of {total}…",
-                    progress=JobProgress(current=done, total=total),
-                ),
-            ),
-            loop=loop,
-        )
-        fut.result()
-
-    pages_dir = scratch / "pages"
-    meta = await _fetch_from_catalog(source_url, pages_dir, storage, client, job_id)
-    if meta is None:
-        meta = await asyncio.to_thread(
-            _downloader_for(source_url),
-            source_url,
-            pages_dir,
-            concurrency=concurrency,
-            on_progress=_on_page,
-        )
-
-    directive = await client.report(
-        job_id,
-        JobStatusUpdate(
-            chapter=ChapterMeta(
-                series=meta.series,
-                chapter=meta.chapter,
-                title=meta.title,
-                page_count=meta.page_count,
-            ),
-            progress=None,
-        ),
-    )
-    # First preemption point, and the most valuable one: detection is the
-    # long pole, so a reader who left during the download saves the whole
-    # of it. Checked before the upload task exists, so nothing is stranded.
-    raise_for_directive(directive, job_id)
-
-    # Started last, with nothing between it and the return: anything that
-    # raised in between would strand a live task the caller never got a
-    # handle to, and scratch would be deleted out from under it.
-    return asyncio.create_task(
-        asyncio.to_thread(_upload_dir, storage, pages_dir, keys.pages_prefix(job_id))
+    raise RuntimeError(
+        f"job {job_id} reached the download stage, but chapter ingestion is "
+        "disabled: nothing should be queued as fresh work."
     )
 
 

@@ -1,9 +1,8 @@
-"""Concurrent page fetching, shared by every chapter source.
+"""Concurrent page fetching, given an ordered list of page URLs.
 
-Both connectors face the same problem once they have an ordered list of
-page URLs: fetch them fast without hammering the CDN, write them as
-zero-padded files, and report progress as they land. That machinery is
-here so a new source only has to answer "what are the URLs".
+Fetch them fast without hammering the origin, write them as zero-padded
+files, and report progress as they land. Source-agnostic on purpose: a
+caller only has to answer "what are the URLs".
 
 Two knobs that are deliberately independent:
 
@@ -80,9 +79,9 @@ class SessionPool:
     a warm connection to the CDN each, instead of contending for one.
 
     Scoped per call, not per process: headers may be pinned to the
-    chapter being fetched (MangaKatana needs a ``Referer``), so a cache
-    that outlived the call would hand the next chapter a session
-    pointing at the previous one. :meth:`close_all` returns the handles
+    chapter being fetched — an origin that checks ``Referer`` is the
+    usual reason — so a cache that outlived the call would hand the
+    next chapter a session pointing at the previous one. :meth:`close_all` returns the handles
     rather than leaving them for the GC, which matters in a worker that
     runs for weeks.
     """

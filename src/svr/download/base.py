@@ -1,14 +1,14 @@
 """Shared contract for chapter sources.
 
-Every connector in :mod:`svr.download` returns the same metadata shape and
+Whatever produces a chapter's pages returns the same metadata shape and
 raises the same typed errors, so the worker's failure handling maps to
 :class:`svr_api.schemas.ErrorCode` once rather than once per source.
 
-This module was extracted when the MangaPlus connector landed alongside
-MangaKatana. ``mangakatana`` keeps its historical error names as aliases
-of the shared classes, so ``except mangakatana.MangaKatanaError`` still
-catches everything it used to — reverting to that source is a config
-change, not a code change.
+The third-party connectors this was extracted for are gone: Vanga no
+longer fetches chapters from manga sites, it reads what the user brings.
+The contract outlives them because fetching pages over HTTP does not —
+:mod:`svr.download.fetch` still raises these, and the upload flow that
+replaces ingestion reports failures through the same codes.
 """
 
 from __future__ import annotations
@@ -49,8 +49,8 @@ class SourceUnreachableError(SourceError):
 class ChapterNotFoundError(SourceError):
     """The source responded but the chapter has no fetchable page list.
 
-    Covers a removed chapter, a layout change that broke scraping, and —
-    for MangaPlus — a chapter withheld from this client's region.
+    Covers a chapter that has been removed, and one whose page list
+    cannot be resolved for any other reason.
     """
 
 

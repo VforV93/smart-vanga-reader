@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from svr_api.jobs.ids import job_id_for
+from svr_api.schemas import QueuedJob
 
 INTERNAL_TOKEN = "test-internal-token"
 
@@ -28,9 +30,6 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
     monkeypatch.setenv("SVR_STORAGE", "local")
     monkeypatch.setenv("SVR_STORAGE_PREFIX", "")
     monkeypatch.setenv("SVR_INTERNAL_TOKEN", INTERNAL_TOKEN)
-    # The suite must not touch the network. Left on, every app startup
-    # would download the MangaPlus title list — ~1s per test.
-    monkeypatch.setenv("SVR_CATALOGUE_WARM_ON_STARTUP", "false")
 
     from svr_api.config import get_settings
 
@@ -48,3 +47,27 @@ def api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
 def worker_auth() -> dict[str, str]:
     """Headers a worker would send to the internal endpoints."""
     return {"Authorization": f"Bearer {INTERNAL_TOKEN}"}
+
+
+def enqueue(client: TestClient, n: int | str = 1) -> str:
+    """Create job ``n`` in the registry and queue it on the fresh lane.
+
+    Replicates what ``POST /chapters`` did before ingestion was
+    disabled, which is what most of this suite actually needs: a job
+    the internal endpoints, SSE, and the reaper can act on. The
+    ``test://`` source_url is opaque — nothing downstream parses it.
+    """
+    source = f"test://chapter/{n}"
+    job_id = job_id_for(source)
+    app = client.app
+
+    async def _create_and_queue() -> None:
+        await app.state.registry.create(
+            job_id=job_id,
+            source_url=source,
+            pipeline_version="test",
+        )
+        await app.state.queue.put(QueuedJob(job_id=job_id, source_url=source))
+
+    client.portal.call(_create_and_queue)
+    return job_id

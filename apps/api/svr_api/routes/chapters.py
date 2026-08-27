@@ -1,13 +1,16 @@
-"""POST /chapters — submit a MangaKatana chapter URL for processing.
+"""Chapter ingestion, and serving what has already been built.
 
-Cache semantics live here (§4.9): existing jobs — including failed ones
-— are returned as-is with 200. Fresh submissions return 202.
+``POST /chapters`` is deliberately inert. Vanga no longer fetches
+chapters from third-party sites, so there is no URL to submit and
+nothing to enqueue; the upload flow that replaces ingestion lands
+separately. Everything downstream of a job that already exists — its
+manifest and its page images (§4.7 / §4.8) — is untouched by that, and
+lives here as before.
 """
 
 from __future__ import annotations
 
 import asyncio
-import importlib.metadata
 import json
 import mimetypes
 from pathlib import PurePosixPath
@@ -16,20 +19,9 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from svr.download.base import InvalidUrlError
 from svr_api.jobs import keys
-from svr_api.jobs.ids import job_id_for, normalize_url
-from svr_api.jobs.queue import JobQueue
 from svr_api.jobs.registry import JobRegistry
-from svr_api.ratelimit import RateLimiter, client_ip
-from svr_api.schemas import (
-    RETRYABLE_ERROR_CODES,
-    CreateChapterRequest,
-    JobState,
-    JobStatus,
-    Manifest,
-    QueuedJob,
-)
+from svr_api.schemas import CreateChapterRequest, JobState, JobStatus, Manifest
 
 logger = structlog.get_logger(__name__)
 
@@ -37,153 +29,20 @@ router = APIRouter(tags=["chapters"])
 
 
 @router.post("/chapters", response_model=JobStatus)
-async def create_chapter(
-    payload: CreateChapterRequest,
-    request: Request,
-    response: Response,
-) -> JobStatus:
-    registry: JobRegistry = request.app.state.registry
-    settings = request.app.state.settings
-    queue: JobQueue = request.app.state.queue
-    limiter: RateLimiter = request.app.state.submit_limiter
-
-    caller = client_ip(request, settings.trusted_proxy_hops)
-    # Logged on every submission, not just rejections: the forwarding
-    # chain is the input the limiter keys on, and getting it wrong fails
-    # *open* — silently, with every request looking fine.
-    logger.info(
-        "chapters.submit",
-        client=caller,
-        xff=request.headers.get("x-forwarded-for"),
-        real_ip=request.headers.get("x-real-ip"),
-        peer=request.client.host if request.client else None,
-    )
-    if not limiter.allow(caller):
-        logger.warning("chapters.rate_limited", client=caller)
-        raise HTTPException(
-            status_code=429,
-            detail={
-                "code": "rate_limited",
-                "message": "Too many chapters submitted. Try again later.",
-            },
-            headers={"Retry-After": str(limiter.retry_after())},
-        )
-
-    # Depth is checked before the job is created so a rejected submission
-    # leaves nothing behind — no status.json for a job that never queued.
-    # fresh_depth, not depth: this is abuse protection on *submissions*,
-    # and counting continuations here would let the remaining batches of
-    # chapters already being read reject new ones — the exact inversion
-    # the two lanes exist to prevent.
-    if queue.fresh_depth() >= settings.max_queue_depth:
-        logger.warning("chapters.queue_full", depth=queue.fresh_depth())
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "code": "queue_full",
-                "message": "The queue is full. Try again in a few minutes.",
-            },
-            headers={"Retry-After": "300"},
-        )
-
-    try:
-        normalized = normalize_url(str(payload.url), settings.allowed_hosts)
-    except InvalidUrlError as e:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "invalid_url", "message": str(e)},
-        )
-
-    job_id = job_id_for(normalized)
-
-    async with registry.create_lock:
-        # fetch(), not get(): a job processed before the last restart is
-        # still a cache hit — its status.json outlived the process.
-        existing = await registry.fetch(job_id)
-        if existing is not None and not await _is_reusable(registry, existing):
-            if await _has_manifest(registry, job_id):
-                # Half a chapter is still most of a chapter. A published
-                # manifest means the pages are in storage and some batches
-                # are detected, so throwing it away would re-download and
-                # re-panel work that is sitting right there — and the
-                # delete_prefix that does the throwing away is a network
-                # round-trip per object, inside this lock, blocking every
-                # other submission behind it.
-                logger.info("chapters.resuming", job_id=job_id)
-                status = await registry.resume(job_id)
-                # Low lane: this chapter is already openable, so a
-                # submission that is not takes precedence (§4.17).
-                await queue.put_continuation(
-                    QueuedJob(job_id=job_id, source_url=normalized, resume=True)
-                )
-                response.status_code = 200
-                return status
-
-            # Nothing salvageable: the artifacts are gone, or the job died
-            # before it ever published. Either would otherwise be served
-            # forever as a cache hit nobody can escape.
-            logger.warning("chapters.stale_cache", job_id=job_id, action="rebuilding")
-            await _discard_job(registry, job_id)
-            existing = None
-        if existing is not None:
-            response.status_code = 200  # cache hit / join in-flight
-            return existing
-
-        try:
-            pipeline_version = importlib.metadata.version("smart-vanga-reader")
-        except importlib.metadata.PackageNotFoundError:
-            pipeline_version = "unknown"
-
-        # `model` is left unset: this process loads no detector, so the
-        # only honest answer comes from the worker that claims the job.
-        status = await registry.create(
-            job_id=job_id,
-            source_url=normalized,
-            pipeline_version=pipeline_version,
-        )
-
-    await queue.put(QueuedJob(job_id=job_id, source_url=normalized))
-    response.status_code = 202
-    return status
-
-
-async def _is_reusable(registry: JobRegistry, status: JobStatus) -> bool:
-    """Whether a cached job should be returned instead of rebuilding.
-
-    Two cases are not reusable:
-
-    * ``ready`` with no manifest — the artifacts were swept or deleted,
-      so returning it sends the reader to a chapter that cannot load.
-      One HEAD per cache hit, far cheaper than that outcome.
-    * a failure in ``RETRYABLE_ERROR_CODES`` — the job never reached a
-      verdict. Its worker died mid-run (``interrupted``), or it was
-      skipped at claim because nobody was waiting for it any more
-      (``abandoned``). §4.9 refuses to auto-retry failures so that a
-      genuine one (``chapter_not_found``, ``download_failed``) isn't
-      blindly re-run, but that reasoning does not apply when nothing was
-      ever decided. Without this, a chapter stranded by a redeploy — or
-      one the reader simply closed too early — stays permanently
-      unreadable, since the error card offers no retry either.
-    """
-    if status.state == JobState.failed:
-        return status.error is None or status.error.code not in RETRYABLE_ERROR_CODES
-    if status.state != JobState.ready:
-        return True
-    return await asyncio.to_thread(
-        registry.storage.exists, keys.manifest_key(status.job_id)
-    )
-
-
-async def _has_manifest(registry: JobRegistry, job_id: str) -> bool:
-    """Whether this job published enough to be worth resuming.
-
-    One HEAD. A manifest exists only after a detection batch completed,
-    and it is published *after* the page upload has been awaited — so its
-    presence means both the pages and at least one batch of predictions
-    are durable, which is exactly what a continuation needs.
-    """
-    return await asyncio.to_thread(
-        registry.storage.exists, keys.manifest_key(job_id)
+async def create_chapter(payload: CreateChapterRequest) -> JobStatus:
+    # The submission machinery this route used to run — rate limiting,
+    # queue-depth gating, the cache/resume ladder — lives in git history
+    # and returns with the upload flow. Until then every submission gets
+    # the same answer, so the client can render one honest error state.
+    raise HTTPException(
+        status_code=503,
+        detail={
+            "code": "ingestion_disabled",
+            "message": (
+                "Chapter ingestion is disabled while Vanga moves to "
+                "user-supplied content."
+            ),
+        },
     )
 
 

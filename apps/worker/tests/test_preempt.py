@@ -38,7 +38,7 @@ def _directive(action: WorkerAction) -> WorkerDirective:
             job_id="job1",
             state=JobState.detecting,
             message="…",
-            source_url="https://mangakatana.com/manga/x.1/c1",
+            source_url="chapter-1",
             created_at=now,
             updated_at=now,
             pipeline_version="0.0.1",

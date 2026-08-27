@@ -10,20 +10,20 @@ directions.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from pathlib import Path
 
 import pytest
 from PIL import Image
-from svr_api.schemas import JobState
+from svr_api.jobs import keys
+from svr_api.schemas import JobState, JobStatusUpdate
 from svr_worker import pipeline
 from svr_worker.pipeline import _upload_dir, run_job
 
 from svr.core.schema import Annotation, Box
-from svr.download import base as source
 
-_URL = "https://mangaplus.shueisha.co.jp/viewer/1000486"
 _PAGES = 3
 
 
@@ -74,8 +74,6 @@ class TracingStorage:
             self.written.append(key)
 
     def get_bytes(self, key) -> bytes:
-        # No catalog in these tests: every chapter takes the download
-        # path, so a catalog lookup is always a miss.
         raise KeyError(key)
 
 
@@ -122,10 +120,19 @@ class SignallingPredictor:
 
 
 @pytest.fixture
-def fake_download(monkeypatch):
-    """Write pages to scratch without touching the network."""
+def fake_pages(monkeypatch):
+    """Stand in for the stage that puts a chapter's pages in scratch.
 
-    def _download(source_url, pages_dir, *, concurrency=6, on_progress=None, **kw):
+    Ingestion is disabled, so the real ``_do_download`` raises. These
+    tests are about everything *after* the pages exist, so they replace
+    it with the smallest thing that meets its contract: write the pages,
+    hand the upload back as a live task for the caller to await. That is
+    the seam the upload flow will fill, and patching at it rather than at
+    a connector keeps the tests pinned to the pipeline's own shape.
+    """
+
+    async def _acquire(job_id, source_url, scratch, client, storage, concurrency):
+        pages_dir = scratch / "pages"
         pages_dir.mkdir(parents=True, exist_ok=True)
         for i in range(1, _PAGES + 1):
             # Real images, not stub bytes: building a manifest reads each
@@ -133,11 +140,19 @@ def fake_download(monkeypatch):
             # one the detector hasn't reached yet — so a file PIL cannot
             # open would fail the job on any batch size below _PAGES.
             Image.new("RGB", (100, 200), "white").save(pages_dir / f"{i:03d}.jpg")
-        return source.ChapterMeta(
-            series="x", chapter="1", title="t", page_count=_PAGES
+        await client.report(
+            job_id,
+            JobStatusUpdate(
+                state=JobState.downloading, message="Fetching chapter…", progress=None
+            ),
+        )
+        return asyncio.create_task(
+            asyncio.to_thread(
+                _upload_dir, storage, pages_dir, keys.pages_prefix(job_id)
+            )
         )
 
-    monkeypatch.setattr(pipeline.mangaplus, "download_chapter", _download)
+    monkeypatch.setattr(pipeline, "_do_download", _acquire)
 
 
 async def _run(
@@ -145,7 +160,7 @@ async def _run(
 ) -> None:
     await run_job(
         job_id="job1",
-        source_url=_URL,
+        source_url="chapter-1",
         client=client,
         storage=storage,
         predictor=predictor,
@@ -156,7 +171,7 @@ async def _run(
 
 class TestUploadOverlap:
     async def test_detection_runs_while_pages_upload(
-        self, fake_download, tmp_path: Path
+        self, fake_pages, tmp_path: Path
     ):
         storage = TracingStorage(rendezvous=True)
         client = RecordingClient()
@@ -170,7 +185,7 @@ class TestUploadOverlap:
         assert not storage.timed_out, "the upload and the detector did not overlap"
         assert client.states[-1] is JobState.ready
 
-    async def test_ready_waits_for_every_page(self, fake_download, tmp_path: Path):
+    async def test_ready_waits_for_every_page(self, fake_pages, tmp_path: Path):
         storage = TracingStorage()
         client = RecordingClient()
         predictor = SignallingPredictor(storage)
@@ -183,7 +198,7 @@ class TestUploadOverlap:
         assert len(pages) == _PAGES
 
     async def test_a_failed_page_upload_fails_the_job(
-        self, fake_download, tmp_path: Path
+        self, fake_pages, tmp_path: Path
     ):
         class BrokenStorage(TracingStorage):
             def put_file(self, key, path, content_type=None) -> None:
@@ -203,7 +218,7 @@ class TestUploadOverlap:
         assert JobState.ready not in client.states
 
     async def test_pages_are_durable_before_the_first_manifest(
-        self, fake_download, tmp_path: Path
+        self, fake_pages, tmp_path: Path
     ):
         """The barrier is the first manifest, not ``ready``.
 
@@ -230,7 +245,7 @@ class TestUploadOverlap:
             "a manifest was published while page images were still uploading"
         )
 
-    async def test_scratch_is_cleaned_up(self, fake_download, tmp_path: Path):
+    async def test_scratch_is_cleaned_up(self, fake_pages, tmp_path: Path):
         storage = TracingStorage()
         client = RecordingClient()
         predictor = SignallingPredictor(storage)
@@ -289,76 +304,47 @@ class TestUploadDir:
             _upload_dir(BrokenStorage(), tmp_path, "jobs/j/pages/")
 
 
-class TestCatalogFastPath:
-    """A catalogued chapter is unzipped from storage, not downloaded."""
+class TestIngestionIsDisabled:
+    """Nothing can supply a fresh chapter's pages, and it says so.
 
-    async def test_catalog_hit_skips_the_source(self, monkeypatch, tmp_path: Path):
-        from svr_api import catalog
+    ``POST /chapters`` refuses every submission, so only continuations
+    reach a worker and those restore their pages from storage. A fresh
+    job arriving here means something upstream is wrong, and the worker
+    has to fail loudly rather than panel an empty directory.
+    """
 
-        # Seed a catalog zip for the chapter this job's URL points at.
-        chapter_id = source_module_chapter_id()
-        pages_src = tmp_path / "src"
-        pages_src.mkdir()
-        for i in range(1, _PAGES + 1):
-            Image.new("RGB", (100, 200), "white").save(pages_src / f"{i:03d}.jpg")
-        storage = LocalCatalogStorage(tmp_path / "store")
-        catalog.store_chapter(
-            storage, chapter_id, pages_src,
-            source.ChapterMeta(series="JJK", chapter="45", title="Sage", page_count=_PAGES),
-            _URL,
+    async def test_a_fresh_job_fails_rather_than_producing_an_empty_chapter(
+        self, tmp_path: Path
+    ):
+        storage = TracingStorage()
+        client = RecordingClient()
+
+        await run_job(
+            job_id="job1",
+            source_url="chapter-1",
+            client=client,
+            storage=storage,
+            predictor=SignallingPredictor(storage),
+            scratch_root=tmp_path,
+            batch_size=_PAGES,
         )
 
-        # The connector must never be called on a catalog hit.
-        def _boom(*a, **k):
-            raise AssertionError("download_chapter called despite a catalog hit")
+        assert client.states[-1] is JobState.failed
+        assert JobState.ready not in client.states
+        assert client.terminal[-1]["error"].code == "internal"
 
-        monkeypatch.setattr(pipeline.mangaplus, "download_chapter", _boom)
+    async def test_the_traceback_is_uploaded(self, tmp_path: Path):
+        """`internal` says nothing on its own; error.log is where to look."""
+        storage = TracingStorage()
 
-        client = RecordingClient()
-        await _run(client, storage, SignallingPredictor(storage), tmp_path)
+        await run_job(
+            job_id="job1",
+            source_url="chapter-1",
+            client=RecordingClient(),
+            storage=storage,
+            predictor=SignallingPredictor(storage),
+            scratch_root=tmp_path,
+            batch_size=_PAGES,
+        )
 
-        assert JobState.ready in client.states
-        # The chapter meta reported came from the zip's record.
-        chapters = [r["chapter"] for r in client.reports if r.get("chapter")]
-        assert chapters and chapters[0].series == "JJK"
-        # Pages were still uploaded to the job cache as usual.
-        assert any("/pages/" in k for k in storage.written)
-
-    async def test_catalog_miss_falls_back_to_download(
-        self, fake_download, tmp_path: Path
-    ):
-        storage = LocalCatalogStorage(tmp_path / "store")  # empty catalog
-        client = RecordingClient()
-        await _run(client, storage, SignallingPredictor(storage), tmp_path)
-        assert JobState.ready in client.states
-
-
-def source_module_chapter_id() -> int:
-    from svr.download import mangaplus
-
-    return mangaplus.parse_viewer_url(_URL)
-
-
-class LocalCatalogStorage(TracingStorage):
-    """TracingStorage backed by a real LocalStorage for catalog round-trips."""
-
-    def __init__(self, root: Path) -> None:
-        super().__init__()
-        from svr_api.storage import LocalStorage
-
-        root.mkdir(parents=True, exist_ok=True)
-        self._local = LocalStorage(root)
-
-    def put_bytes(self, key, data, content_type) -> None:
-        super().put_bytes(key, data, content_type)
-        self._local.put_bytes(key, data, content_type)
-
-    def put_file(self, key, path, content_type=None) -> None:
-        super().put_file(key, path, content_type)
-        self._local.put_file(key, path, content_type)
-
-    def get_bytes(self, key) -> bytes:
-        return self._local.get_bytes(key)
-
-    def exists(self, key) -> bool:
-        return self._local.exists(key)
+        assert any(k.endswith("error.log") for k in storage.written)

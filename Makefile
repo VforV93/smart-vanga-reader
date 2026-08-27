@@ -61,7 +61,7 @@ dev-web:  ## Vite dev server on :5173.
 # own tests/ package, and same-named packages collide during collection.
 test: test-svr test-api test-worker  ## Run every test suite (separately).
 
-test-svr:  ## Root-level svr tests (labels, reader, mangakatana connector).
+test-svr:  ## Root-level svr tests (schema, order, metrics, reader manifest).
 	$(PY) -m pytest tests -q
 
 test-api:  ## FastAPI service tests (registry, storage, endpoints, SSE, queue).
