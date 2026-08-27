@@ -144,7 +144,7 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
         // Floats diagonally ABOVE the mask, thought-bubble style — the
         // space up there is empty, so it never covers the wordmark or
         // the hero line below. z-10 on purpose: below the help panel's
-        // z-20 overlay, above the unpositioned hero/search content. The
+        // z-20 overlay, above the unpositioned hero content below. The
         // min() cap keeps the off-center balloon on-screen on phones.
         // Click-through: it's decoration, and on phones it can drift
         // over the help "?" button, which must stay tappable.

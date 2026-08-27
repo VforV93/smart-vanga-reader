@@ -139,13 +139,13 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
             </h2>
 
             <ol className="mt-4 space-y-3 text-sm">
-              <Step n={1} title="Search a manga">
-                Find a series by title or author, then pick any chapter
-                from the list.
+              <Step n={1} title="Open a chapter">
+                Opening comics of your own is what comes next. Until
+                then, the guided tour has a demo chapter to read.
               </Step>
               <Step n={2} title="Breathe">
-                The chapter is downloaded and every panel + speech
-                balloon is detected automatically.
+                Every panel and speech balloon in the chapter is detected
+                automatically.
               </Step>
               <Step n={3} title="Read panel by panel">
                 The reader zooms into each panel and reveals bubbles

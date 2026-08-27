@@ -11,10 +11,14 @@ import {
 
 /**
  * Home half of the first-visit tour: the mask introduces itself, points
- * at the (?) legend button and the search box (each lit by a spotlight
- * cutout in the dim layer), then hands off to /tutorial where a bundled
- * chapter demonstrates the reader. Modal on purpose — the backdrop
- * swallows clicks so the page can't change under the tour.
+ * at the (?) legend button (lit by a spotlight cutout in the dim layer),
+ * then hands off to /tutorial where a bundled chapter demonstrates the
+ * reader. Modal on purpose — the backdrop swallows clicks so the page
+ * can't change under the tour.
+ *
+ * There used to be a step spotlighting the search box between those two.
+ * It went with the search itself: the home page no longer has anything
+ * to submit, so the tour goes straight to showing the reader.
  */
 
 type Step = {
@@ -38,14 +42,6 @@ const STEPS: Step[] = [
       "First, remember this: the (?) in the corner. Every key and trick " +
       "I'm about to teach you is written there, for the day you forget me.",
     next: "Got it",
-  },
-  {
-    target: '[data-tour="search"]',
-    text:
-      "Here you summon your manga. Type a title, pick a chapter, and I " +
-      "fetch its pages and read them, finding panels and balloons all on " +
-      "my own. No help needed.",
-    next: "And then?",
   },
   {
     text:

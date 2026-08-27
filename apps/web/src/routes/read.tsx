@@ -20,7 +20,7 @@ import { track } from "@/lib/analytics";
  * — iframe means zero React port work at the cost of no shared
  * React chrome on top of the reader. The "Home" chip below is the
  * one exception: it sits above the iframe in the letterbox space so
- * users can escape back to the URL form.
+ * users can escape back to the home page.
  */
 export function ReaderPage() {
   const { jobId } = useParams<{ jobId: string }>();
