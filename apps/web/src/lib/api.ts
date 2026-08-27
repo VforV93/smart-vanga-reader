@@ -1,5 +1,9 @@
 import { track } from "@/lib/analytics";
-import type { JobStatus } from "@/types/api";
+import type {
+  ChapterSubmitResponse,
+  CreateChapterRequest,
+  JobStatus,
+} from "@/types/api";
 
 /**
  * Thin typed wrapper around the API. Throws {@link ApiError} on
@@ -62,12 +66,52 @@ async function throwApiError(r: Response, fallback: string): Promise<never> {
   throw new ApiError(r.status, undefined, fallback);
 }
 
-/*
- * There is no submit call here yet. The API's negotiate-then-upload
- * ingestion (POST /chapters with page hashes, then PUT per needed page)
- * is live server-side; the client half lands with the open-a-file flow,
- * which owns extraction, hashing and upload progress.
+/**
+ * Open a chapter: declare its pages, and learn which bytes are wanted.
+ *
+ * Nothing is uploaded here. The API answers with the subset of the
+ * page hashes it does not already hold — everything else has been
+ * panelled for somebody already — and those are what {@link uploadPage}
+ * sends. 202 means a new job, 200 an existing one (a cache hit, a
+ * chapter already in flight, or one being picked back up); both carry
+ * the same body, so the caller does not need to tell them apart.
  */
+export async function submitChapter(
+  body: CreateChapterRequest
+): Promise<ChapterSubmitResponse> {
+  const r = await fetch("/chapters", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) {
+    await throwApiError(r, "Couldn't open this chapter.");
+  }
+  return (await r.json()) as ChapterSubmitResponse;
+}
+
+/**
+ * Send one page's bytes, named by their own hash.
+ *
+ * The server re-hashes the body and refuses a mismatch, so the path is
+ * a claim being checked rather than a label being trusted. Idempotent:
+ * re-sending a page that already landed returns the current status,
+ * which is what makes a retry safe after a response goes missing.
+ */
+export async function uploadPage(
+  jobId: string,
+  hash: string,
+  bytes: Blob
+): Promise<JobStatus> {
+  const r = await fetch(`/chapters/${jobId}/pages/${hash}`, {
+    method: "PUT",
+    body: bytes,
+  });
+  if (!r.ok) {
+    await throwApiError(r, "A page failed to send.");
+  }
+  return (await r.json()) as JobStatus;
+}
 
 export async function getJob(jobId: string): Promise<JobStatus> {
   const r = await fetch(`/jobs/${jobId}`);

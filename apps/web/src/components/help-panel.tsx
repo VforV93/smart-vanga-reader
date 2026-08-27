@@ -140,8 +140,9 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
 
             <ol className="mt-4 space-y-3 text-sm">
               <Step n={1} title="Open a chapter">
-                Opening comics of your own is what comes next. Until
-                then, the guided tour has a demo chapter to read.
+                Drop in a CBZ or a folder of images. Your comic stays on
+                this device, and only the pages Vanga hasn't panelled
+                before are sent to be looked at.
               </Step>
               <Step n={2} title="Breathe">
                 Every panel and speech balloon in the chapter is detected

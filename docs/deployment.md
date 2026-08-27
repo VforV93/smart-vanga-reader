@@ -487,22 +487,31 @@ no-op, and dev builds never send). No backend involvement.
 - **Cold start re-downloads the checkpoint.** App Platform disks are
   ephemeral, so every restart pulls ~174 MB from Spaces. Same region,
   so seconds — but it is on the critical path before the first job.
-- **The browser half of ingestion is not built.** This bullet has read
-  three wrong things in turn: "URL ingestion only; upload support (Phase
-  3) is not built", then "`POST /chapters` answers `503
-  ingestion_disabled`", then "the worker's assembly stage is missing".
-  None hold. The server side is now complete end to end: `POST /chapters`
-  negotiates a page list, `PUT /chapters/{id}/pages/{hash}` takes the
-  bytes, the job queues when the last one lands, and the worker assembles
-  the chapter from those uploads plus the cross-user prediction cache and
-  panels it (§4.1, §4.5 of the design note). What is missing is in
-  `apps/web`: there is no open-a-file flow to unpack an archive, hash the
-  pages and upload them, and the reader has no source for page images now
-  that the server publishes none (§4.8). In deployment terms: the API and
-  worker are worth deploying and can be exercised with `curl`, but the
-  public site has no way to submit a chapter, so an idle worker and an
-  empty `prod/uploads/` are the expected steady state rather than a
-  symptom.
+- ~~**Ingestion is not built.**~~ **Closed.** This bullet read four wrong
+  things in turn, kept here because each was the deployment's actual
+  state for a while and someone reading old logs will meet them: "URL
+  ingestion only; upload support (Phase 3) is not built", then "`POST
+  /chapters` answers `503 ingestion_disabled`", then "the worker's
+  assembly stage is missing", then "the browser half is not built, so the
+  public site has no way to submit a chapter and an idle worker is the
+  expected steady state". None hold now. The path is complete end to end:
+  the browser unpacks a CBZ or folder and hashes its pages, `POST
+  /chapters` negotiates which are wanted, `PUT
+  /chapters/{id}/pages/{hash}` takes those bytes, the job queues when the
+  last one lands, and the worker assembles the chapter from the uploads
+  plus the cross-user prediction cache and panels it (§4.1, §4.5, §5.3,
+  §5.9 of the design note). An idle worker is now a symptom again, not a
+  design consequence.
+
+  Two things to expect operationally that follow from *where the pages
+  live* rather than from anything unfinished. `prod/uploads/` stays small
+  and mostly empty: it is swept on `ready` (§4.8), and a chapter that
+  overlaps the prediction cache heavily uploads only the pages the cache
+  cannot answer — a re-run of a popular chapter can upload nothing at
+  all. And **opening a file requires https**, because `crypto.subtle` is
+  withheld from insecure origins; the app names that failure, but a
+  deployment reached over plain http on a non-localhost hostname cannot
+  ingest anything.
 - **Hand-deleting a half-panelled job's uploads is recoverable, but
   wasteful.** The worker sweeps `{prefix}uploads/{jobId}/` on `ready`
   and on a failure nobody will retry, and deliberately keeps it on a
@@ -563,4 +572,7 @@ Two things this deploy settled:
 | Job fails `internal` before reporting `detecting` | usually a submission whose page names collide by stem; `error.log` names both offenders |
 | Every submission asks for every page | `SVR_DETECTOR`/`SVR_MODEL_REVISION` differ between `api` and `ml-worker`, so the cache namespace the API probes is not the one the worker fills |
 | Manifest 500s on a `ready` job | artifacts deleted under a running API (see retention gap) |
+| Reader says "this chapter's pages aren't on this device" | working as designed — the images live only in the browser that opened the file (§5.9), so a shared link, a second browser or a chapter past the 10-chapter LRU all land here. Nothing server-side to check |
+| "Open a chapter" fails immediately, mentioning a secure connection | the site was reached over plain http on a non-localhost host, so `crypto.subtle` is unavailable and pages cannot be hashed |
+| Job sits in `downloading`, then fails `abandoned` | the browser stopped uploading — tab closed, or the connection dropped mid-chapter. Re-submitting the same file resumes from whatever landed (§4.9) |
 | Every route 404s | missing `preserve_path_prefix: true` — App Platform strips the matched prefix, so /healthz arrives as / |

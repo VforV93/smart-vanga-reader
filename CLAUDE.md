@@ -3,9 +3,9 @@
 Smart online reader for comics **the user supplies**: parse pages into panels + text
 regions, render intelligently. Four parts: the `svr` Python library (`src/svr`), a
 FastAPI service (`apps/api`, package `svr_api`), an ML worker (`apps/worker`, package
-`svr_worker`), and a React webapp (`apps/web`) that embeds a vanilla-JS reader
-(`apps/web/public/reader/`, no build step — also served standalone by
-`svr-reader serve`).
+`svr_worker`), and a React webapp (`apps/web`) that opens the user's CBZ or folder
+in the browser and embeds a vanilla-JS reader (`apps/web/public/reader/`, no build
+step — also served standalone by `svr-reader serve`).
 
 ## Commands
 
@@ -42,7 +42,9 @@ temporary shape to be worked around: a service that reproduces content on a user
 instruction is making that reproduction itself and forfeits the hosting safe
 harbours, which is why the pivot happened. **Do not re-add server-side fetching of a
 user-named URL** — not as a convenience, not behind a flag, not "just for dev".
-Six things follow that are easy to misread:
+Both halves are built: `apps/web` opens a CBZ or a folder of images entirely in the
+browser (unpack, hash, measure, upload), and renders the chapter from its own copy.
+Seven things follow that are easy to misread:
    - **The page hash is the whole protocol.** Job identity is content-based
      (`chapter_id_for` over the ordered page hashes, `jobs/ids.py`), the cross-user
      prediction cache is keyed by page hash, and an upload's body is re-hashed
@@ -71,17 +73,32 @@ Six things follow that are easy to misread:
      page that stays pending for the life of the chapter. `_page_specs` rejects the
      job as `internal` naming both offenders, and also rejects anything that is not
      a plain basename. This is a contract the client has to meet, not something the
-     worker can repair.
-   - **Nothing writes `jobs/{id}/pages/` any more.** The client renders the chapter
-     from its own copy of the archive, so a job created after the pivot publishes no
-     page images at all; `GET /chapters/{id}/pages/{file}` and the
-     `_restore_legacy_chapter` path exist for pre-pivot jobs still in the bucket.
+     worker can repair. `apps/web` meets it by *generating* names — zero-padded
+     reading-order index plus extension, `0001.jpg` — rather than passing archive
+     paths through. Don't "fix" that back to the original filenames; the check
+     stays as the contract for any other client (`lib/chapter-source.ts`, §5.3).
+   - **Nothing writes `jobs/{id}/pages/` any more, and the browser holds the only
+     copy.** A job created after the pivot publishes no page images at all;
+     `GET /chapters/{id}/pages/{file}` and the `_restore_legacy_chapter` path exist
+     for pre-pivot jobs still in the bucket. `apps/web` keeps the pages it opened in
+     IndexedDB (`svr:chapters`, 10 chapters LRU) and hands them to the reader as
+     blob URLs over `postMessage`; for a page the prediction cache already answered,
+     the server never receives the bytes at all, so that copy is the only one in
+     existence. A chapter whose pages are not on this device is a normal outcome
+     (shared link, other browser, evicted) and the reader says so through the
+     `missing` reader event. See §5.9 and §5.7.
+   - **The reader must keep working without an app behind it.** `pageSrc()` in
+     `reader.js` prefers the handed-over local pages and falls back to
+     `${pages_base}/${page.image}`; that fallback is the live path for
+     `svr-reader serve` and the bundled `/tutorial` demo, not dead code. The
+     `local=1` query flag is what tells the reader to wait for the message before
+     its first render, and `read.tsx` sets it only when it actually holds pages.
    - **`needed_pages` is a cache answer, not a diff of what you sent.** A page is
      unneeded if its prediction is already in `preds/{detector}/{revision}/` or its
      bytes are already uploaded against this job, so an empty list queues the job
      immediately and a reopened tab can finish an interrupted upload.
 
-   See §4.1, §4.5, §4.8, §4.9, §4.10 and the pivot rows in §7 of
+   See §4.1, §4.5, §4.8, §4.9, §4.10, §5.3, §5.7, §5.9 and the pivot rows in §7 of
    `docs/webapp-architecture.md`.
 
 1. **`svr.core` is torch-free** (schema, order, geometry, paths). CI installs with no

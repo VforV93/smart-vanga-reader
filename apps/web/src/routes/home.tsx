@@ -1,13 +1,23 @@
-import { BookOpen } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, Loader2 } from "lucide-react";
+import { useCallback, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { ErrorCard } from "@/components/error-card";
 import { GreetingMask } from "@/components/greeting-mask";
 import { HelpPanel } from "@/components/help-panel";
+import { JobStatusCard } from "@/components/job-status-card";
+import { OpenChapter } from "@/components/open-chapter";
 import { RecentChapters } from "@/components/recent-chapters";
 import { HomeTour } from "@/components/tutorial/home-tour";
 import { Card, CardContent } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import {
+  useOpenChapter,
+  type ChapterSource,
+  type OpenPhase,
+} from "@/hooks/use-open-chapter";
 import { hasSeenTutorial } from "@/lib/tutorial";
+import type { JobError } from "@/types/api";
 
 export function HomePage() {
   // First visit auto-starts the tour; the help panel can replay it.
@@ -26,7 +36,7 @@ export function HomePage() {
         <div className="w-full min-w-0 max-w-2xl space-y-8">
           <Brand tourActive={tourActive} />
           <Hero />
-          <ComingSoon />
+          <OpenFlow />
           <RecentChapters />
         </div>
       </main>
@@ -36,33 +46,112 @@ export function HomePage() {
 }
 
 /**
- * What stands where the search used to. Nothing can be submitted right
- * now: the connectors are gone and `POST /chapters` answers 503 until
- * the upload flow lands, so this says so plainly rather than showing an
- * input that would only fail. The one action offered is the demo
- * chapter, which is bundled in the app and really does work.
+ * From "here is my file" to "the chapter is open".
+ *
+ * One card is on stage at a time, chosen by the phase the open is in.
+ * The last two phases hand over to `JobStatusCard`, which renders the
+ * job's own SSE stream exactly as it did when chapters arrived by URL —
+ * the only thing the pivot changed about that half is who supplies the
+ * pages. Its stream also keeps the job from being judged abandoned
+ * while a long upload is still running (§4.16).
  */
-function ComingSoon() {
+function OpenFlow() {
   const navigate = useNavigate();
+  const { phase, open, reset } = useOpenChapter();
+  const [failure, setFailure] = useState<
+    { error: JobError; jobId: string } | null
+  >(null);
+
+  const start = useCallback(
+    (source: ChapterSource) => {
+      setFailure(null);
+      void open(source);
+    },
+    [open]
+  );
+
+  const onOpenable = useCallback(
+    (jobId: string) => navigate(`/read/${jobId}`),
+    [navigate]
+  );
+  const onFailed = useCallback(
+    (error: JobError, jobId: string) => {
+      setFailure({ error, jobId });
+      reset();
+    },
+    [reset]
+  );
+
+  return (
+    <div className="space-y-4">
+      {failure && <ErrorCard error={failure.error} jobId={failure.jobId} />}
+      {phase.kind === "error" && <OpenFailure message={phase.message} />}
+      {(phase.kind === "idle" || phase.kind === "error") && (
+        <OpenChapter onOpen={start} />
+      )}
+      {(phase.kind === "unpacking" || phase.kind === "submitting") && (
+        <PreparingCard phase={phase} />
+      )}
+      {(phase.kind === "sending" || phase.kind === "waiting") && (
+        <JobStatusCard
+          jobId={phase.jobId}
+          label={phase.label}
+          upload={
+            phase.kind === "sending"
+              ? { done: phase.done, total: phase.total }
+              : null
+          }
+          onOpenable={onOpenable}
+          onFailed={onFailed}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * Unpacking and hashing, which happen entirely in this browser and can
+ * take a while on a long chapter — hence a counter rather than a spinner.
+ */
+function PreparingCard({
+  phase,
+}: {
+  phase: Extract<OpenPhase, { kind: "unpacking" | "submitting" }>;
+}) {
+  const total = phase.kind === "unpacking" ? phase.total : 0;
+  const done = phase.kind === "unpacking" ? phase.done : 0;
   return (
     <Card>
       <CardContent className="space-y-3 pt-6">
-        <div className="flex items-center gap-2">
-          <BookOpen className="h-4 w-4 text-primary" aria-hidden />
-          <h2 className="text-sm font-medium">A reader for your own comics</h2>
+        <p className="truncate text-sm font-medium">{phase.label}</p>
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin text-primary" />
+          <span>
+            {phase.kind === "submitting"
+              ? "Checking which pages Vanga already knows…"
+              : "Reading the pages…"}
+          </span>
         </div>
-        <p className="text-sm text-muted-foreground">
-          Vanga no longer looks anything up for you. It is becoming a
-          reader for the comics you already have, and opening your own
-          files is the next thing being built.
-        </p>
-        <button
-          type="button"
-          onClick={() => navigate("/tutorial")}
-          className="text-sm font-medium text-primary transition-colors hover:text-primary/80"
-        >
-          See how the reader works →
-        </button>
+        {total > 0 && (
+          <div className="space-y-1">
+            <Progress value={Math.round((done / total) * 100)} />
+            <p className="text-right text-xs tabular-nums text-muted-foreground">
+              {done} / {total}
+            </p>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** A file that couldn't be opened, said plainly, with the picker below. */
+function OpenFailure({ message }: { message: string }) {
+  return (
+    <Card className="border-destructive/40 bg-destructive/5">
+      <CardContent className="flex items-center gap-2 pt-6 text-sm">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+        <span>{message}</span>
       </CardContent>
     </Card>
   );
@@ -140,10 +229,22 @@ function MangaArrow() {
   );
 }
 
+/**
+ * The demo chapter is the one thing here that needs no file of your
+ * own, so the way to it stays reachable after the first-visit tour has
+ * been seen and dismissed.
+ */
 function Footer() {
+  const navigate = useNavigate();
   return (
     <footer className="px-6 py-4 text-center text-xs text-muted-foreground/70">
-      Panels and balloons detected automatically.
+      <button
+        type="button"
+        onClick={() => navigate("/tutorial")}
+        className="transition-colors hover:text-primary"
+      >
+        No file to hand? See how the reader works →
+      </button>
     </footer>
   );
 }

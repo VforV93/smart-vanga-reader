@@ -51,6 +51,10 @@ export type ReaderEvent =
   | { event: "fullpage"; on: boolean }
   | { event: "settings"; open: boolean }
   | { event: "layer"; cls: string; on: boolean }
+  // A page image that would not load. The reader is the only half that
+  // finds out, and the embedding app is the only half that can offer a
+  // way out of it, so it crosses the bridge.
+  | { event: "missing"; page: string }
   // Sent once the reader boots and again on every change, so narration
   // that names a side or a gesture can follow the reader's own settings.
   | ({ event: "prefs" } & ReaderPrefs);

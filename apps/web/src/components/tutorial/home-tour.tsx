@@ -12,13 +12,14 @@ import {
 /**
  * Home half of the first-visit tour: the mask introduces itself, points
  * at the (?) legend button (lit by a spotlight cutout in the dim layer),
- * then hands off to /tutorial where a bundled chapter demonstrates the
- * reader. Modal on purpose — the backdrop swallows clicks so the page
- * can't change under the tour.
+ * then points at the card you open a chapter with, then hands off to
+ * /tutorial where a bundled chapter demonstrates the reader. Modal on
+ * purpose — the backdrop swallows clicks so the page can't change under
+ * the tour.
  *
- * There used to be a step spotlighting the search box between those two.
- * It went with the search itself: the home page no longer has anything
- * to submit, so the tour goes straight to showing the reader.
+ * The third step used to spotlight a search box. It went with the search
+ * itself: chapters now arrive as files the reader already has, which is
+ * what the step in its place says.
  */
 
 type Step = {
@@ -42,6 +43,14 @@ const STEPS: Step[] = [
       "First, remember this: the (?) in the corner. Every key and trick " +
       "I'm about to teach you is written there, for the day you forget me.",
     next: "Got it",
+  },
+  {
+    target: '[data-tour="open"]',
+    text:
+      "This is where your comics come in. A CBZ, or a folder of pages. " +
+      "They stay on your machine; I only ask for the pages I have never " +
+      "laid an eye on before.",
+    next: "Understood",
   },
   {
     text:

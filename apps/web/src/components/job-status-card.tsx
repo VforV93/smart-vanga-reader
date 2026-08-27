@@ -9,6 +9,17 @@ import type { JobError, JobState, JobStatus } from "@/types/api";
 
 interface JobStatusCardProps {
   jobId: string;
+  /** What the chapter calls itself, shown above the progress. */
+  label?: string;
+  /**
+   * Pages sent so far, while this browser is still sending them.
+   *
+   * The first stage is the one thing the job's own status cannot
+   * narrate: the server is waiting on bytes it has not been given, so
+   * the only count that exists is the uploader's. `null` once the last
+   * page has landed and the job speaks for itself again.
+   */
+  upload?: { done: number; total: number } | null;
   /** Fired once the chapter can be opened — see `isOpenable`. */
   onOpenable: (jobId: string) => void;
   onFailed: (err: JobError, jobId: string) => void;
@@ -26,8 +37,11 @@ function isOpenable(status: JobStatus): boolean {
   return status.state === "ready" || (status.batches?.current ?? 0) > 0;
 }
 
+// "Sending", not "Downloading": nothing is fetched any more. The job
+// sits in `downloading` while this browser pushes the pages the server
+// asked for, so the stage is named for who is doing the work.
 const STAGES: { state: JobState; label: string }[] = [
-  { state: "downloading", label: "Downloading pages" },
+  { state: "downloading", label: "Sending pages" },
   { state: "detecting", label: "Detecting panels" },
   { state: "ready", label: "Ready" },
 ];
@@ -41,7 +55,13 @@ const ORDER: Record<JobState, number> = {
   failed: 3, // failed replaces whatever stage was in flight
 };
 
-export function JobStatusCard({ jobId, onOpenable, onFailed }: JobStatusCardProps) {
+export function JobStatusCard({
+  jobId,
+  label,
+  upload,
+  onOpenable,
+  onFailed,
+}: JobStatusCardProps) {
   const status = useJobEvents(jobId);
 
   useEffect(() => {
@@ -58,16 +78,21 @@ export function JobStatusCard({ jobId, onOpenable, onFailed }: JobStatusCardProp
   return (
     <Card>
       <CardContent className="space-y-4 pt-6">
-        <StatusLine status={status} />
-        <ProgressBlock status={status} />
-        <StageBreadcrumb status={status} />
+        {label && <p className="truncate text-sm font-medium">{label}</p>}
+        <StatusLine status={status} upload={upload} />
+        <ProgressBlock status={status} upload={upload} />
+        <StageBreadcrumb status={status} upload={upload} />
       </CardContent>
     </Card>
   );
 }
 
-function StatusLine({ status }: { status: JobStatus | null }) {
-  const message = status?.message ?? "Connecting…";
+type Upload = { done: number; total: number } | null | undefined;
+
+function StatusLine({ status, upload }: { status: JobStatus | null; upload: Upload }) {
+  const message = upload
+    ? "Sending the pages Vanga hasn't seen before…"
+    : status?.message ?? "Connecting…";
   return (
     <div className="flex items-center gap-2 text-sm">
       <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -76,11 +101,17 @@ function StatusLine({ status }: { status: JobStatus | null }) {
   );
 }
 
-function ProgressBlock({ status }: { status: JobStatus | null }) {
-  const p = status?.progress;
+function ProgressBlock({
+  status,
+  upload,
+}: {
+  status: JobStatus | null;
+  upload: Upload;
+}) {
+  const p = upload ? { current: upload.done, total: upload.total } : status?.progress;
   if (!p || p.total === 0) return null;
   const pct = Math.min(100, Math.round((p.current / p.total) * 100));
-  const b = status?.batches;
+  const b = upload ? null : status?.batches;
   return (
     <div className="space-y-1">
       <Progress value={pct} />
@@ -100,8 +131,17 @@ function ProgressBlock({ status }: { status: JobStatus | null }) {
   );
 }
 
-function StageBreadcrumb({ status }: { status: JobStatus | null }) {
-  const current = status?.state ?? "queued";
+function StageBreadcrumb({
+  status,
+  upload,
+}: {
+  status: JobStatus | null;
+  upload: Upload;
+}) {
+  // An upload in progress is the `downloading` stage whatever the job
+  // has said so far — the first status may not have arrived yet, and
+  // the breadcrumb would otherwise show nothing happening at all.
+  const current = upload ? "downloading" : status?.state ?? "queued";
   const currentRank = ORDER[current];
   return (
     <ol className="space-y-1 text-sm">

@@ -57,7 +57,9 @@ rediscover.
                      │     /read/:jobId  — <iframe> reader    │
                      │                                        │
                      │   holds the pages: unpacks the archive │
-                     │   and hashes each page (§4.9)          │
+                     │   and hashes each page (§4.9), keeps   │
+                     │   them in IndexedDB, and hands them to │
+                     │   the reader as blob URLs (§5.9)       │
                      └───────────────┬────────────────────────┘
                                      │  HTTP (fetch + SSE + page PUTs)
                      ┌───────────────▼────────────────────────┐
@@ -127,6 +129,13 @@ hashes each page, and uploads the pages the server does not already have an answ
 outward for them. Everything downstream of stage 1 — batched detection, manifest
 publication, the claim/report protocol, SSE fan-out — is untouched by this, which is
 why the diagram otherwise reads the same.
+
+The browser's second job is the one the diagram's arrows cannot show, because it
+involves no network at all: it is also where the *rendering* copy of the chapter lives.
+The server holds a page's bytes only for as long as it took to panel it, and for a page
+answered from the prediction cache it never receives them, so the reader draws from the
+browser's own store rather than from `pages_base` (§5.9, §5.7). Panel geometry travels;
+page images do not.
 
 ---
 
@@ -793,11 +802,25 @@ the pivot, whose pages were fetched server-side; the page route and
 `_restore_legacy_chapter` (§4.5) exist for them and for nothing else. Nothing
 under `jobs/` can be assumed to contain source images.
 
-One consequence is live and needs the frontend's half to land (§5.3): the
-manifest endpoint still rewrites `pages_base` to `/chapters/{id}/pages` for
+**The consequence that was open here is now closed.** This paragraph used to say
+that the manifest endpoint rewrites `pages_base` to `/chapters/{id}/pages` for
 every job it serves, so a post-pivot manifest handed to the reader as-is points
-every page at a route that will 404. The rewrite is right for a pre-pivot
-chapter and the reader has to supply its own base for anything newer.
+every page at a route that will 404, and that the frontend still owed an
+override. The rewrite is unchanged and still right for a pre-pivot chapter; what
+landed is the override. `apps/web` hands the reader a map of page name to blob
+URL out of its own IndexedDB store and the reader prefers it, falling back to
+`pages_base` when there is no local page for that name (§5.7, §5.9). So
+`pages_base` is now the *legacy and standalone* path — pre-pivot chapters,
+`svr-reader serve`, and the bundled demo — rather than the only one.
+
+The other half of that consequence is not a bug to be closed at all, and is
+worth stating where the storage layout is described: **for a page answered from
+the prediction cache, the server never receives the bytes.** It is not in
+`needed_pages`, so it is never uploaded, so `uploads/{id}/` never holds it and
+neither does anything else here. The browser that opened the archive holds the
+only copy in existence. That is the intended end state rather than a gap, and it
+is why a chapter opened from a shared link shows the reader's "not on this
+device" overlay instead of broken images (§5.9).
 
 `uploads/` holds the page bytes the client sent, written by
 `PUT /chapters/{id}/pages/{hash}` before the job is queued and read back by
@@ -1167,7 +1190,7 @@ The second means a redeploy no longer kills a chapter someone is reading. `load_
 | Icons         | lucide-react                 | shadcn default |
 | State         | Local + `useSyncExternalStore` for SSE | No global store needed |
 | Fetch         | Native `fetch` + a thin `api.ts` wrapper | No react-query in phase 1 (SSE handles the "polling" case) |
-| Package mgr   | Bun                          | Consistent with user's other work |
+| Package mgr   | ~~Bun~~ → **npm**            | `package-lock.json` is what is committed; the Bun choice did not survive contact |
 
 ### 5.2 Routes
 
@@ -1180,64 +1203,98 @@ const router = createBrowserRouter([
 ]);
 ```
 
-- `/` — logo, recent chapters, status card when a job is running. The URL input this line described went with the pivot (§4.10) and the open-a-file control that replaces it has not landed (§5.3).
-- `/read/:jobId` — mounts the existing reader in an iframe (§5.5).
+- `/` — logo, the open-a-chapter card, recent chapters, status card when a job is running. This line used to describe a URL input; that went with the pivot (§4.10) and what stands in its place is a file picker plus a drop target (§5.3).
+- `/read/:jobId` — mounts the existing reader in an iframe (§5.7), after reading the chapter's page images out of IndexedDB (§5.9).
+- `/tutorial` — the same reader against a manifest bundled in the app. Not in the original two-route design; it needs no job and no local pages, which is what makes it the one thing on the site a first-time visitor can read without a file of their own.
 
 ### 5.3 Home page state machine
 
-> **The `submitting` edge is closed on the client side only.** The API's half of
-> ingestion is live (§4.1), but `apps/web` has no submit call: the URL form and
-> the search UI that fed it were removed on 2026-08-27, and the open-a-file flow
-> that owns extraction, hashing and upload progress has not landed. So nothing
-> enters `running` by submission yet. The states from `running` onward are live
-> and still reached, by navigating to `/read/:jobId` for a job that already
-> exists. When the client half lands, `submitting` becomes two steps rather than
-> one — `POST /chapters`, then a `PUT` per needed page — and the `400` branch
-> below is really the refusal set in §4.12.
+> **Replaced, not amended.** What stood here was a five-state machine with one
+> `submitting` edge: the user pasted a URL, `POST /chapters` answered `400` or a
+> job id, and everything after that was the server's business. Three of the four
+> phases below now happen before the server has heard of the chapter at all, so
+> patching the old graph would have produced something true of neither design.
+> The one below is what `apps/web/src/hooks/use-open-chapter.ts` implements.
 >
-> Two obligations the server half now imposes on that client, both discoverable
-> only by failing:
+> The two obligations this callout recorded as owed by a client that did not yet
+> exist are both met, and by construction rather than by care:
 >
-> * **Page names must be distinct by stem**, and must be plain basenames. An
->   archive holding `001.jpg` and `001.png` has to be renamed before it is
->   submitted, or the job fails `internal` after it has already been queued
->   (§4.1, §4.12).
-> * **The client supplies the page images.** The worker publishes none, and the
->   manifest endpoint still rewrites `pages_base` to `/chapters/{id}/pages`,
->   which 404s for any chapter submitted after the pivot. The reader has to
->   override that base with something backed by the archive the user opened
->   (§4.8).
+> * **Page names must be distinct by stem**, and must be plain basenames (§4.1,
+>   §4.12). The client does not pass archive paths through. It *generates* each
+>   page's name as its zero-padded reading-order index plus the original
+>   extension — `0001.jpg` — so `ch1/001.jpg` loses its separator and `001.jpg`
+>   beside `001.png` stops colliding, without a rename step the user has to
+>   understand. The server-side check stays as the contract for any other
+>   client.
+> * **The client supplies the page images**, and does (§5.9, §4.8).
 
-Mirrors the backend state machine, driven by SSE:
+The implemented machine. `unpacking` and `submitting` share one card of their
+own; `sending` and `waiting` are both `JobStatusCard`, mounted the moment a job
+id exists and left mounted across the transition. So the SSE stream is open from
+before the first byte is uploaded, which is also what keeps a long upload from
+being judged abandoned while it runs (§4.16):
 
 ```
 idle
-  │  user submits URL
+  │  user picks a CBZ, a folder, or drops either
   ▼
-submitting             ← POST /chapters
+unpacking              ← in this browser: zip entries, SHA-256, dimensions
+  │                      (n/total counter — a long chapter takes real time)
+  ├─ unreadable ──►  error card + the picker again (never reaches the server)
+  ▼
+submitting             ← POST /chapters  {chapter labels, ordered page list}
   │
-  ├─ 400  ──►  idle + inline error under input
+  ├─ 4xx  ──►  error card + the picker again (§4.12)
   │
-  └─ 200/202 ──►  running (has jobId)
+  └─ 200/202 ──►  pages saved to IndexedDB (§5.9), THEN:
                     │
-                    │  SSE stream open, status card visible, input disabled
-                    │
-                    ├─ state=ready   ──►  navigate("/read/:jobId")
-                    │
-                    └─ state=failed  ──►  error card (terminal, no retry button)
+       needed_pages ─┼─ non-empty ──►  sending  ← PUT per page, 4 at a time
+                     │                    │  409 mid-flight = an ordinary
+                     │                    │  finish: another tab got there
+                     └─ empty ────────────┤
+                                          ▼
+                                        waiting     ← SSE, status card visible
+                                          │
+                                          ├─ ready, or first batch done
+                                          │     ──►  navigate("/read/:jobId")
+                                          │
+                                          └─ state=failed  ──►  error card
+                                                              (terminal, no retry)
 ```
 
-**No in-app retry.** Per §4.9, the frontend does not offer a retry button. The error card renders `error.code` + `error.message` and hints that the operator should check `data/jobs/{jobId}/error.log`. If the user pastes the same URL again in the input field, they'll immediately get the cached failed status back — same result, no wasted GPU time.
+Three details of that graph are load-bearing rather than incidental:
+
+- **The save to IndexedDB happens before the upload, not after it.** These bytes
+  are the only copy the reader will ever have, and for a cache-answered page the
+  only copy anywhere (§4.8), so they must survive a tab closed halfway through
+  sending. A failed save is caught and ignored: private browsing or a full quota
+  costs the user the ability to *reopen* the chapter later, not the ability to
+  read it now, so it is not worth refusing the chapter over.
+- **A page upload is retried exactly once, and only on 5xx or 429.** The endpoint
+  is idempotent (§4.1), and a dropped connection part-way through a 60-page
+  chapter is the common failure. A refusal the server meant — a bad hash, a page
+  over `SVR_MAX_PAGE_BYTES` — is not retried into the same answer twice.
+- **Navigation happens on the first detection batch, not on `ready`.** That is
+  §4.3a's whole point and it is `isOpenable` in `job-status-card.tsx`.
+
+**No in-app retry.** Per §4.9, the frontend does not offer a retry button. The error card renders `error.code` + `error.message` and hints that the operator should check the job's `error.log`. Opening the same file again produces the same content-derived job id and gets the cached failed status straight back — same result, no wasted CPU. This last sentence used to say "pastes the same URL again in the input field"; the mechanism changed, the outcome did not.
 
 ### 5.4 Home page component tree
 
 > **The sketch below is the original design and no longer matches
-> `apps/web/src/routes/home.tsx`.** `<UrlForm>` is gone with the pivot (§4.10),
-> and with no way to submit there is nothing on this page to mount a
-> `<JobStatusCard>` or an `<ErrorCard>` for: the page is `<Brand>`, `<Hero>`,
-> `<ComingSoon>` and `<RecentChapters>`, plus the help panel and tour. The card
-> components still exist and are still wired to SSE — they are what the
-> open-a-file flow re-mounts here (§5.3). Read the route for the real tree.
+> `apps/web/src/routes/home.tsx`.** `<UrlForm>` went with the pivot (§4.10) and
+> `<OpenChapter>` stands where it stood: a file picker, a folder picker and a
+> drop target, which produce a `ChapterSource` and nothing else — it reads no
+> bytes itself. `<ComingSoon>`, the placeholder that occupied the slot for one
+> increment, is gone with it.
+>
+> The rest of the tree is as drawn, with one card on stage at a time chosen by
+> the phase in §5.3: `<PreparingCard>` while unpacking, then `<JobStatusCard>`
+> for both `sending` and `waiting`, then `<ErrorCard>` on a job failure or a
+> plainer inline card for a file that could not be opened at all. Those two
+> failures are kept apart deliberately — a job error carries a `JobError` and a
+> job id worth quoting to an operator, and "that is not a CBZ" carries neither.
+> Read the route for the real tree.
 
 ```
 <HomePage>
@@ -1281,11 +1338,25 @@ Three tiers of feedback in one card:
 └────────────────────────────────────────────────┘
 ```
 
-- **Message line**: `status.message`. The server owns the wording — the frontend never composes strings from state codes.
-- **Progress bar**: only rendered when `status.progress` is present. Uses shadcn `<Progress>`.
-- **Stage breadcrumb**: hardcoded ordered list `[downloading, detecting, ready]`. Icon by current `state`: past = `✓`, current = spinner, future = empty circle. The sketch's "Fetching chapter" / "Downloading pages" wording is pre-pivot: `downloading` now means the browser is *uploading* pages (§4.3), and the server's message for it reads "Waiting for N of M pages…". Whatever the card labels that step has to describe sending, not fetching.
+- **Message line**: `status.message`. The server owns the wording — the frontend never composes strings from state codes. **One exception, and it is the pivot's doing:** while this browser is still sending pages, the card shows its own line instead. See below.
+- **Progress bar**: only rendered when there is a count to show. Uses shadcn `<Progress>`.
+- **Stage breadcrumb**: hardcoded ordered list `[downloading, detecting, ready]`. Icon by current `state`: past = `✓`, current = spinner, future = empty circle. The sketch's "Fetching chapter" / "Downloading pages" wording is pre-pivot: `downloading` now means the browser is *uploading* pages (§4.3), and the card labels the step **"Sending pages"** accordingly. The server's own message for that state reads "Waiting for N of M pages…", which is the same fact from the other end of the wire.
 
-**Cache-hit UX:** if `POST` returns `200` with `state=ready`, we can skip rendering the card entirely and navigate immediately. Small quality-of-life win.
+**The upload phase is the one thing the job's status cannot narrate.** During it the
+server is waiting on bytes it has not been given, so its progress counter is a count of
+what has *arrived*, updated only when a `PUT` completes, and it has no idea how many are
+in flight or how large they are. The uploader does. So `JobStatusCard` takes an optional
+`upload={done,total}` prop, and while it is set the card prefers it for the message line
+and the progress bar, and pins the breadcrumb to `downloading` whatever the job has said
+so far — the first SSE frame may not have arrived at all yet, and the breadcrumb would
+otherwise show a chapter with nothing happening to it. Passing `null` hands narration
+back to the server, which is what the caller does once the last page lands.
+
+This is a deliberate narrow hole in "the server owns the wording", not a drift away from
+it. The rule exists so the frontend never *infers* prose from a state code; here the
+frontend is reporting something only it can observe.
+
+**Cache-hit UX:** if `POST` returns `200` with `state=ready`, we can skip rendering the card entirely and navigate immediately. Small quality-of-life win. Not implemented: the card is mounted for every open and the `ready` status arrives on the SSE stream a moment later, which navigates. Worth having, worth almost nothing.
 
 ### 5.6 SSE hook (`use-job-events.ts`)
 
@@ -1342,13 +1413,40 @@ export function ReaderPage() {
 
 **Serving the reader assets** from `apps/web`: the vanilla reader files live at `apps/web/public/reader/{reader.html,reader.css,reader.js}` — moved from the old root-level `web/` folder. Because Vite serves `public/` verbatim, `/reader/reader.html` is available in both dev and prod. Single source of truth, no symlink to maintain.
 
-**Manifest `pages_base` gotcha:** the reader constructs image URLs as `${pages_base}/${page.image}` (`reader.js:71`). Since `pages_base` is relative to `reader.html`'s origin, and the reader is served from `/reader/…` but images live at `/chapters/{id}/pages/…`, the API **must** rewrite `pages_base` to the absolute path when serving the manifest. This is a load-bearing detail; without it the reader loads blank images.
+**Manifest `pages_base` gotcha:** the reader used to construct every image URL as `${pages_base}/${page.image}`. Since `pages_base` is relative to `reader.html`'s origin, and the reader is served from `/reader/…` but images live at `/chapters/{id}/pages/…`, the API rewrites `pages_base` to the absolute path when serving the manifest. That rewrite is still there and still load-bearing — for pre-pivot chapters, which are the only ones the page route can answer for (§4.8).
+
+**Where a page's image comes from now.** `reader.js` funnels all three call sites — the
+current page, the preloader, and the page-turn ghosts — through one `pageSrc(page)`,
+which prefers `state.localPages[page.image]` and falls back to
+`${pages_base}/${page.image}`. `state.localPages` is filled by a `postMessage` from the
+embedding app, `{type: "svr-reader-pages", urls}`, origin-checked like the existing
+`svr-reader-cmd` channel. The fallback is not a safety net that will never fire: it is
+the live path for `svr-reader serve` and for the bundled demo chapter at `/tutorial`,
+neither of which has an app holding pages for it. Both were left working untouched, which
+is why the local map is an override rather than a replacement.
+
+**The `local=1` flag exists because the message can arrive too late.** `read.tsx` looks
+the chapter up in IndexedDB *before* mounting the iframe, and appends `local=1` to the
+reader URL only when it actually holds pages. The reader then awaits the message before
+its first render. Without that gate, boot would race: the manifest usually wins, the
+reader paints a screenful of images from a `pages_base` that 404s, and the real sources
+arrive a beat later. There is an 8-second escape hatch, on the reasoning that a parent
+which never answers should end at "these pages would not load", which is recoverable and
+explains itself, rather than at a reader stuck on "loading…" forever.
+
+**A page that will not load is reported back up.** The manifest cannot express it — the
+reader only finds out when an `<img>` fails — so the reader emits a `missing` reader
+event and `read.tsx` shows an overlay saying the chapter's images are not on this device.
+This is the expected end of a post-pivot chapter's life rather than a fault: a link
+shared with someone else, a different browser, or a chapter aged out of the LRU (§5.9)
+all land here, and none of them is something the server could have prevented by keeping
+the bytes, because keeping them is the thing the pivot ruled out.
 
 **Trade-offs of the iframe:**
 - ✅ Zero port work; reader keeps evolving as vanilla JS.
 - ✅ No React state pollution — keyboard handlers, resize listeners, etc. all scoped to the iframe.
 - ⚠️ No shared header/nav between home shell and reader. That's actually fine for our UX — the reader is meant to be immersive.
-- ⚠️ Can't easily overlay React UI (settings modal, back button) on the reader. Solution when needed: post-message contract, or eventual React port. Not needed for phase 1.
+- ⚠️ Can't easily overlay React UI (settings modal, back button) on the reader. The predicted solution is the one that was taken: there is a post-message contract in both directions (`svr-reader-cmd` and `svr-reader-pages` in, reader events out), and React draws over the iframe where it has to — the Home chip in the letterbox space, and the "not on this device" overlay. No React port was needed.
 
 ### 5.8 Dev proxy
 
@@ -1366,6 +1464,59 @@ export default defineConfig({
 ```
 
 This keeps the frontend origin-relative (`fetch("/chapters", …)`) and avoids CORS in dev. In prod they're on the same origin behind a reverse proxy.
+
+### 5.9 Opening a file, and where its pages live
+
+Not in the original design, because in the original design the server fetched the
+pages and the browser only ever asked for them. After the pivot the browser is the
+only participant that holds a chapter's images (§4.8), so three concerns that used
+to be the connector's are now the frontend's: reading the container, deciding what
+the chapter is called, and keeping the images somewhere the reader can reach them.
+
+**Reading the container.** A chapter arrives as a CBZ or as a folder of images, by
+picker or by drop, and both reduce to the same list of pages in reading order
+(`lib/chapter-source.ts`). CBR, PDF and EPUB are refused by name rather than
+half-attempted. There is no zip dependency: `lib/zip.ts` reads the central
+directory at the end of the file and pulls entries out one at a time through
+`Blob.slice`, so a 400 MB archive is never held in memory whole. Two compression
+methods cover every comic archive in practice — STORED, and DEFLATE via the
+platform's `DecompressionStream`. ZIP64, encryption and anything else are refused by
+name, on the reasoning that a reader that produces garbage is worse than one that
+says what it cannot open. Junk is skipped (`__MACOSX/`, dotfiles, `Thumbs.db`,
+zero-length entries) and the survivors are sorted naturally, so page 9 precedes page
+10.
+
+**What the chapter is called.** `ComicInfo.xml` wins where it has an answer, field by
+field, over a Kavita-style parse of the file or folder name (`lib/chapter-meta.ts`).
+The filename parse strips `(...)` and `[...]` scanlation groups, keeps `{...}` because
+libraries use it to tell two same-named series apart, drops volume markers, and finds
+a chapter number by `chapter`/`ch.`/`c`/`#`/a bare trailing number, including decimals
+and merged ranges. None of this is load-bearing: nothing downstream keys on it, since
+the job is named by its page hashes (§4.9), so a name that parses oddly costs a wrong
+caption in "recently viewed" and nothing else.
+
+**Hashing and naming.** Each page is hashed with `crypto.subtle` over its raw bytes
+and measured by decoding it once — the wire wants dimensions (§4.2) and the client
+is the only participant that ever decodes the image, since the API imports no image
+library and the worker sees a page only if the cache could not answer it. Names are generated, not
+carried over from the archive: see §5.3 for why that is what meets the server's
+uniqueness contract. One deployment consequence: Web Crypto is withheld from insecure
+origins, so opening a file needs https or localhost. That is checked for and named,
+because the alternative is an unreadable error about `digest` of undefined.
+
+**Where the pages live.** IndexedDB, database `svr:chapters` (`lib/chapter-store.ts`):
+a `chapters` store keyed by job id holding `{meta, names, opened_at}`, and a `pages`
+store keyed `${job_id}/${name}`, so one chapter's pages are a contiguous key range and
+a bulk read or delete needs no second index. The write happens before the upload, for
+the reason in §5.3. `read.tsx` reads them back, turns each into a blob URL, revokes
+them on unmount, and touches the chapter so that reading it is what keeps it alive.
+
+**Eviction is capped at 10 chapters, least-recently-opened first.** A chapter is tens
+to hundreds of megabytes, and the alternative to a cap is a quota error arriving
+silently, mid-upload, on whichever chapter happened to be next. The cap is the reason
+the reader needs the "not on this device" path at all (§5.7): an evicted chapter's
+`/read/:jobId` URL still resolves, its manifest still serves, and its panel geometry
+is still cached server-side forever — only the images are gone, and only from here.
 
 ---
 
@@ -1452,8 +1603,8 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | — | Whose CPU is it | **The reader's, while they are there.** Presence is a held-open SSE connection plus the requests a live client already makes, page uploads included since ingestion moved to the browser. A job nobody is waiting for is skipped at claim, preempted mid-run, or dropped mid-upload (§4.16). Erring high on the threshold is deliberate: too high wastes a batch of one worker slot, too low takes a chapter from someone who never left. |
 | — | Unit of scheduling | **The first detection batch, not the chapter.** A chapter opens on batch one and fills in underneath the reader, so a fresh submission outranks the remaining batches of one already being read. Two lanes, and a hand-off only when fresh work is actually waiting to justify the scratch rebuild it costs (§4.17). |
 | — | Model isolation | ~~In-thread via `asyncio.to_thread`~~ — **done**. The detector runs in `apps/worker`, a separately deployable component; the API never imports torch. |
-| — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answered `503` for one increment; **since then it is a negotiation** — page hashes in, `needed_pages` out, the client `PUT`ing the bytes the server does not already have an answer for (§4.1). The worker's half landed next: assembly reads those uploads and the cross-user prediction cache instead of fetching anything (§4.5), and `svr/download/` is gone entirely (§6.1). One piece of the replacement is still open, the browser's open-a-file flow (§5.3) — until it lands, a submitted chapter is panelled correctly but the reader has no page images to render it from (§4.8). |
-| — | Where a page's *bytes* live (**2026-08-27**) | **With the client, and transiently in `uploads/`.** The server keeps no copy of a page image past the job that needed it: `uploads/{id}/` is deleted on `ready` and on a verdict, and nothing re-publishes the bytes under `jobs/{id}/pages/` (§4.8). Predictions are the opposite and are shared across users forever, because coordinates are geometry *about* a page rather than a copy of it (§4.9). This splits what the pre-pivot design treated as one artifact, and the split is the whole reason a cross-user cache is defensible at all. |
+| — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answered `503` for one increment; **since then it is a negotiation** — page hashes in, `needed_pages` out, the client `PUT`ing the bytes the server does not already have an answer for (§4.1). The worker's half landed next: assembly reads those uploads and the cross-user prediction cache instead of fetching anything (§4.5), and `svr/download/` is gone entirely (§6.1). The browser's half closed it: a CBZ or folder is unpacked, hashed and named client-side, the needed pages are uploaded, and the reader is handed the images out of the browser's own store (§5.3, §5.9, §5.7). **The pivot is complete end to end** — this row had one open item for two increments and now has none. |
+| — | Where a page's *bytes* live (**2026-08-27**) | **With the client, and transiently in `uploads/`.** The server keeps no copy of a page image past the job that needed it: `uploads/{id}/` is deleted on `ready` and on a verdict, and nothing re-publishes the bytes under `jobs/{id}/pages/` (§4.8). Predictions are the opposite and are shared across users forever, because coordinates are geometry *about* a page rather than a copy of it (§4.9). This splits what the pre-pivot design treated as one artifact, and the split is the whole reason a cross-user cache is defensible at all. **"With the client" now has an address:** IndexedDB, ten chapters, least-recently-opened evicted (§5.9). For a page the cache already answered, the server never receives the bytes at all, so that copy is the only one in existence — which makes a chapter's readability a property of the device it was opened on, and makes a shared `/read/:jobId` link a link to geometry without pictures (§5.7). |
 | — | Resume: one path or two (**2026-08-27**) | **One.** A continuation runs the same assembly a fresh job runs; `_restore_scratch` is deleted. Two paths were correct while a continuation's inputs (`jobs/{id}/pages/`, `jobs/{id}/preds/`) lived somewhere a fresh job never looked. Mirroring every prediction into the cache as its batch completes removed that difference, and a single path cannot drift from itself (§4.5, §4.17). Pre-pivot chapters keep a narrow second path, `_restore_legacy_chapter`, because the cache is keyed by content hash and nothing ever hashed their pages. |
 
 ---
