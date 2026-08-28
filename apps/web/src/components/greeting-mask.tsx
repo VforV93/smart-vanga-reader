@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { SpeechBalloon } from "@/components/tutorial/balloon";
 import { TutorialMask } from "@/components/tutorial/mask";
+import { cn } from "@/lib/utils";
 
 /**
  * The logo as a living mascot: the same 3D pointer-tracking mask as the
@@ -10,11 +11,12 @@ import { TutorialMask } from "@/components/tutorial/mask";
  * visitors) it greets on its own after a 1-5 s beat. Greetings fade out
  * on their own so the page never stays covered.
  *
- * Two mountings. On the first-run home it is the hero logo and the
- * balloon opens diagonally above it, into the empty space up there. In
- * the library's top bar it is small, pinned at the left edge, and the
- * balloon opens below-right — the only free direction from a sticky bar
- * at the top of the screen. There it also greets only once per visit
+ * Two mountings. On home it is the hero logo and the balloon opens
+ * diagonally above it, into the empty space up there. In the library's
+ * top bar it is small, pinned at the left edge, and the balloon opens
+ * below-right — the only free direction from a sticky bar at the top of
+ * the screen — at a size to match the mask it comes out of, which is
+ * what `placement` also selects. There it greets only once per visit
  * rather than on every mount: the bar is on every library screen, and a
  * mascot that says hello each time you walk back to your shelf stops
  * being a greeting and becomes a notification.
@@ -185,7 +187,7 @@ export function GreetingMask({
           ref={bubbleRef}
           className={
             below
-              ? "pointer-events-none absolute left-[40%] top-[165%] z-10 w-max max-w-[min(12rem,52vw)]"
+              ? "pointer-events-none absolute left-[35%] top-[150%] z-10 w-max max-w-[min(8.5rem,46vw)]"
               : greeting.side === "right"
                 ? "pointer-events-none absolute bottom-[78%] left-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:left-[90%]"
                 : "pointer-events-none absolute bottom-[78%] right-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:right-[90%]"
@@ -201,7 +203,7 @@ export function GreetingMask({
                   ? "bottom-left"
                   : "bottom-right"
             }
-            className="greeting-balloon"
+            className={cn("greeting-balloon", below && "greeting-balloon--nav")}
             onSpeakingChange={setSpeaking}
           />
         </div>

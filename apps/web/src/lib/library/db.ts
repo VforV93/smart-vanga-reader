@@ -225,6 +225,40 @@ export async function getChapter(
   return row ?? null;
 }
 
+/**
+ * The catalogue row a job's chapter came from, if it came from a shelf
+ * at all.
+ *
+ * A cursor walk rather than an index on `jobId`: this is asked once, by
+ * a reader opened cold on a link with no history behind it, and an index
+ * would have to be maintained by every scan of every folder to answer
+ * it. It stops at the first match, and a chapter opened from the shelf
+ * is usually a recent row.
+ */
+export async function findChapterByJob(
+  jobId: string
+): Promise<ChapterRow | null> {
+  const db = await open();
+  const tx = db.transaction(CHAPTERS, "readonly");
+  const request = tx.objectStore(CHAPTERS).openCursor();
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve(null);
+        return;
+      }
+      const row = cursor.value as ChapterRow;
+      if (row.jobId === jobId) {
+        resolve(row);
+        return;
+      }
+      cursor.continue();
+    };
+    request.onerror = () => reject(request.error);
+  });
+}
+
 export async function putChapter(row: ChapterRow): Promise<void> {
   const db = await open();
   const tx = db.transaction(CHAPTERS, "readwrite");

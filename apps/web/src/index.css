@@ -171,6 +171,58 @@
   .greeting-balloon .tour-balloon-text {
     font-size: 0.85rem;
   }
+  /*
+   * The same greeting, hanging off the top bar's 2.25rem mask instead of
+   * the home page's 9rem one. At hero size it was a banner across the
+   * top of the shelf that happened to have a tail on it; at roughly
+   * two-thirds — width, type, padding and the tail's dots alike — it
+   * reads as the small aside from the mascot it was always meant to be.
+   * Only the top-left tail is scaled: it is the only direction a balloon
+   * pinned under the top-left corner can point.
+   *
+   * Doubled up with `.tour-balloon` so the box rules land: the base
+   * balloon is declared below this in the same layer, so a single class
+   * ties on specificity and loses on order.
+   */
+  .tour-balloon.greeting-balloon--nav {
+    padding: 0.55rem 0.8rem;
+    border-width: 2px;
+    border-radius: 1.5rem 1.8rem 1.6rem 1.9rem / 1.8rem 1.5rem 1.9rem 1.6rem;
+    box-shadow: 3px 4px 0 hsl(240 8% 4% / 0.5);
+  }
+  .greeting-balloon--nav .tour-balloon-text {
+    font-size: 0.65rem;
+    line-height: 1.35;
+  }
+  .greeting-balloon--nav .tour-balloon-tail {
+    width: 2.4rem;
+    height: 2.4rem;
+  }
+  .greeting-balloon--nav .tail-dot {
+    box-shadow: 1px 2px 0 hsl(240 8% 4% / 0.4);
+  }
+  .greeting-balloon--nav .tail-dot--lg {
+    width: 0.8rem;
+    height: 0.8rem;
+    border-width: 2px;
+  }
+  .greeting-balloon--nav .tail-dot--md {
+    width: 0.52rem;
+    height: 0.52rem;
+    border-width: 1.5px;
+  }
+  .greeting-balloon--nav .tail-dot--sm {
+    width: 0.36rem;
+    height: 0.36rem;
+    border-width: 1.5px;
+  }
+  .greeting-balloon--nav .tour-balloon-tail--top-left {
+    top: -2.3rem;
+    left: 0.7rem;
+  }
+  .greeting-balloon--nav .tour-balloon-tail--top-left .tail-dot--lg { bottom: 0.05rem; left: 1.15rem; }
+  .greeting-balloon--nav .tour-balloon-tail--top-left .tail-dot--md { bottom: 1.05rem; left: 0.6rem; }
+  .greeting-balloon--nav .tour-balloon-tail--top-left .tail-dot--sm { bottom: 1.8rem; left: 0.15rem; }
   /* The reader HUD wraps to several lines on phones — keep the narrator
      small enough to stay out of it. */
   @media (max-width: 640px) {

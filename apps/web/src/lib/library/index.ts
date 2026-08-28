@@ -18,6 +18,7 @@ import type { ConnectedSource, LibrarySource } from "@/lib/library/types";
 export {
   applyCatalogWrite,
   deleteSource,
+  findChapterByJob,
   getChapter,
   getCover,
   getSource,

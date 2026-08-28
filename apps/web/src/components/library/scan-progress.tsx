@@ -1,7 +1,13 @@
 import { AlertTriangle, Check, Loader2, X } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { Progress } from "@/components/ui/progress";
 import type { ScanPhase } from "@/hooks/use-library";
+import { cn } from "@/lib/utils";
+
+/** Long enough to read a one-line count, short enough not to be furniture. */
+const LINGER_MS = 4000;
+const FADE_MS = 300;
 
 /**
  * How far through the shelf a scan is, in the header.
@@ -19,6 +25,9 @@ export function ScanProgress({
   phase: ScanPhase;
   onDismiss: () => void;
 }) {
+  // Only the good news leaves on its own — see `useLinger`.
+  const leaving = useLinger(phase.kind === "done", onDismiss);
+
   if (phase.kind === "idle") return null;
 
   if (phase.kind === "error") {
@@ -34,7 +43,7 @@ export function ScanProgress({
   if (phase.kind === "done") {
     const { summary } = phase;
     return (
-      <Line tone="good">
+      <Line tone="good" leaving={leaving}>
         <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
         <span className="min-w-0 flex-1 truncate">
           {count(summary.series, "series", "series")} and{" "}
@@ -70,11 +79,49 @@ export function ScanProgress({
   );
 }
 
+/**
+ * Counts down the summary line's welcome, and reports when it should be
+ * on its way out.
+ *
+ * A scan that worked has nothing left to say once it has been read, and
+ * a box you must click an X on to clear is a chore for news you didn't
+ * ask to be told twice. A scan that *failed* stays: it is the only place
+ * the reason is written, and it goes when the reader is done with it.
+ *
+ * Two timers rather than a transition-end listener, because the element
+ * that would fire it is unmounted by the dismiss it is meant to trigger.
+ * Reduced motion collapses them into one: no slide, just gone.
+ */
+function useLinger(active: boolean, onDismiss: () => void): boolean {
+  const [leaving, setLeaving] = useState(false);
+
+  useEffect(() => {
+    if (!active) {
+      setLeaving(false);
+      return;
+    }
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const out = window.setTimeout(() => setLeaving(true), LINGER_MS);
+    const gone = window.setTimeout(
+      onDismiss,
+      LINGER_MS + (still ? 0 : FADE_MS)
+    );
+    return () => {
+      window.clearTimeout(out);
+      window.clearTimeout(gone);
+    };
+  }, [active, onDismiss]);
+
+  return leaving;
+}
+
 function Line({
   tone,
+  leaving = false,
   children,
 }: {
   tone: "busy" | "good" | "bad";
+  leaving?: boolean;
   children: React.ReactNode;
 }) {
   const skin =
@@ -84,7 +131,12 @@ function Line({
   return (
     <div
       role="status"
-      className={`flex items-center gap-3 rounded-md border px-3 py-2 text-xs ${skin}`}
+      className={cn(
+        "flex items-center gap-3 rounded-md border px-3 py-2 text-xs",
+        skin,
+        "transition-all duration-300 motion-reduce:transition-none",
+        leaving && "-translate-y-1 opacity-0"
+      )}
     >
       {children}
     </div>

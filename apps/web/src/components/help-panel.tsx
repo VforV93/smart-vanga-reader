@@ -144,7 +144,7 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
                 this device, and only the pages Vanga hasn't panelled
                 before are sent to be looked at.
               </Step>
-              <Step n={2} title="Breathe">
+              <Step n={2} title="Vanga looks at it">
                 Every panel and speech balloon in the chapter is detected
                 automatically.
               </Step>

@@ -1,6 +1,6 @@
 import { ArrowLeft, FolderOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useLocation, useParams, useNavigate } from "react-router-dom";
 
 import { useJobEvents } from "@/hooks/use-job-events";
 import {
@@ -12,7 +12,9 @@ import { track } from "@/lib/analytics";
 import { getJob } from "@/lib/api";
 import type { JobStatus } from "@/types/api";
 import { loadChapterPages, touchChapter } from "@/lib/chapter-store";
+import { findChapterByJob } from "@/lib/library";
 import type { ReaderProgress } from "@/lib/reader-progress";
+import { backTo, type ReaderReturn } from "@/lib/reader-return";
 import { onReaderEvent } from "@/lib/tutorial";
 
 /**
@@ -22,9 +24,10 @@ import { onReaderEvent } from "@/lib/tutorial";
  *
  * The trade-off is documented in §5.7 of docs/webapp-architecture.md
  * — iframe means zero React port work at the cost of no shared
- * React chrome on top of the reader. The "Home" chip below is the
- * one exception: it sits above the iframe in the letterbox space so
- * users can escape back to the home page.
+ * React chrome on top of the reader. The chip in the corner below is
+ * the one exception: it sits above the iframe in the letterbox space
+ * so users can escape, and it goes back to whichever screen the
+ * chapter was opened from (`useReturn`).
  *
  * Page images are the other exception, and they run the other way. The
  * server has the bytes of a page only for as long as it took to panel
@@ -36,6 +39,7 @@ import { onReaderEvent } from "@/lib/tutorial";
 export function ReaderPage() {
   const { jobId } = useParams<{ jobId: string }>();
   const navigate = useNavigate();
+  const back = useReturn(jobId ?? null);
   const { add } = useRecentChapters();
   const frame = useRef<HTMLIFrameElement>(null);
   const pages = useLocalPages(jobId ?? null);
@@ -135,11 +139,11 @@ export function ReaderPage() {
           </p>
           <button
             type="button"
-            onClick={() => navigate("/")}
+            onClick={() => navigate(back.to)}
             className="inline-flex items-center gap-2 rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <ArrowLeft className="h-4 w-4" />
-            Back to your shelf
+            {back.label === "Back" ? "Back to your shelf" : "Back home"}
           </button>
         </div>
       </div>
@@ -195,12 +199,14 @@ export function ReaderPage() {
       />
       <button
         type="button"
-        onClick={() => navigate("/")}
-        aria-label="Return to home"
+        onClick={() => navigate(back.to)}
+        aria-label={
+          back.label === "Back" ? "Back to the series" : "Return to home"
+        }
         className="absolute left-3 top-[max(0.75rem,env(safe-area-inset-top))] z-10 flex items-center gap-1.5 rounded-md bg-black/60 px-3 py-1.5 text-xs font-medium text-white/85 ring-1 ring-white/10 backdrop-blur-sm transition-colors hover:bg-black/85 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
       >
         <ArrowLeft className="h-3.5 w-3.5" />
-        Home
+        {back.label}
       </button>
       {missing && <MissingPages onOpen={() => navigate("/")} />}
     </div>
@@ -239,6 +245,45 @@ function MissingPages({ onOpen }: { onOpen: () => void }) {
       </div>
     </div>
   );
+}
+
+/**
+ * Where the corner chip goes, and what it says.
+ *
+ * Two answers, in order. The screen that opened the reader put its own
+ * path in the router state, which is the exact answer and costs nothing
+ * — a chapter opened from a series page goes back to that series page.
+ *
+ * A reload, a bookmark or a link from elsewhere loses that state, so the
+ * catalogue is asked instead: a chapter that came off a shelf has a row
+ * with this job on it, and the row names the folder and the series. That
+ * lookup is a read, so the chip starts out saying "Home" and settles a
+ * moment later — the alternative is a chip that isn't there yet on a
+ * screen whose whole job is to be one keystroke deep.
+ */
+function useReturn(jobId: string | null): { to: string; label: string } {
+  const state = useLocation().state as ReaderReturn | null;
+  const [found, setFound] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!jobId || state?.from) return;
+    let live = true;
+    findChapterByJob(jobId)
+      .then((row) => {
+        if (!live || !row) return;
+        setFound(
+          `/library/${row.sourceId}/${encodeURIComponent(row.seriesPath)}`
+        );
+      })
+      .catch(() => {
+        // No catalogue, or none that can be read: the chip says Home.
+      });
+    return () => {
+      live = false;
+    };
+  }, [jobId, state?.from]);
+
+  return backTo(state?.from ?? found);
 }
 
 /**

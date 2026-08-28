@@ -9,13 +9,14 @@ import {
   type RefObject,
 } from "react";
 import { ChevronsUpDown } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import {
   useReaderProgress,
   useRecentChapters,
   type RecentChapter,
 } from "@/hooks/use-recent-chapters";
+import type { ReaderReturn } from "@/lib/reader-return";
 import { cn } from "@/lib/utils";
 
 /** How many series boxes / chapter rows stay visible before scrolling. */
@@ -34,6 +35,9 @@ const VISIBLE_CHAPTERS = 3;
 export function RecentChapters() {
   const { recent, clear } = useRecentChapters();
   const navigate = useNavigate();
+  // The reader's way back is wherever this list was clicked from, which
+  // is the home page — the shelf has its own lists.
+  const { pathname } = useLocation();
 
   const groups = useMemo(() => groupBySeries(recent), [recent]);
   const scroll = useClampedScroll(groups.length, VISIBLE_SERIES);
@@ -74,7 +78,10 @@ export function RecentChapters() {
             <SeriesCard
               key={g.series}
               group={g}
-              onOpen={(jobId) => navigate(`/read/${jobId}`)}
+              onOpen={(jobId) => {
+                const state: ReaderReturn = { from: pathname };
+                navigate(`/read/${jobId}`, { state });
+              }}
             />
           ))}
         </ul>

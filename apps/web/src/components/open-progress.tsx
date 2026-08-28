@@ -1,6 +1,6 @@
 import { AlertTriangle, Loader2, Unplug } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { ErrorCard } from "@/components/error-card";
 import { JobStatusCard } from "@/components/job-status-card";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import type { OpenMachine, OpenPhase } from "@/hooks/use-open-chapter";
+import type { ReaderReturn } from "@/lib/reader-return";
 import type { JobError } from "@/types/api";
 
 /**
@@ -37,6 +38,18 @@ export function OpenProgress({
     { error: JobError; jobId: string } | null
   >(null);
 
+  // Both ways out of here go to the reader, and both tell it which screen
+  // it was opened from so its corner chip can come back to this one
+  // rather than to the front page.
+  const { pathname } = useLocation();
+  const read = useCallback(
+    (id: string) => {
+      const state: ReaderReturn = { from: pathname };
+      navigate(`/read/${id}`, { state });
+    },
+    [navigate, pathname]
+  );
+
   // A new open supersedes the last one's failure. Cleared on the way in
   // rather than by the caller, so every entry point gets it.
   useEffect(() => {
@@ -45,13 +58,8 @@ export function OpenProgress({
 
   const jobId = phase.kind === "opening" ? phase.jobId : null;
   useEffect(() => {
-    if (jobId) navigate(`/read/${jobId}`);
-  }, [jobId, navigate]);
-
-  const onOpenable = useCallback(
-    (id: string) => navigate(`/read/${id}`),
-    [navigate]
-  );
+    if (jobId) read(jobId);
+  }, [jobId, read]);
   const onFailed = useCallback(
     (error: JobError, id: string) => {
       setFailure({ error, jobId: id });
@@ -81,7 +89,7 @@ export function OpenProgress({
               ? { done: phase.done, total: phase.total }
               : null
           }
-          onOpenable={onOpenable}
+          onOpenable={read}
           onFailed={onFailed}
         />
       )}

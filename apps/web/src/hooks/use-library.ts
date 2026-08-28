@@ -75,6 +75,66 @@ export function useSources() {
   return { records, reload };
 }
 
+/**
+ * How big the shelf is, for the card on home that points at it without
+ * showing it.
+ *
+ * "unknown" is a state of its own because the card says something
+ * different in the other two, and guessing wrong for a frame would flash
+ * "Set up your library" at someone who set one up months ago.
+ *
+ * Counted from the series rows alone — each carries the chapter count
+ * its scan found — so this is one small read per folder rather than
+ * every chapter row in the library, which is what the shelf screen
+ * itself does and what makes it the slower page.
+ */
+export type LibrarySummary =
+  | { kind: "unknown" }
+  | { kind: "empty" }
+  | { kind: "ready"; label: string; series: number; chapters: number };
+
+export function useLibrarySummary(): LibrarySummary {
+  const [summary, setSummary] = useState<LibrarySummary>({ kind: "unknown" });
+
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      let records: SourceRecord[];
+      try {
+        records = await listSources();
+      } catch {
+        // No IndexedDB, no library, and no way to offer one.
+        if (live) setSummary({ kind: "empty" });
+        return;
+      }
+      if (records.length === 0) {
+        if (live) setSummary({ kind: "empty" });
+        return;
+      }
+      const shelves = await Promise.all(
+        records.map((record) => listSeries(record.id))
+      );
+      if (!live) return;
+      const rows = shelves.flat();
+      setSummary({
+        kind: "ready",
+        // Which folder it is only helps while there is one of them.
+        label:
+          records.length === 1
+            ? records[0].label
+            : `${records.length} folders`,
+        series: rows.length,
+        chapters: rows.reduce((total, row) => total + row.chapterCount, 0),
+      });
+    })();
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  return summary;
+}
+
 export function useShelf(record: SourceRecord | null) {
   const [phase, setPhase] = useState<ShelfPhase>({ kind: "loading" });
   const sourceId = record?.id ?? null;
