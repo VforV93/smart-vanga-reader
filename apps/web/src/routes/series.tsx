@@ -1,10 +1,13 @@
 import { ArrowLeft } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { ChapterList } from "@/components/library/chapter-list";
 import { CoverTile } from "@/components/library/cover-tile";
 import { TopBar } from "@/components/library/top-bar";
+import { OpenProgress } from "@/components/open-progress";
+import { useChapterProgress, useLocalSource } from "@/hooks/use-library";
+import { useOpenChapter } from "@/hooks/use-open-chapter";
 import {
   compareChapters,
   coverFor,
@@ -15,6 +18,7 @@ import {
   parseSeriesJson,
   putSeries,
   SERIES_JSON,
+  seriesTitle,
   sourceFrom,
   type ChapterRow,
   type SeriesRow,
@@ -42,11 +46,14 @@ type Phase =
       chapters: ChapterRow[];
     };
 
+const NO_CHAPTERS: ChapterRow[] = [];
+
 export function SeriesPage() {
   const { sourceId, seriesKey } = useParams<{
     sourceId: string;
     seriesKey: string;
   }>();
+  const navigate = useNavigate();
   const path = seriesKey ? decodeURIComponent(seriesKey) : null;
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
 
@@ -90,6 +97,43 @@ export function SeriesPage() {
 
   useSeriesMeta(phase, setPhase);
 
+  const source = useLocalSource(phase.kind === "ready" ? phase.record : null);
+  const progress = useChapterProgress(
+    phase.kind === "ready" ? phase.chapters : NO_CHAPTERS
+  );
+  const open = useOpenChapter();
+
+  // What to try again after a folder is reconnected. A chapter that
+  // failed because its folder had gone away is the one failure worth
+  // resuming by itself: the user has just answered the only question
+  // standing between them and the chapter they asked for.
+  const pending = useRef<ChapterRow | null>(null);
+
+  const title = phase.kind === "ready" ? seriesTitle(phase.series) : "";
+  const openChapter = useCallback(
+    (chapter: ChapterRow) => {
+      if (!source) return;
+      pending.current = chapter;
+      void open.openLibraryChapter(source, title, chapter);
+    },
+    [source, title, open]
+  );
+
+  const reconnect = useCallback(() => {
+    void (async () => {
+      // A folder this browser only borrowed for one visit can't be
+      // re-granted — only a fresh pick attaches it, and the picker for
+      // that lives in the shelf's folder panel.
+      if (!source || (await source.reconnect()) !== "ready") {
+        navigate("/library?folders=1");
+        return;
+      }
+      const again = pending.current;
+      if (again) openChapter(again);
+      else open.reset();
+    })();
+  }, [source, navigate, openChapter, open]);
+
   return (
     <div className="shelf-field min-h-full">
       <TopBar onFolders={null} />
@@ -120,7 +164,13 @@ export function SeriesPage() {
               <h2 className="text-[0.65rem] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                 Chapters
               </h2>
-              <ChapterList chapters={phase.chapters} />
+              <OpenProgress machine={open} onReconnect={reconnect} />
+              <ChapterList
+                chapters={phase.chapters}
+                progress={progress}
+                busy={open.busy}
+                onOpen={openChapter}
+              />
             </section>
           </div>
         )}
@@ -158,7 +208,7 @@ function Hero({
             {record.label}
           </p>
           <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            {meta?.name ?? series.name}
+            {seriesTitle(series)}
           </h1>
           <p className="text-sm text-muted-foreground">
             {series.chapterCount === 1

@@ -1,89 +1,56 @@
-import { AlertTriangle, FilePlus2, Loader2, X } from "lucide-react";
-import { useCallback, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { FilePlus2, X } from "lucide-react";
+import { useState } from "react";
 
-import { ErrorCard } from "@/components/error-card";
-import { JobStatusCard } from "@/components/job-status-card";
 import { OpenChapter } from "@/components/open-chapter";
-import { Card, CardContent } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
-import {
-  useOpenChapter,
-  type ChapterSource,
-  type OpenPhase,
-} from "@/hooks/use-open-chapter";
-import type { JobError } from "@/types/api";
+import { OpenProgress } from "@/components/open-progress";
+import { useOpenChapter, type OpenMachine } from "@/hooks/use-open-chapter";
 
 /**
  * From "here is my file" to "the chapter is open".
  *
- * One card is on stage at a time, chosen by the phase the open is in.
- * The last two phases hand over to `JobStatusCard`, which renders the
- * job's own SSE stream exactly as it did when chapters arrived by URL —
- * the only thing the pivot changed about that half is who supplies the
- * pages. Its stream also keeps the job from being judged abandoned
- * while a long upload is still running (§4.16).
+ * The picker and the progress are separate halves because the library
+ * screens use only the second one: there a chapter is started by
+ * clicking a row, and the same phase cards then narrate it. This is the
+ * whole flow for a page that has nothing else to start one with.
  *
- * Two presentations of the same flow. On a browser with no library this
- * is the whole point of the page, so the picker is a card that is always
- * open. On the library screen it is the thing you do for the one file
- * that isn't on your shelf, so it starts as a line of text and unfolds
- * into the same picker when asked. The machine underneath is identical.
+ * Two presentations. On a browser with no library this is the point of
+ * the page, so the picker is a card that is always open. On the library
+ * screen it is the thing you do for the one file that isn't on your
+ * shelf, so it starts as a line of text and unfolds into the same picker
+ * when asked. The machine underneath is identical.
  */
 export function OpenFlow({ variant }: { variant: "card" | "compact" }) {
-  const navigate = useNavigate();
-  const { phase, open, reset } = useOpenChapter();
-  const [failure, setFailure] = useState<
-    { error: JobError; jobId: string } | null
-  >(null);
+  const machine = useOpenChapter();
+  return (
+    <div className="space-y-4">
+      <OpenProgress machine={machine} onReconnect={null} />
+      <OpenPicker variant={variant} machine={machine} />
+    </div>
+  );
+}
+
+/**
+ * The way in for a file that isn't in any library. Renders nothing
+ * while an open is running — one chapter at a time, and the phase cards
+ * are already saying which.
+ */
+export function OpenPicker({
+  variant,
+  machine,
+}: {
+  variant: "card" | "compact";
+  machine: OpenMachine;
+}) {
   const [unfolded, setUnfolded] = useState(false);
-
-  const start = useCallback(
-    (source: ChapterSource) => {
-      setFailure(null);
-      void open(source);
-    },
-    [open]
-  );
-
-  const onOpenable = useCallback(
-    (jobId: string) => navigate(`/read/${jobId}`),
-    [navigate]
-  );
-  const onFailed = useCallback(
-    (error: JobError, jobId: string) => {
-      setFailure({ error, jobId });
-      reset();
-    },
-    [reset]
-  );
-
-  const idle = phase.kind === "idle" || phase.kind === "error";
-  const showPicker = idle && (variant === "card" || unfolded);
+  if (machine.busy) return null;
 
   return (
     <div className="space-y-4">
-      {failure && <ErrorCard error={failure.error} jobId={failure.jobId} />}
-      {phase.kind === "error" && <OpenFailure message={phase.message} />}
-      {idle && variant === "compact" && (
+      {variant === "compact" && (
         <Prompt unfolded={unfolded} onToggle={() => setUnfolded(!unfolded)} />
       )}
-      {showPicker && <OpenChapter onOpen={start} />}
-      {(phase.kind === "unpacking" || phase.kind === "submitting") && (
-        <PreparingCard phase={phase} />
-      )}
-      {(phase.kind === "sending" || phase.kind === "waiting") && (
-        <JobStatusCard
-          jobId={phase.jobId}
-          label={phase.label}
-          upload={
-            phase.kind === "sending"
-              ? { done: phase.done, total: phase.total }
-              : null
-          }
-          onOpenable={onOpenable}
-          onFailed={onFailed}
-        />
+      {(variant === "card" || unfolded) && (
+        <OpenChapter onOpen={(source) => void machine.open(source)} />
       )}
     </div>
   );
@@ -114,53 +81,5 @@ function Prompt({
       )}
       {unfolded ? "Never mind" : "Open a single file instead"}
     </button>
-  );
-}
-
-/**
- * Unpacking and hashing, which happen entirely in this browser and can
- * take a while on a long chapter — hence a counter rather than a spinner.
- */
-function PreparingCard({
-  phase,
-}: {
-  phase: Extract<OpenPhase, { kind: "unpacking" | "submitting" }>;
-}) {
-  const total = phase.kind === "unpacking" ? phase.total : 0;
-  const done = phase.kind === "unpacking" ? phase.done : 0;
-  return (
-    <Card>
-      <CardContent className="space-y-3 pt-6">
-        <p className="truncate text-sm font-medium">{phase.label}</p>
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin text-primary" />
-          <span>
-            {phase.kind === "submitting"
-              ? "Checking which pages Vanga already knows…"
-              : "Reading the pages…"}
-          </span>
-        </div>
-        {total > 0 && (
-          <div className="space-y-1">
-            <Progress value={Math.round((done / total) * 100)} />
-            <p className="text-right text-xs tabular-nums text-muted-foreground">
-              {done} / {total}
-            </p>
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-/** A file that couldn't be opened, said plainly, with the picker below. */
-function OpenFailure({ message }: { message: string }) {
-  return (
-    <Card className="border-destructive/40 bg-destructive/5">
-      <CardContent className="flex items-center gap-2 pt-6 text-sm">
-        <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
-        <span>{message}</span>
-      </CardContent>
-    </Card>
   );
 }

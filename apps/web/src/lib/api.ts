@@ -113,6 +113,18 @@ export async function uploadPage(
   return (await r.json()) as JobStatus;
 }
 
+/**
+ * Whether the reader can be opened on this job yet.
+ *
+ * Detection runs in batches and republishes the manifest after each one,
+ * so the chapter becomes readable at the *first* batch rather than the
+ * last. Waiting for `ready` here would throw away the entire point of
+ * batching: the reader fills in the remaining pages by itself.
+ */
+export function isOpenable(status: JobStatus): boolean {
+  return status.state === "ready" || (status.batches?.current ?? 0) > 0;
+}
+
 export async function getJob(jobId: string): Promise<JobStatus> {
   const r = await fetch(`/jobs/${jobId}`);
   if (!r.ok) {

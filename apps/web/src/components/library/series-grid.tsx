@@ -3,7 +3,12 @@ import { useMemo, useState } from "react";
 
 import { SeriesCard } from "@/components/library/series-card";
 import type { Shelf } from "@/hooks/use-library";
-import type { ChapterRow, LibrarySource } from "@/lib/library";
+import type {
+  ChapterRow,
+  LibrarySource,
+  ProgressMap,
+  SeriesRow,
+} from "@/lib/library";
 
 /**
  * The shelf itself.
@@ -17,9 +22,15 @@ import type { ChapterRow, LibrarySource } from "@/lib/library";
 export function SeriesGrid({
   source,
   shelf,
+  progress,
+  busy,
+  onContinue,
 }: {
   source: LibrarySource;
   shelf: Shelf;
+  progress: ProgressMap;
+  busy: boolean;
+  onContinue: (series: SeriesRow, chapter: ChapterRow) => void;
 }) {
   const [query, setQuery] = useState("");
 
@@ -83,6 +94,9 @@ export function SeriesGrid({
               source={source}
               series={series}
               chapters={chaptersOf(shelf, series.path)}
+              progress={progress}
+              busy={busy}
+              onContinue={onContinue}
             />
           ))}
         </ul>

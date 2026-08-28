@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  chapterProgress,
   compareChapters,
   listAllChapters,
   listSeries,
@@ -26,18 +27,21 @@ import {
   scanSource,
   type ChapterRow,
   type LocalSource,
+  type ProgressMap,
   type ScanSummary,
   type SeriesRow,
   type SourceRecord,
   type SourceStatus,
 } from "@/lib/library";
+import { PROGRESS_PREFIX, readReaderProgress } from "@/lib/reader-progress";
 
 /** A source's whole catalogue, laid out the way the screens read it. */
 export interface Shelf {
   series: SeriesRow[];
   /** This source's chapters by series path, each in reading order. */
   chapters: Map<string, ChapterRow[]>;
-  chapterCount: number;
+  /** Every chapter of the source, for the questions asked across series. */
+  all: ChapterRow[];
 }
 
 export type ShelfPhase =
@@ -109,7 +113,7 @@ export function useShelf(record: SourceRecord | null) {
 }
 
 function emptyShelf(): Shelf {
-  return { series: [], chapters: new Map(), chapterCount: 0 };
+  return { series: [], chapters: new Map(), all: [] };
 }
 
 function shelfFrom(series: SeriesRow[], chapters: ChapterRow[]): Shelf {
@@ -122,7 +126,48 @@ function shelfFrom(series: SeriesRow[], chapters: ChapterRow[]): Shelf {
   // The catalogue hands rows back in key order, which is the path
   // sorted as text: "Chapter 10" before "Chapter 2".
   for (const group of bySeries.values()) group.sort(compareChapters);
-  return { series, chapters: bySeries, chapterCount: chapters.length };
+  return { series, chapters: bySeries, all: chapters };
+}
+
+/**
+ * Where the reader got to in every chapter of a list.
+ *
+ * Read in one pass rather than per row: this is localStorage, so the
+ * cost is a parse per chapter that has ever been opened and nothing at
+ * all for the rest, and a hook per row would mean a `storage` listener
+ * per row on a shelf of several hundred.
+ *
+ * The listener is what keeps a second tab honest — reading a chapter
+ * there moves the bar here. Within one tab the reader lives in an
+ * iframe, which is a document of its own, so its writes arrive the same
+ * way.
+ */
+export function useChapterProgress(chapters: ChapterRow[]): ProgressMap {
+  const [progress, setProgress] = useState<ProgressMap>(() => progressOf(chapters));
+
+  useEffect(() => {
+    setProgress(progressOf(chapters));
+    const onStorage = (event: StorageEvent) => {
+      // A null key is `localStorage.clear()`, which is every chapter.
+      if (event.key === null || event.key.startsWith(PROGRESS_PREFIX)) {
+        setProgress(progressOf(chapters));
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [chapters]);
+
+  return progress;
+}
+
+function progressOf(chapters: ChapterRow[]): ProgressMap {
+  const progress: ProgressMap = new Map();
+  for (const row of chapters) {
+    if (!row.jobId) continue;
+    const seen = chapterProgress(readReaderProgress(row.jobId));
+    if (seen) progress.set(row.path, seen);
+  }
+  return progress;
 }
 
 /**

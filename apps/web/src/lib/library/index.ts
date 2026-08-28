@@ -1,12 +1,13 @@
 /**
  * The library: shelves the user connected, and what is on them.
  *
- * Five pieces. `types` says what a source is, `local` is the only
+ * Six pieces. `types` says what a source is, `local` is the only
  * provider so far, `db` is the catalogue a scan writes and the screens
- * read, `scan` is the walk that keeps the two in step, and `covers`
- * turns a series into the one picture the grid shows for it. `komga`
- * sits under all of it as the rules for reading a folder someone laid
- * out for another comic server.
+ * read, `scan` is the walk that keeps the two in step, `covers` turns a
+ * series into the one picture the grid shows for it, and `reading` joins
+ * a catalogue row to where the reader got to. `komga` sits under all of
+ * it as the rules for reading a folder someone laid out for another
+ * comic server.
  */
 
 import { localSource } from "@/lib/library/local";
@@ -50,6 +51,7 @@ export {
   naturalCompare,
   parseSeriesJson,
   SERIES_JSON,
+  seriesTitle,
   type SeriesMeta,
 } from "@/lib/library/komga";
 
@@ -67,7 +69,16 @@ export {
   type LocalTier,
 } from "@/lib/library/local";
 
-export { joinPath, suffix } from "@/lib/library/paths";
+export { basename, joinPath, suffix } from "@/lib/library/paths";
+
+export {
+  canReopen,
+  chapterProgress,
+  continueTarget,
+  unreadCount,
+  type ChapterProgress,
+  type ProgressMap,
+} from "@/lib/library/reading";
 
 export {
   reconcile,

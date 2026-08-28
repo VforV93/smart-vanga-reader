@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { useJobEvents } from "@/hooks/use-job-events";
+import { isOpenable } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { JobError, JobState, JobStatus } from "@/types/api";
 
@@ -23,18 +24,6 @@ interface JobStatusCardProps {
   /** Fired once the chapter can be opened — see `isOpenable`. */
   onOpenable: (jobId: string) => void;
   onFailed: (err: JobError, jobId: string) => void;
-}
-
-/**
- * Whether the reader can be opened on this job yet.
- *
- * Detection runs in batches and republishes the manifest after each one,
- * so the chapter becomes readable at the *first* batch rather than the
- * last. Waiting for `ready` here would throw away the entire point of
- * batching: the reader fills in the remaining pages by itself.
- */
-function isOpenable(status: JobStatus): boolean {
-  return status.state === "ready" || (status.batches?.current ?? 0) > 0;
 }
 
 // "Sending", not "Downloading": nothing is fetched any more. The job

@@ -119,6 +119,21 @@ export async function loadChapterPages(
   return pages.size > 0 ? pages : null;
 }
 
+/**
+ * Whether this browser still holds a chapter's pages, without reading
+ * any of them.
+ *
+ * The library asks before reusing a job id it stored earlier: the
+ * server has none of these bytes, so a chapter whose pages were evicted
+ * has to be extracted again rather than opened onto the reader's
+ * missing-pages notice.
+ */
+export async function hasChapterPages(jobId: string): Promise<boolean> {
+  const db = await open();
+  const tx = db.transaction(PAGES, "readonly");
+  return (await result<number>(tx.objectStore(PAGES).count(pageRange(jobId)))) > 0;
+}
+
 /** Mark a chapter as just used, so eviction reaches for something else. */
 export async function touchChapter(jobId: string): Promise<void> {
   const db = await open();

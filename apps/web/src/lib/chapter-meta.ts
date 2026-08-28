@@ -1,12 +1,15 @@
 /**
  * What a chapter calls itself, worked out from what the user opened.
  *
- * Two sources, in order of trust. `ComicInfo.xml` is the metadata file
+ * Three sources, in order of trust. `ComicInfo.xml` is the metadata file
  * that Comic Rack and its descendants write into a CBZ, and when it is
- * there it is authoritative. Otherwise the name of the file or folder
- * is all there is, and it gets parsed the way comic libraries have
- * always parsed one: strip the scanlation cruft, find a chapter marker,
- * call whatever came before it the series.
+ * there it is authoritative. Below it sits whatever the caller already
+ * knew — a chapter opened from the library is inside a folder that names
+ * the series, and its catalogue row was parsed with that name in front
+ * of it, which is strictly more than the file's own name says. Last is
+ * the name itself, parsed the way comic libraries have always parsed
+ * one: strip the scanlation cruft, find a chapter marker, call whatever
+ * came before it the series.
  *
  * These are labels. Nothing downstream keys on them — the job is named
  * by the hashes of its pages — so a name that parses oddly costs the
@@ -14,6 +17,36 @@
  */
 
 import type { ChapterMeta } from "@/types/api";
+
+/**
+ * What the caller knows about a chapter before its bytes are opened.
+ *
+ * Every field may be absent, and an absent field means "no opinion" —
+ * the filename parse fills it in. Only the library has one of these;
+ * a file dropped on the home page has nothing around it to know from.
+ */
+export interface ChapterHint {
+  series: string | null;
+  chapter: string | null;
+  title: string | null;
+}
+
+/**
+ * The best name we can give a chapter before reading anything inside it.
+ * `ComicInfo.xml` may still overrule this — see {@link parseComicInfo}.
+ */
+export function chapterMeta(
+  filename: string,
+  hint: ChapterHint | null
+): ChapterMeta {
+  const parsed = parseChapterName(filename);
+  return {
+    series: hint?.series || parsed.series,
+    chapter: hint?.chapter || parsed.chapter,
+    title: hint?.title ?? parsed.title,
+    filename,
+  };
+}
 
 /** Groups a scanlation adds to a filename and a reader should drop. */
 const NOISE_GROUPS = /\([^)]*\)|\[[^\]]*\]/g;
@@ -37,10 +70,11 @@ const CHAPTER_PATTERNS = [
 
 /**
  * Parse a `ComicInfo.xml` document, or return `null` if it has nothing
- * usable. A malformed file is not worth surfacing: the filename parse
- * behind it is a perfectly good answer.
+ * usable. A malformed file is not worth surfacing: `base` — what the
+ * name and the caller between them already said — is a perfectly good
+ * answer, and it is also what fills in the fields the file leaves out.
  */
-export function parseComicInfo(xml: string, filename: string): ChapterMeta | null {
+export function parseComicInfo(xml: string, base: ChapterMeta): ChapterMeta | null {
   let doc: Document;
   try {
     doc = new DOMParser().parseFromString(xml, "application/xml");
@@ -57,12 +91,11 @@ export function parseComicInfo(xml: string, filename: string): ChapterMeta | nul
   const chapter = field("Number");
   if (!series && !chapter) return null;
 
-  const parsed = parseChapterName(filename);
   return {
-    series: series || parsed.series,
-    chapter: chapter || parsed.chapter,
-    title: field("Title") || parsed.title,
-    filename,
+    series: series || base.series,
+    chapter: chapter || base.chapter,
+    title: field("Title") || base.title,
+    filename: base.filename,
   };
 }
 

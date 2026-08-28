@@ -7,10 +7,10 @@ import {
   recordChapterView,
   useReaderProgress,
   useRecentChapters,
-  type ReaderProgress,
 } from "@/hooks/use-recent-chapters";
 import { track } from "@/lib/analytics";
 import { loadChapterPages, touchChapter } from "@/lib/chapter-store";
+import type { ReaderProgress } from "@/lib/reader-progress";
 import { onReaderEvent } from "@/lib/tutorial";
 
 /**

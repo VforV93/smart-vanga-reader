@@ -17,7 +17,11 @@
  */
 
 import type { ByteSource, Bytes } from "@/lib/byte-source";
-import { parseChapterName, parseComicInfo } from "@/lib/chapter-meta";
+import {
+  chapterMeta,
+  parseComicInfo,
+  type ChapterHint,
+} from "@/lib/chapter-meta";
 import { readZipDirectory, readZipEntry, ZipError } from "@/lib/zip";
 import type { ChapterMeta } from "@/types/api";
 
@@ -84,10 +88,15 @@ export interface FolderFile {
   path: string;
 }
 
-/** `name` is what to call the chapter: a source has bytes, not a name. */
+/**
+ * `name` is what to call the chapter: a source has bytes, not a name.
+ * `hint` is what the caller already knew about it, which only a chapter
+ * opened from a library has — `null` everywhere else.
+ */
 export async function readArchive(
   source: ByteSource,
   name: string,
+  hint: ChapterHint | null,
   onProgress: (p: ExtractProgress) => void
 ): Promise<LocalChapter> {
   let entries;
@@ -111,11 +120,11 @@ export async function readArchive(
     throw new OpenError(`${name} has no images in it.`);
   }
 
-  let meta = parsed(name);
+  let meta = chapterMeta(name, hint);
   if (info) {
     try {
       const xml = new TextDecoder().decode(await readZipEntry(source, info));
-      meta = parseComicInfo(xml, name) ?? meta;
+      meta = parseComicInfo(xml, meta) ?? meta;
     } catch {
       // A ComicInfo we can't read is not a reason to refuse the
       // chapter; the filename parse behind it still stands.
@@ -140,6 +149,7 @@ export async function readArchive(
 export async function readFolder(
   label: string | null,
   files: FolderFile[],
+  hint: ChapterHint | null,
   onProgress: (p: ExtractProgress) => void
 ): Promise<LocalChapter> {
   const images = files
@@ -151,11 +161,11 @@ export async function readFolder(
 
   const name = label ?? "Untitled chapter";
   const info = files.find((f) => basename(f.path).toLowerCase() === COMIC_INFO);
-  let meta = parsed(name);
+  let meta = chapterMeta(name, hint);
   if (info) {
     try {
       const xml = new TextDecoder().decode(await info.source.bytes());
-      meta = parseComicInfo(xml, name) ?? meta;
+      meta = parseComicInfo(xml, meta) ?? meta;
     } catch {
       /* see readArchive */
     }
@@ -264,10 +274,6 @@ function suffix(path: string): string {
   const name = basename(path);
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot) : "";
-}
-
-function parsed(filename: string): ChapterMeta {
-  return { ...parseChapterName(filename), filename };
 }
 
 /** "9.jpg" before "10.jpg" — the order a human reads them in. */

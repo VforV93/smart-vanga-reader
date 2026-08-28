@@ -357,9 +357,19 @@
       4px 0 0 -1px hsl(40 12% 70% / 0.34),
       6px 0 0 -1.5px hsl(40 10% 52% / 0.2),
       0 12px 26px -14px hsl(240 30% 1% / 0.95);
-    transition:
-      transform 220ms cubic-bezier(0.2, 0.7, 0.3, 1),
-      box-shadow 220ms;
+    transition: box-shadow 220ms;
+  }
+
+  /* The lift is on a wrapper rather than the tile because the title,
+     the "continue" button and the link that covers the card all have to
+     rise with it — and a transform on the tile alone would make its own
+     stacking context, dropping the button underneath the link. */
+  .shelf-lift {
+    transition: transform 220ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  }
+  .shelf-link:hover .shelf-lift,
+  .shelf-link:focus-within .shelf-lift {
+    transform: translateY(-6px);
   }
   .shelf-tile::before {
     content: "";
@@ -396,8 +406,7 @@
     pointer-events: none;
   }
   .shelf-link:hover .shelf-tile,
-  .shelf-link:focus-visible .shelf-tile {
-    transform: translateY(-6px);
+  .shelf-link:focus-within .shelf-tile {
     box-shadow:
       2px 0 0 -0.5px hsl(40 25% 92% / 0.62),
       5px 0 0 -1px hsl(40 15% 74% / 0.45),
@@ -451,6 +460,13 @@
     font-variant-numeric: tabular-nums;
     box-shadow: 0 2px 8px hsl(240 30% 1% / 0.7);
   }
+  /* A series with nothing left to open says so quietly: the ribbon is
+     for finding the shelf's unfinished business at a glance, and a row
+     of loud "READ" flags would drown out the numbers beside them. */
+  .shelf-ribbon[data-done="true"] > span {
+    background: hsl(var(--secondary));
+    color: hsl(var(--muted-foreground));
+  }
 
   @media (prefers-reduced-motion: reduce) {
     .tour-mask {
@@ -466,11 +482,12 @@
     .tail-dot {
       animation: none;
     }
-    .shelf-tile {
+    .shelf-tile,
+    .shelf-lift {
       transition: none;
     }
-    .shelf-link:hover .shelf-tile,
-    .shelf-link:focus-visible .shelf-tile {
+    .shelf-link:hover .shelf-lift,
+    .shelf-link:focus-within .shelf-lift {
       transform: none;
     }
   }

@@ -104,6 +104,18 @@ export interface SeriesMeta {
 }
 
 /**
+ * What to call a series: what its sidecar says, else the folder name.
+ * The folder is the identity either way — this is only the label, and
+ * it is also what a chapter opened from the shelf is filed under.
+ */
+export function seriesTitle(series: {
+  name: string;
+  meta: SeriesMeta | null;
+}): string {
+  return series.meta?.name || series.name;
+}
+
+/**
  * Mylar writes `series.json` with everything under a `metadata` object;
  * some tools write the fields flat. Both are accepted, anything else
  * silently yields nothing — a shelf with a broken sidecar is still a

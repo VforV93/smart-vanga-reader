@@ -1,5 +1,6 @@
 import { FolderPlus, Library, RefreshCw, Unplug } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { ScanProgress } from "@/components/library/scan-progress";
 import { SeriesGrid } from "@/components/library/series-grid";
@@ -9,16 +10,25 @@ import {
   when,
 } from "@/components/library/source-sheet";
 import { TopBar } from "@/components/library/top-bar";
-import { OpenFlow } from "@/components/open-flow";
+import { OpenPicker } from "@/components/open-flow";
+import { OpenProgress } from "@/components/open-progress";
 import { Button } from "@/components/ui/button";
 import {
+  useChapterProgress,
   useLocalSource,
   useScan,
   useShelf,
   useSourceStatus,
   useSources,
 } from "@/hooks/use-library";
-import { localSource, type SourceRecord } from "@/lib/library";
+import { useOpenChapter } from "@/hooks/use-open-chapter";
+import {
+  localSource,
+  seriesTitle,
+  type ChapterRow,
+  type SeriesRow,
+  type SourceRecord,
+} from "@/lib/library";
 import { cn } from "@/lib/utils";
 
 /**
@@ -30,6 +40,8 @@ import { cn } from "@/lib/utils";
  * can be read, when it was last looked through, how to forget it — and
  * a merged grid would have had to answer those per tile instead.
  */
+const NO_CHAPTERS: ChapterRow[] = [];
+
 export function LibraryView() {
   const { records, reload: reloadSources } = useSources();
   const [chosen, setChosen] = useState<string | null>(null);
@@ -41,6 +53,33 @@ export function LibraryView() {
   const { status } = useSourceStatus(source);
   const { phase: shelf, reload: reloadShelf } = useShelf(active);
   const scan = useScan();
+
+  const open = useOpenChapter();
+  const progress = useChapterProgress(
+    shelf.kind === "ready" ? shelf.shelf.all : NO_CHAPTERS
+  );
+
+  // "Continue" on a tile skips the series page entirely: the chapter it
+  // names is the one the shelf already worked out you want.
+  const onContinue = useCallback(
+    (series: SeriesRow, chapter: ChapterRow) => {
+      if (!source) return;
+      void open.openLibraryChapter(source, seriesTitle(series), chapter);
+    },
+    [source, open]
+  );
+
+  // Where a series page sends someone whose folder needs picking again:
+  // the panel that does it is here. Dropped from the URL once it has
+  // been acted on, so going back doesn't re-open the panel.
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    if (params.get("folders") !== "1") return;
+    setSheetOpen(true);
+    const next = new URLSearchParams(params);
+    next.delete("folders");
+    setParams(next, { replace: true });
+  }, [params, setParams]);
 
   const runScan = useCallback(
     async (record: SourceRecord) => {
@@ -87,7 +126,7 @@ export function LibraryView() {
                 shelf.kind === "ready"
                   ? {
                       series: shelf.shelf.series.length,
-                      chapters: shelf.shelf.chapterCount,
+                      chapters: shelf.shelf.all.length,
                     }
                   : null
               }
@@ -97,6 +136,7 @@ export function LibraryView() {
             />
 
             <ScanProgress phase={scan.phase} onDismiss={scan.dismiss} />
+            <OpenProgress machine={open} onReconnect={() => setSheetOpen(true)} />
 
             {shelf.kind === "loading" && <Skeleton />}
             {shelf.kind === "error" && (
@@ -105,10 +145,16 @@ export function LibraryView() {
               </p>
             )}
             {shelf.kind === "ready" && source && (
-              <SeriesGrid source={source} shelf={shelf.shelf} />
+              <SeriesGrid
+                source={source}
+                shelf={shelf.shelf}
+                progress={progress}
+                busy={open.busy}
+                onContinue={onContinue}
+              />
             )}
 
-            <OpenFlow variant="compact" />
+            <OpenPicker variant="compact" machine={open} />
           </div>
         )}
       </main>
