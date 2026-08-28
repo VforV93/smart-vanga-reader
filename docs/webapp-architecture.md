@@ -53,13 +53,21 @@ rediscover.
                      │  Browser                               │
                      │                                        │
                      │   apps/web (React + Vite)              │
-                     │     /             — home               │
-                     │     /read/:jobId  — <iframe> reader    │
+                     │     /              — shelf, or first   │
+                     │                      run (§5.2)        │
+                     │     /library       — shelf + folders   │
+                     │     /library/:src/:series — one series │
+                     │     /read/:jobId   — <iframe> reader   │
                      │                                        │
                      │   holds the pages: unpacks the archive │
                      │   and hashes each page (§4.9), keeps   │
                      │   them in IndexedDB, and hands them to │
                      │   the reader as blob URLs (§5.9)       │
+                     │                                        │
+                     │   holds the library: which folders are │
+                     │   connected, what is on them, their    │
+                     │   covers and what has been read — none │
+                     │   of it ever sent (§5.10, §5.11)       │
                      └───────────────┬────────────────────────┘
                                      │  HTTP (fetch + SSE + page PUTs)
                      ┌───────────────▼────────────────────────┐
@@ -213,7 +221,15 @@ smart-vanga-reader/
 > and the search UI under `apps/web/src/`.
 > The DO Spaces bucket's `catalog/mangaplus/` prefix, which held the pre-built
 > series index `GET /catalog` served, is orphaned with them — see
-> `docs/deployment.md`. Everything else in this tree is as described.
+> `docs/deployment.md`.
+>
+> **And two things this tree never grew.** `apps/worker/` (package `svr_worker`)
+> is a third app and is not drawn here at all — §2 and §4.5 describe it.
+> `apps/web/src/lib/library/` is the library: the source interface, the local
+> provider, the `svr:library` catalogue, the scan, the covers and the reading
+> rules (§5.10, §5.11), with its screens under `components/library/` and
+> `routes/{library,series}.tsx`. Read the directories rather than this tree; it
+> is the shape the repo was planned to have, not the shape it has.
 
 **Why not Turborepo/Nx:** two apps, one shared lib, two toolchains (Python + Node). A Makefile is enough; adding a JS-centric monorepo tool for a mostly-Python project buys nothing right now. Revisit if we add more Node packages.
 
@@ -1194,7 +1210,11 @@ The second means a redeploy no longer kills a chapter someone is reading. `load_
 
 ### 5.2 Routes
 
-Only two, defined declaratively:
+> **The sketch below is the original two-route design.** There are five routes now
+> and no `manifestLoader`: the reader iframe fetches the manifest itself and
+> `read.tsx` only reads the page images out of IndexedDB before mounting it
+> (§5.7). `apps/web/src/main.tsx` is the real list; the bullets under the sketch
+> are kept current.
 
 ```tsx
 const router = createBrowserRouter([
@@ -1203,11 +1223,13 @@ const router = createBrowserRouter([
 ]);
 ```
 
-- `/` — logo, the open-a-chapter card, recent chapters, status card when a job is running. This line used to describe a URL input; that went with the pivot (§4.10) and what stands in its place is a file picker plus a drop target (§5.3).
+- `/` — **whichever of two pages you have earned.** With at least one folder connected it renders the same shelf as `/library`, because on a device with a library the shelf is the answer to "what now" and opening a loose file is demoted to a line inside it. With none connected it is the first-run page it has always been: the logo, the open-a-chapter card, recent chapters, and the status card when a job is running. Nothing renders until the source list answers, since guessing wrong for a frame changes the shape of the page under someone already reaching for it. This line used to describe a URL input; that went with the pivot (§4.10) and what stands in its place is a file picker plus a drop target (§5.3).
+- `/library` — the shelf itself: one connected folder's series grid, the panel that connects, reconnects and forgets folders, and the rescan control (§5.10, §5.11). It exists as a route of its own so there is somewhere to send a reader who has no library yet, and somewhere for a series page to go back to.
+- `/library/:sourceId/:seriesKey` — one series: its cover, whatever `series.json` says about it, and its chapters in reading order. `seriesKey` is the series' root-relative path, URL-encoded, so it survives the `/` in a nested folder name.
 - `/read/:jobId` — mounts the existing reader in an iframe (§5.7), after reading the chapter's page images out of IndexedDB (§5.9).
 - `/tutorial` — the same reader against a manifest bundled in the app. Not in the original two-route design; it needs no job and no local pages, which is what makes it the one thing on the site a first-time visitor can read without a file of their own.
 
-### 5.3 Home page state machine
+### 5.3 The open-a-chapter state machine
 
 > **Replaced, not amended.** What stood here was a five-state machine with one
 > `submitting` edge: the user pasted a URL, `POST /chapters` answered `400` or a
@@ -1228,6 +1250,14 @@ const router = createBrowserRouter([
 >   client.
 > * **The client supplies the page images**, and does (§5.9, §4.8).
 
+**It is no longer only the home page's**, which is why this section is no longer
+called "Home page state machine". A chapter clicked on a library shelf
+runs the same machine (`useOpenChapter` has two entry points into one `run`),
+because from the hashing onwards the two are identical — they differ only in
+where the bytes come from and in how much is known about the chapter before it
+is opened. The library way has a shortcut in front of it and a write after it,
+both described in §5.11. Everything below is common to both.
+
 The implemented machine. `unpacking` and `submitting` share one card of their
 own; `sending` and `waiting` are both `JobStatusCard`, mounted the moment a job
 id exists and left mounted across the transition. So the SSE stream is open from
@@ -1237,6 +1267,10 @@ being judged abandoned while it runs (§4.16):
 ```
 idle
   │  user picks a CBZ, a folder, or drops either
+  │
+  │  ── or clicks a chapter on a shelf, which asks first whether
+  │     it can be reopened exactly as it stands (§5.11):
+  │     if it can ──►  opening  ──►  navigate("/read/:jobId")
   ▼
 unpacking              ← in this browser: zip entries, SHA-256, dimensions
   │                      (n/total counter — a long chapter takes real time)
@@ -1287,6 +1321,10 @@ Three details of that graph are load-bearing rather than incidental:
 > drop target, which produce a `ChapterSource` and nothing else — it reads no
 > bytes itself. `<ComingSoon>`, the placeholder that occupied the slot for one
 > increment, is gone with it.
+>
+> It is also only half the page now. `<HomePage>` branches on whether any folder
+> is connected (§5.2); the tree drawn here is the first-run half, and the other
+> half is `<LibraryView>`, the same component `/library` renders.
 >
 > The rest of the tree is as drawn, with one card on stage at a time chosen by
 > the phase in §5.3: `<PreparingCard>` while unpacking, then `<JobStatusCard>`
@@ -1522,6 +1560,264 @@ the reader needs the "not on this device" path at all (§5.7): an evicted chapte
 `/read/:jobId` URL still resolves, its manifest still serves, and its panel geometry
 is still cached server-side forever — only the images are gone, and only from here.
 
+### 5.10 Sources, and the boundary they must not cross
+
+§5.9 opens one file at a time, which is the whole app for someone with a chapter
+to hand and no shelf. A library is the other case: a folder of a few hundred
+series that someone already keeps for Komga or Kavita, connected once and read
+from repeatedly. Nothing about that changes what the server does — it is the
+same negotiation, the same uploads, the same jobs — so everything in this
+section and the next lives in the browser.
+
+**What a source is.** `LibrarySource` (`lib/library/types.ts`) answers four
+questions and no others: the series on the shelf, the chapters under one of
+them, the bytes at a path, and the pages of a folder chapter. `openFile` returns
+a `ByteSource` (§5.9) rather than a `Blob`, which is what lets a cover come out
+of a 400 MB CBZ as four small reads instead of a download. A source also
+declares up front what it can do — `persistent` (survives a reload),
+`needsGesture` (reconnecting takes a click), `ranged` — so a screen can say so
+in words rather than let the user discover it at the point of failure.
+
+Anything a provider does that is not one of those four questions stays off the
+interface, on the provider's own type. `status()` and `reconnect()` are on
+`LocalSource`, because only the folder panel calls them and because a remote
+source reconnects by signing in, which is nothing like re-granting a directory
+permission. The read path takes the narrow interface and cannot reach either.
+
+**Paths are the identity.** A key is the path from the source root down,
+`/`-joined and NFC-normalised (`lib/library/paths.ts`). The normalisation is the
+part that matters and is not decoration: macOS hands out decomposed filenames
+and Drive hands out composed ones, so the same shelf read through two providers
+would otherwise produce two catalogues that never line up. It is also why the
+local provider matches names from a listing rather than re-deriving them —
+`getFileHandle("Bokurano")` misses a decomposed name on disk.
+
+**The local provider has two tiers, not two providers.** Chromium hands out a
+`FileSystemDirectoryHandle`, which is structured-cloneable and therefore
+storable in IndexedDB, so the library is still there tomorrow. The handle comes
+back after a reload but the permission does not: the source is probed with
+`queryPermission` on mount and re-granted with `requestPermission`, which must
+be called from a user gesture — hence `needsGesture: true` even on the
+persistent tier. Firefox and Safari have no such API at all, so the fallback is
+a directory `<input>` (`webkitdirectory`), which yields a `File[]` good for
+exactly this session and held in a module-level `Map` keyed by source id. Both
+tiers read the same shelf with the same layout, so the difference surfaces as a
+capability and a status rather than as a second code path above them.
+
+The session tier is more useful than it sounds, because the *catalogue* is
+persisted for both. A Safari user who reloads still has their shelf: the series
+grid, the covers and the read state all come out of IndexedDB. What they have
+lost is the ability to read bytes, so browsing works and opening a chapter says
+so and offers the picker. A re-pick is matched to the source it belongs to by
+the root folder's name, which is the only identity the browser offers for a
+directory picked this way; the failure that risks is two shelves both called
+`Comics` being treated as one, and it shows up as a scan rewriting the catalogue
+rather than as anything lost.
+
+Neither tier watches the folder. The catalogue is only ever as fresh as the last
+scan, which is why the scan reconciles rather than rebuilds (§5.11).
+
+**Following someone else's conventions.** The scan invents no layout
+(`lib/library/komga.ts`). Series are folders; chapters are the `.cbz`/`.zip`
+archives and the image folders inside them; the series' picture is a file whose
+stem is `cover`, `folder`, `poster` or `default`; `series.json` is read for a
+name, description, publisher and status, in Mylar's nested `metadata` shape or
+flat; `ComicInfo.xml` inside an archive still outranks all of it (§5.9); entries
+sort naturally so page 9 precedes page 10. Junk is skipped by §5.9's rules plus
+`@eaDir`, Synology's per-folder thumbnail cache, which an archive never contains
+and a NAS-hosted shelf always does. The junk check runs on *every* path segment
+rather than the filename, because `@eaDir` sits between a series and its pages. A
+folder counts as a chapter only if it has images directly in it; a folder of
+folders is a series someone nested, and guessing otherwise would flatten it into
+one enormous chapter. All of it is guesswork over filenames, so all of it fails
+soft: an unrecognised name is skipped, a malformed `series.json` is ignored, and
+the scan carries on.
+
+Deliberately not honoured: CBR, PDF and EPUB, which are refused by name for the
+reason in §5.9 — a reader that produces garbage is worse than one that says what
+it cannot open — and read lists, which the scan does not look for at all; the
+catalogue has one ordering, the chapters of a series in reading order, and a
+second ordering that crosses series would need a store and a screen of its own.
+A shelf containing either lists what it can and skips the rest, silently, which
+is the right behaviour for a scan but does mean a `.cbr`-only series simply does
+not appear.
+
+**The boundary, stated as a rule.** Which folders are connected, what is on
+them, their covers, their read state, and any credential a future provider
+needs, all live in the browser. Opening a chapter from a shelf tells the server
+exactly what opening a dropped file tells it: the page hashes it has not seen
+before, the bytes of the ones it asks for, and the `ChapterMeta` labels (§4.15)
+— which for a shelf open means the series folder's name and the chapter file's
+own basename, not its path. What the server never learns is the *shelf*: not
+which source a chapter came from, not where it sits in a tree, not what else is
+on it. No route it exposes takes a source id or a path, so there is nothing on
+the server to point at a library with.
+
+> **The first "fix" anyone will reach for is the one that must not be built.**
+> A cloud provider is next (Google Drive), and the first thing a cloud provider
+> meets is CORS. The obvious repair is an API route that takes a file id the
+> user named and fetches the bytes server-side. **Do not build it.** That is
+> exactly the fact pattern §4.10 records from *VCAST v RTI*: a service that
+> reproduces content on a user's instruction is making that reproduction itself,
+> and forfeits both the user's private-copying exception and the hosting safe
+> harbours. It does not matter that the user owns the file, that the route is
+> behind auth, or that it is "just for dev" — what the analysis turns on is
+> which party fetched, and a proxy makes that party us. A provider fetches from
+> the browser, with the user's own credentials, or it does not ship. If a source
+> cannot be reached that way, the honest answer is that Vanga does not support
+> it.
+
+Write providers against that constraint from the start rather than discovering
+it at integration time: `LibrarySource` is deliberately provider-agnostic, and
+the reason it is shaped as ranged reads over a path is that a ranged read is
+something both a `Blob` and a browser-issued HTTP request can do.
+
+### 5.11 The catalogue, identity, and opening from a shelf
+
+**Why there is a catalogue at all.** Walking a few hundred series costs thousands
+of `getFile` calls, which is far too slow to do on every visit. So the walk's
+conclusions are written to IndexedDB, database `svr:library`
+(`lib/library/db.ts`), and every screen reads that instead of the folder. Four
+stores: `sources`, `series`, `chapters`, `covers`. The last three are keyed
+`[sourceId, path]`, so one source's rows are a contiguous key range, dropping a
+source is three range deletes, and the only query in the app that is not a key
+lookup or a whole-source read is "the chapters of this series", which has an
+index. A scan's conclusions land in one transaction, so a scan interrupted by a
+closed tab or a revoked permission leaves the previous catalogue intact instead
+of a library with some series deleted and their replacements not yet written.
+
+**A database of its own, not a store inside `svr:chapters`.** That one holds page
+blobs and evicts the oldest chapter to stay under quota (§5.9). A catalogue that
+gets evicted is a library that empties itself. Different lifetimes, different
+databases — and the two are joined only by a job id.
+
+**A scan reconciles; it does not rebuild.** Two columns cannot be re-derived by
+walking a folder: `jobId`, which says these bytes have already been panelled,
+and `lastReadAt`. Dropping the catalogue and re-walking would lose both, so
+`reconcile` (`lib/library/scan.ts`) compares what is stored against what the walk
+found and writes only the differences. It is deliberately pure — every input is
+an argument, `scannedAt` included — which is what makes the rule that actually
+matters testable without a browser: **when a chapter's bytes change, its `jobId`
+no longer describes them and has to go.** A folder with nothing readable in it is
+not listed as a series; it is far more often a stray directory than a series the
+parser failed on, and listing it would give the user a shelf entry they cannot
+open.
+
+One wrinkle worth knowing before changing it: the chapter-name parser (§5.9)
+gives up on a number with nothing in front of it, because that is a chapter
+naming itself and no series. Inside a library that is the *normal* case — a
+folder called `Chapter 2 - The Sea` is only named relative to the series folder
+above it — so the scan hands the parser the series name in front of the chapter
+name and discards the series it reads back out. The folder already said that.
+
+**What identifies a chapter is `(sourceId, path)`, not its job id.** The
+content-hash job id (§4.9) is *discovered*: unknown until the chapter is first
+opened, then written back onto the row before the first byte is uploaded, which
+is what makes an interrupted upload resumable rather than repeated. Four
+consequences follow, and they are all easy to get wrong in the other direction:
+
+* **Two rows may share a job id, legitimately.** The same chapter filed under two
+  series, or a duplicate left on disk, hashes to the same job. Nothing dedupes
+  them and nothing should: they are two things on the shelf, they are listed
+  twice, and they open to the same panelled chapter, which is the correct answer.
+* **A changed size or mtime clears the job id**, in `reconcile`. The id names a
+  set of page hashes, so different bytes are a different chapter.
+* **A stale id that survives that check is corrected by the bytes anyway.** The
+  ordinary open path hashes the pages, the server answers with the id those
+  hashes make, and the row is overwritten with it. The mtime rule is an
+  optimisation over the truth, not the truth — which is why a provider whose
+  mtimes are unreliable degrades to a redundant hash rather than to a wrong
+  chapter.
+* **`lastReadAt` is carried across a rescan**, because where someone got to is
+  about the chapter and not about the bytes: it survives a re-encode or a
+  re-download.
+
+**Covers are keyed by the file the picture came from, not by the series.** This
+is the piece most likely to look arbitrary. Keying by source file makes the cache
+self-invalidating: `reconcile` already deletes the cover row of a chapter whose
+bytes changed, of a cover file that was replaced, and of anything that left the
+shelf, so a shelf edited on disk shows the new picture after the next scan
+without the cover code having to notice. Keying by series was rejected because it
+would have needed a second invalidation rule, running on a different trigger,
+that nothing currently writes — and a thumbnail cache that goes stale silently is
+worse than none, because the wrong cover looks like a bug in the scan.
+
+The one case a deletion cannot catch is a cover file overwritten in place: same
+path, new bytes. That is what `SeriesRow.mtime` is for, and why a field named
+after the series carries the *cover file's* timestamp — a folder has no
+modification time through these APIs, so the picture beside the chapters stands
+in for one, and a cached thumbnail is used only while its `mtime` still matches
+the origin's.
+
+Which file stands for a series is decided from catalogue rows alone
+(`coverOrigin`, pure): the series' own cover file if the shelf has one, else the
+first chapter in reading order, else nothing. So the cached case never touches
+the folder at all — it is one key lookup. A miss reads the origin, which for an
+archive means the central directory and one entry, four small ranged reads
+(§5.9) rather than the whole file. The result is scaled to 320 px wide (scaled
+only *down*; a small cover blown up would be larger than the file it came from
+and no better to look at) and stored as WebP, three at a time, because the decode
+is the long pole and more parallel decodes make the whole grid arrive later
+rather than the first row arriving sooner.
+
+Covers are also deferred until they are wanted: a tile asks only when it comes
+within 500 px of the viewport, and asks once. A cover that fails is remembered
+for the rest of the visit so a scroll does not grind against a corrupt archive,
+with one exception — a folder that is not connected right now, which is a fact
+about the folder rather than the bytes, and remembering it would leave every
+tile blank until a reload even after the user reconnects.
+
+**A shelf is read whole.** One pass for the series and one for every chapter of
+the source, grouped in memory, rather than an indexed read per tile: every tile
+needs its chapter count, whether anything has been read, and which file its cover
+comes from, and those rows all live in the same key range anyway. Two tabs are
+two catalogues read at two moments, and the second finds out about a rescan when
+it rescans or reloads; IndexedDB has no `storage` event to do better with. A
+newly connected folder is scanned automatically, once per source per visit — a
+library that shows nothing until you find the Rescan button looks broken, and a
+scan that fails must not become a loop.
+
+**Opening a chapter from a shelf.** The machine is §5.3's, entered from
+`openLibraryChapter`. Three things are different:
+
+*What the chapter is called.* `ComicInfo.xml` still wins field by field, and
+below it now sits the shelf rather than the filename: the series folder names the
+series, and the row carries the number and title the scan parsed with that name
+in front of it. Both are strictly more than the file's own name says. The
+filename parse is the last resort it always was, and none of it is load-bearing
+— the job is named by page hashes, so a bad parse costs a wrong caption (§5.9).
+
+*The fast path.* A chapter this browser has already read can go straight to the
+reader with no unpacking, hashing or uploading. Three conditions, asked in that
+order because each costs more than the last: the row remembers a job id, this
+browser still holds that job's pages, and `GET /jobs/{id}` says the job is
+openable. The middle one is the one that actually bites — the chapter store keeps
+ten chapters and evicts the oldest (§5.9), so a job id easily outlives the images
+it names.
+
+**That check is why a shelf click can never land on the "not on this device"
+overlay** (§5.7). Trusting the job id instead would mount the reader on a
+manifest whose images were evicted last week, which is the one failure in this
+app that looks like data loss and is not. Falling through to a normal open costs
+almost nothing by comparison: the pages hash to what the server already
+predicted, so `needed_pages` comes back empty or nearly so, nothing is uploaded,
+and the store is rewritten on the way past. (The one residual case is the one
+§5.3 already accepts for any open: a save refused for quota or private browsing,
+which is not worth refusing the chapter over.)
+
+*Progress is read, never written.* The reader writes its position to
+localStorage under the manifest URL and is the only writer (§5.7,
+`lib/reader-progress.ts`); the shelf reads that key for every row that has a job
+id and renders it as a bar, a page count, or a "Continue" chip. The catalogue
+deliberately keeps no page position of its own: one record with one writer cannot
+disagree with itself, and the alternative would have the library and the reader
+racing over the same fact. What the shelf *does* write is `lastReadAt`, on open,
+and its only use is ranking which unfinished chapter "Continue" should resume:
+`continueTarget` takes the later of it and the reader's own `updated_at`, so a
+stored record missing that field still ranks by something. A `storage`
+listener keeps the numbers honest across tabs, and within one tab it is what
+carries the reader's own writes out of the iframe, which is a separate document.
+
 ---
 
 ## 6. Required new code in `svr`
@@ -1609,6 +1905,8 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | — | Model isolation | ~~In-thread via `asyncio.to_thread`~~ — **done**. The detector runs in `apps/worker`, a separately deployable component; the API never imports torch. |
 | — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answered `503` for one increment; **since then it is a negotiation** — page hashes in, `needed_pages` out, the client `PUT`ing the bytes the server does not already have an answer for (§4.1). The worker's half landed next: assembly reads those uploads and the cross-user prediction cache instead of fetching anything (§4.5), and `svr/download/` is gone entirely (§6.1). The browser's half closed it: a CBZ or folder is unpacked, hashed and named client-side, the needed pages are uploaded, and the reader is handed the images out of the browser's own store (§5.3, §5.9, §5.7). **The pivot is complete end to end** — this row had one open item for two increments and now has none. |
 | — | Where a page's *bytes* live (**2026-08-27**) | **With the client, and transiently in `uploads/`.** The server keeps no copy of a page image past the job that needed it: `uploads/{id}/` is deleted on `ready` and on a verdict, and nothing re-publishes the bytes under `jobs/{id}/pages/` (§4.8). Predictions are the opposite and are shared across users forever, because coordinates are geometry *about* a page rather than a copy of it (§4.9). This splits what the pre-pivot design treated as one artifact, and the split is the whole reason a cross-user cache is defensible at all. **"With the client" now has an address:** IndexedDB, ten chapters, least-recently-opened evicted (§5.9). For a page the cache already answered, the server never receives the bytes at all, so that copy is the only one in existence — which makes a chapter's readability a property of the device it was opened on, and makes a shared `/read/:jobId` link a link to geometry without pictures (§5.7). |
+| — | Where a library lives (**2026-08-28**) | **Entirely in the browser, and it must stay there.** Connecting a folder gives the browser a shelf; it gives the server nothing. The catalogue, the covers, the read state and any future provider credential are in IndexedDB and localStorage; a submission carries the same chapter labels any other open carries and nothing about the shelf around it, and no API route takes a source id or a path (§5.10, §5.11). This is the pivot row above applied one level further out: the reason the server may not hold the shape of a library is the same reason it may not fetch a chapter. The consequence to plan around is that the **cloud-CORS proxy is forbidden** — when a remote provider cannot be reached from the browser, the answer is that Vanga does not support that source, not that the API fetches it (§5.10). |
+| — | What identifies a chapter on a shelf (**2026-08-28**) | **`(sourceId, path)`. The job id is discovered, not identity.** A catalogue row remembers which job its bytes were panelled under, cleared when size or mtime change and overwritten by the hashes on the next open, so the id is an optimisation over the truth rather than the truth. Two rows may share one job id and are still two chapters. The alternative — keying the shelf by content hash — would have had to hash every file on every scan, which is the cost the catalogue exists to avoid, and would have merged duplicates the user can see in their own folders (§5.11). |
 | — | Resume: one path or two (**2026-08-27**) | **One.** A continuation runs the same assembly a fresh job runs; `_restore_scratch` is deleted. Two paths were correct while a continuation's inputs (`jobs/{id}/pages/`, `jobs/{id}/preds/`) lived somewhere a fresh job never looked. Mirroring every prediction into the cache as its batch completes removed that difference, and a single path cannot drift from itself (§4.5, §4.17). Pre-pivot chapters keep a narrow second path, `_restore_legacy_chapter`, because the cache is keyed by content hash and nothing ever hashed their pages. |
 
 ---

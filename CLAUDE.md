@@ -5,7 +5,10 @@ regions, render intelligently. Four parts: the `svr` Python library (`src/svr`),
 FastAPI service (`apps/api`, package `svr_api`), an ML worker (`apps/worker`, package
 `svr_worker`), and a React webapp (`apps/web`) that opens the user's CBZ or folder
 in the browser and embeds a vanilla-JS reader (`apps/web/public/reader/`, no build
-step — also served standalone by `svr-reader serve`).
+step — also served standalone by `svr-reader serve`). The webapp is also a **library
+over folders the user connects**: one file at a time for a visitor, a browsable shelf
+for someone who already keeps a comics folder (`apps/web/src/lib/library/`, §5.10 and
+§5.11 of the design doc).
 
 ## Commands
 
@@ -44,7 +47,7 @@ harbours, which is why the pivot happened. **Do not re-add server-side fetching 
 user-named URL** — not as a convenience, not behind a flag, not "just for dev".
 Both halves are built: `apps/web` opens a CBZ or a folder of images entirely in the
 browser (unpack, hash, measure, upload), and renders the chapter from its own copy.
-Seven things follow that are easy to misread:
+Eight things follow that are easy to misread:
    - **The page hash is the whole protocol.** Job identity is content-based
      (`chapter_id_for` over the ordered page hashes, `jobs/ids.py`), the cross-user
      prediction cache is keyed by page hash, and an upload's body is re-hashed
@@ -86,7 +89,12 @@ Seven things follow that are easy to misread:
      the server never receives the bytes at all, so that copy is the only one in
      existence. A chapter whose pages are not on this device is a normal outcome
      (shared link, other browser, evicted) and the reader says so through the
-     `missing` reader event. See §5.9 and §5.7.
+     `missing` reader event. See §5.9 and §5.7. The library's fast path is guarded
+     on exactly this: a shelf click skips straight to the reader only after
+     `hasChapterPages(jobId)` says the store still holds them, because a remembered
+     job id easily outlives the images it names. Don't drop that check to save a
+     lookup — it is what keeps a click on your own shelf off the "not on this
+     device" overlay (§5.11).
    - **The reader must keep working without an app behind it.** `pageSrc()` in
      `reader.js` prefers the handed-over local pages and falls back to
      `${pages_base}/${page.image}`; that fallback is the live path for
@@ -97,9 +105,20 @@ Seven things follow that are easy to misread:
      unneeded if its prediction is already in `preds/{detector}/{revision}/` or its
      bytes are already uploaded against this job, so an empty list queues the job
      immediately and a reopened tab can finish an interrupted upload.
+   - **The library is client-side, and the CORS proxy is the trap.** A connected
+     folder's catalogue, covers, read state and any future provider credential live
+     in the browser (`svr:library` in IndexedDB), and **no API route takes a source
+     id or a path** — a shelf open sends the same `ChapterMeta` labels any open
+     sends and nothing about the shelf around the chapter, so there is nothing on
+     the server to point at a library with. A Google Drive provider is next, and
+     the first CORS failure will suggest an API route that fetches a user-named
+     file id server-side. That is the
+     same fact pattern as fetching a user-named URL and it must not be built: a
+     provider fetches from the browser with the user's own credentials, or Vanga
+     does not support that source (§5.10, and the library row in §7).
 
-   See §4.1, §4.5, §4.8, §4.9, §4.10, §5.3, §5.7, §5.9 and the pivot rows in §7 of
-   `docs/webapp-architecture.md`.
+   See §4.1, §4.5, §4.8, §4.9, §4.10, §5.3, §5.7, §5.9, §5.10, §5.11 and the pivot
+   rows in §7 of `docs/webapp-architecture.md`.
 
 1. **`svr.core` is torch-free** (schema, order, geometry, paths). CI installs with no
    extras and imports it. Device/dtype helpers live in `svr.detect.device` for this reason.
