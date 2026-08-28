@@ -327,6 +327,131 @@
     }
   }
 
+  /*
+   * ── The shelf ─────────────────────────────────────────────────────
+   * A cover here is meant to read as a thing on a shelf rather than a
+   * thumbnail in a box: paper edges stacked down one side, a dark fold
+   * down the other, and the same halftone the tour uses as the ground
+   * under all of it. The alternative — a flat card with the title in a
+   * strip underneath — is what every comic server already looks like.
+   */
+  .shelf-field {
+    background-image: radial-gradient(
+      hsl(0 0% 100% / 0.035) 1px,
+      transparent 1.4px
+    );
+    background-size: 10px 10px;
+  }
+
+  .shelf-tile {
+    position: relative;
+    overflow: hidden;
+    /* Square where the fold is, rounded on the open edge: a closed book
+       from the front. */
+    border-radius: 0.15rem 0.5rem 0.5rem 0.15rem;
+    background-color: hsl(240 5% 12%);
+    /* Three offset copies of the tile peeking out to the right, each
+       dimmer than the last — the cut edges of the pages inside. */
+    box-shadow:
+      2px 0 0 -0.5px hsl(40 20% 88% / 0.5),
+      4px 0 0 -1px hsl(40 12% 70% / 0.34),
+      6px 0 0 -1.5px hsl(40 10% 52% / 0.2),
+      0 12px 26px -14px hsl(240 30% 1% / 0.95);
+    transition:
+      transform 220ms cubic-bezier(0.2, 0.7, 0.3, 1),
+      box-shadow 220ms;
+  }
+  .shelf-tile::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 1;
+    width: 11px;
+    background: linear-gradient(
+      90deg,
+      hsl(240 30% 2% / 0.62),
+      hsl(240 30% 2% / 0.16) 60%,
+      transparent
+    );
+    pointer-events: none;
+  }
+  /* The scrim the title sits in. A cover is somebody's artwork and half
+     of them are pale, so the name needs its own ground to be legible on
+     rather than a text-shadow that fights the picture. Only where a
+     title is actually printed on the cover — a hero with nothing over it
+     would just be a picture with a black band at the bottom. */
+  .shelf-tile[data-scrim="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    /* Steep: enough ground under two lines of title, and the artwork
+       above it barely touched. */
+    background: linear-gradient(
+      to top,
+      hsl(240 30% 2% / 0.94),
+      hsl(240 30% 2% / 0.4) 17%,
+      transparent 40%
+    );
+    pointer-events: none;
+  }
+  .shelf-link:hover .shelf-tile,
+  .shelf-link:focus-visible .shelf-tile {
+    transform: translateY(-6px);
+    box-shadow:
+      2px 0 0 -0.5px hsl(40 25% 92% / 0.62),
+      5px 0 0 -1px hsl(40 15% 74% / 0.45),
+      8px 0 0 -1.5px hsl(40 12% 55% / 0.3),
+      0 22px 38px -18px hsl(240 30% 1%),
+      0 0 0 1px hsl(var(--primary) / 0.55);
+  }
+
+  /*
+   * A series with no picture anywhere. Tinted from its own name, so a
+   * shelf of them is a row of different-coloured books instead of a row
+   * of identical grey placeholders — and the same series is the same
+   * colour on every visit.
+   */
+  .shelf-blank {
+    background-image:
+      radial-gradient(hsl(0 0% 100% / 0.07) 1px, transparent 1.5px),
+      linear-gradient(
+        155deg,
+        hsl(var(--tint) 34% 26%),
+        hsl(var(--tint) 22% 13%) 55%,
+        hsl(240 6% 9%)
+      );
+    background-size: 7px 7px, 100% 100%;
+  }
+
+  /* The chapter count, folded over the corner. */
+  .shelf-ribbon {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 2;
+    width: 4.25rem;
+    height: 4.25rem;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .shelf-ribbon > span {
+    position: absolute;
+    top: 0.72rem;
+    right: -1.35rem;
+    width: 5.6rem;
+    padding: 0.14rem 0;
+    transform: rotate(45deg);
+    background: hsl(var(--primary));
+    color: hsl(var(--primary-foreground));
+    text-align: center;
+    font-size: 0.6rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
+    box-shadow: 0 2px 8px hsl(240 30% 1% / 0.7);
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .tour-mask {
       animation: none;
@@ -340,6 +465,13 @@
     .tour-balloon,
     .tail-dot {
       animation: none;
+    }
+    .shelf-tile {
+      transition: none;
+    }
+    .shelf-link:hover .shelf-tile,
+    .shelf-link:focus-visible .shelf-tile {
+      transform: none;
     }
   }
 }

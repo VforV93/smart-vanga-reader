@@ -91,6 +91,7 @@ export function reconcile(
       path: entry.path,
       name: entry.name,
       coverPath: entry.coverPath,
+      mtime: entry.mtime,
       chapterCount: found.chapters.length,
       scannedAt,
       // Read from `series.json` lazily, later; a scan must not throw

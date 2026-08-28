@@ -75,6 +75,26 @@ export function findSeriesCover(names: string[]): string | null {
   return covers[0] ?? null;
 }
 
+/**
+ * Reading order for the chapters of one series.
+ *
+ * By the number the scan parsed out of the name, so "2" comes before
+ * "10" and "7.5" lands between its neighbours. A chapter whose name
+ * carried no number at all — an extras folder, an artbook — sorts by
+ * name instead, which at least keeps it in the same place every visit.
+ */
+export function compareChapters(
+  a: { number: string; name: string },
+  b: { number: string; name: string }
+): number {
+  const first = Number.parseFloat(a.number);
+  const second = Number.parseFloat(b.number);
+  if (!Number.isNaN(first) && !Number.isNaN(second) && first !== second) {
+    return first - second;
+  }
+  return naturalCompare(a.name, b.name);
+}
+
 /** What a `series.json` is worth reading for. Every field optional. */
 export interface SeriesMeta {
   name?: string;

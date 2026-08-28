@@ -1,0 +1,206 @@
+/**
+ * What the library screens need from the catalogue, and nothing more.
+ *
+ * The shelf is read whole: one pass for the series and one for every
+ * chapter of the source, grouped in memory. It reads like too much until
+ * you count what the grid needs per tile — the chapter count, whether
+ * anything has been read, and which file the cover comes from — and
+ * notice that fetching those per series would be one indexed read per
+ * tile against rows that all live in the same key range anyway. One read
+ * of a few thousand small rows is faster than two hundred of one.
+ *
+ * Local state machines, as everywhere else in this app: a library open
+ * in two tabs is two catalogues read at two moments, and the second one
+ * finds out about a rescan when it rescans or reloads. IndexedDB has no
+ * `storage` event to make that better with.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import {
+  compareChapters,
+  listAllChapters,
+  listSeries,
+  listSources,
+  localSource,
+  scanSource,
+  type ChapterRow,
+  type LocalSource,
+  type ScanSummary,
+  type SeriesRow,
+  type SourceRecord,
+  type SourceStatus,
+} from "@/lib/library";
+
+/** A source's whole catalogue, laid out the way the screens read it. */
+export interface Shelf {
+  series: SeriesRow[];
+  /** This source's chapters by series path, each in reading order. */
+  chapters: Map<string, ChapterRow[]>;
+  chapterCount: number;
+}
+
+export type ShelfPhase =
+  | { kind: "loading" }
+  | { kind: "ready"; shelf: Shelf }
+  | { kind: "error"; message: string };
+
+/**
+ * The folders the user has connected. `null` until the first read
+ * answers — the screens above this branch on whether a library exists at
+ * all, and guessing "no" for a frame would flash the wrong page.
+ */
+export function useSources() {
+  const [records, setRecords] = useState<SourceRecord[] | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setRecords(await listSources());
+    } catch {
+      // A browser with IndexedDB switched off has no library and can't
+      // be given one. It gets the file-at-a-time app instead.
+      setRecords([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  return { records, reload };
+}
+
+export function useShelf(record: SourceRecord | null) {
+  const [phase, setPhase] = useState<ShelfPhase>({ kind: "loading" });
+  const sourceId = record?.id ?? null;
+
+  // A reload racing a source switch must not land the old shelf under
+  // the new header.
+  const generation = useRef(0);
+
+  const reload = useCallback(async () => {
+    const mine = ++generation.current;
+    if (!sourceId) {
+      setPhase({ kind: "ready", shelf: emptyShelf() });
+      return;
+    }
+    try {
+      const [series, chapters] = await Promise.all([
+        listSeries(sourceId),
+        listAllChapters(sourceId),
+      ]);
+      if (mine !== generation.current) return;
+      setPhase({ kind: "ready", shelf: shelfFrom(series, chapters) });
+    } catch {
+      if (mine !== generation.current) return;
+      setPhase({
+        kind: "error",
+        message: "This library's catalogue couldn't be read.",
+      });
+    }
+  }, [sourceId]);
+
+  useEffect(() => {
+    setPhase({ kind: "loading" });
+    void reload();
+  }, [reload]);
+
+  return { phase, reload };
+}
+
+function emptyShelf(): Shelf {
+  return { series: [], chapters: new Map(), chapterCount: 0 };
+}
+
+function shelfFrom(series: SeriesRow[], chapters: ChapterRow[]): Shelf {
+  const bySeries = new Map<string, ChapterRow[]>();
+  for (const chapter of chapters) {
+    const group = bySeries.get(chapter.seriesPath);
+    if (group) group.push(chapter);
+    else bySeries.set(chapter.seriesPath, [chapter]);
+  }
+  // The catalogue hands rows back in key order, which is the path
+  // sorted as text: "Chapter 10" before "Chapter 2".
+  for (const group of bySeries.values()) group.sort(compareChapters);
+  return { series, chapters: bySeries, chapterCount: chapters.length };
+}
+
+/**
+ * A stored source as something readable, kept stable across renders so
+ * effects that depend on it don't re-run on every keystroke elsewhere.
+ */
+export function useLocalSource(record: SourceRecord | null): LocalSource | null {
+  return useMemo(() => (record ? localSource(record) : null), [record]);
+}
+
+/**
+ * Whether the folder still reads. Asked on mount rather than assumed,
+ * because both ways of losing a folder — a permission that lapsed with
+ * the tab, files that were only ever picked for one visit — look exactly
+ * like a working source until something tries to read one.
+ */
+export function useSourceStatus(source: LocalSource | null) {
+  const [status, setStatus] = useState<SourceStatus | null>(null);
+
+  const refresh = useCallback(async () => {
+    if (!source) {
+      setStatus(null);
+      return;
+    }
+    setStatus(await source.status());
+  }, [source]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  return { status, refresh };
+}
+
+export type ScanPhase =
+  | { kind: "idle" }
+  | { kind: "scanning"; done: number; total: number }
+  | { kind: "done"; summary: ScanSummary }
+  | { kind: "error"; message: string };
+
+/**
+ * A walk of the shelf, with a count to show while it runs.
+ *
+ * `run` resolves when the catalogue has been written, so the caller can
+ * reload the shelf straight after it rather than watching for a phase.
+ */
+export function useScan() {
+  const [phase, setPhase] = useState<ScanPhase>({ kind: "idle" });
+
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+
+  const run = useCallback(async (source: LocalSource) => {
+    if (live.current) setPhase({ kind: "scanning", done: 0, total: 0 });
+    try {
+      const summary = await scanSource(source, (done, total) => {
+        if (live.current) setPhase({ kind: "scanning", done, total });
+      });
+      if (live.current) setPhase({ kind: "done", summary });
+    } catch (err) {
+      if (live.current) {
+        setPhase({
+          kind: "error",
+          message:
+            err instanceof Error
+              ? err.message
+              : "The folder couldn't be read all the way through.",
+        });
+      }
+    }
+  }, []);
+
+  const dismiss = useCallback(() => setPhase({ kind: "idle" }), []);
+
+  return { phase, run, dismiss };
+}

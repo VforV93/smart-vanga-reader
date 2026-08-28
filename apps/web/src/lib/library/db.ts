@@ -50,6 +50,15 @@ export interface SeriesRow {
   path: string;
   name: string;
   coverPath: string | null;
+  /**
+   * The cover file's own modification time, or 0 where there is no cover
+   * file. Carried through the scan because it is what tells a stored
+   * thumbnail from a stale one: a folder has no mtime of its own, so the
+   * picture beside the chapters stands in for the series' (see
+   * `local.ts`), and a cover overwritten in place changes nothing else
+   * the catalogue records.
+   */
+  mtime: number;
   chapterCount: number;
   scannedAt: number;
   meta: SeriesMeta | null;
@@ -166,6 +175,19 @@ export async function listSeries(sourceId: string): Promise<SeriesRow[]> {
   const db = await open();
   const tx = db.transaction(SERIES, "readonly");
   return result<SeriesRow[]>(tx.objectStore(SERIES).getAll(sourceRange(sourceId)));
+}
+
+/**
+ * One series row, rewritten. For the fields a scan doesn't fill in —
+ * `meta`, read out of `series.json` the first time the series is opened
+ * — which is why this is a put of its own rather than part of the
+ * scan's transaction.
+ */
+export async function putSeries(row: SeriesRow): Promise<void> {
+  const db = await open();
+  const tx = db.transaction(SERIES, "readwrite");
+  tx.objectStore(SERIES).put(row);
+  await done(tx);
 }
 
 /** Every chapter of a source, which is what a rescan compares against. */
