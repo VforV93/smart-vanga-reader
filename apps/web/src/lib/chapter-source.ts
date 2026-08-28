@@ -271,6 +271,6 @@ function parsed(filename: string): ChapterMeta {
 }
 
 /** "9.jpg" before "10.jpg" — the order a human reads them in. */
-function naturalCompare(a: string, b: string): number {
+export function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
