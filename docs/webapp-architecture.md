@@ -1578,11 +1578,22 @@ declares up front what it can do — `persistent` (survives a reload),
 `needsGesture` (reconnecting takes a click), `ranged` — so a screen can say so
 in words rather than let the user discover it at the point of failure.
 
-Anything a provider does that is not one of those four questions stays off the
-interface, on the provider's own type. `status()` and `reconnect()` are on
-`LocalSource`, because only the folder panel calls them and because a remote
-source reconnects by signing in, which is nothing like re-granting a directory
-permission. The read path takes the narrow interface and cannot reach either.
+Anything a provider does that is not one of those four questions stays off that
+interface. `status()` and `reconnect()` live on `ConnectedSource`, which extends
+it, and only the screens that manage shelves ask for that wider type: the folder
+panel, the shelf header, the series page's Reconnect. The read path takes plain
+`LibrarySource` and so cannot reach a permission prompt or a sign-in from a
+screen that is only trying to open a chapter.
+
+Those two were on `LocalSource` alone while there was one provider, on the
+reasoning that signing in to a remote source is nothing like re-granting a
+directory permission. That is still true of what they *do* — a folder calls
+`requestPermission`, a Drive asks Google for a token — and it is still the reason
+they are kept off the read path. What retired the narrower placement is that the
+two turned out to have the same *shape*: a status to show and a button to press.
+One Reconnect affordance now serves both without knowing which it is holding
+(`connectedSource` in `lib/library/index.ts`), and a provider-shaped
+implementation sits behind it.
 
 **Paths are the identity.** A key is the path from the source root down,
 `/`-joined and NFC-normalised (`lib/library/paths.ts`). The normalisation is the
@@ -1617,6 +1628,94 @@ rather than as anything lost.
 Neither tier watches the folder. The catalogue is only ever as fresh as the last
 scan, which is why the scan reconciles rather than rebuilds (§5.11).
 
+**The Drive provider is the same shelf over a different transport.**
+`lib/library/gdrive.ts` answers the same four questions against a folder in
+someone's Google Drive, and every request it makes goes from the user's tab to
+`googleapis.com`. That is possible at all because Drive's API serves CORS
+headers for browser requests; a source that could only be reached from a server
+would not get a provider here at all, for the reason in the rule below.
+
+*The token.* `lib/library/gdrive-auth.ts` loads Google Identity Services on
+demand — most visits never touch Drive, and someone reading a file they dropped
+on the page should not pay for a third-party script, or appear in Google's logs,
+to do it — and asks it for an access token. The token is held in a module
+variable and nowhere else: not in localStorage, not in IndexedDB, not on the
+source record, and never sent to Vanga's API. It is treated as expired a minute
+early so a read cannot start with a token that dies mid-flight, and a reload
+simply asks for a new one. Concurrent askers share one in-flight request, because
+a cover grid and the status chip above it both wanting Drive at the same moment
+must not open two consent popups side by side.
+
+There are two ways of asking, and the difference is which screen is asking.
+`prompt: ""` is silent: it answers out of the grant the user already gave and
+fails without showing anything, which is exactly the question `status()` asks. The
+interactive path passes no prompt and lets Google decide — account chooser,
+consent, or nothing — and is only ever reached from a click, because a browser
+blocks a popup opened from anywhere else. So a Drive source is `persistent`
+(the folder id is in the source record, so the shelf is there tomorrow) and
+`needsGesture` (the token is not), which is the same capability pair the
+Chromium local tier has, arrived at from a different mechanism.
+
+*What a failure means.* `send()` retries twice at most and along two different
+axes: one silent re-grant on a `401`, which is a token that expired or a grant
+withdrawn from another tab, and one backoff on `403`/`429`/`5xx`, because Drive
+answers `403` for its own rate limits as well as for a file the grant does not
+cover and the two are only told apart by trying. What survives that is turned into
+a `SourceUnavailableError` carrying `needs-permission` or `disconnected`, which is
+what routes it to the Reconnect affordance the local provider already had. A `404`
+is deliberately *not* one of those: it is about this one file, the way a local file
+that moved is, so it stays an ordinary error rather than accusing the grant. This
+is what makes a token lapsing mid-chapter recoverable — the open path shows
+sign-in, and the chapter resumes from where it stopped, with no Drive-specific
+code in it.
+
+*Paths, and the id underneath them.* Drive addresses files by id and the catalogue
+keys them by path (§5.11), so this provider carries the mapping the local one does
+not need. A path is built from names on the way down, NFC and `/`-joined like every
+other provider's, and turned back into an id by listing each folder along it. Both
+the listings and the resolved folder ids are memoised per source for the life of
+the tab, keyed by source id at module level rather than on the source object,
+because a source instance is rebuilt on every render that needs one. A shelf is two
+levels deep, so a cold lookup is at most two listings and a warm one is none; a
+scan clears the memo first, since a scan is the one moment the shelf is meant to be
+re-read rather than remembered. The listings are capped and evicted oldest-first,
+so a shelf of tens of thousands of folders cannot fill the tab with listings
+nothing will look at again.
+
+None of that is persisted, and the rejected alternative is worth recording because
+storing it looks like the obvious optimisation. A path→id map in the source record
+would save exactly one listing of the root per session — every deeper lookup needs
+its parent listed anyway, to know the file is still there and how big it is — while
+costing a copy of the shelf's shape, a second structure to keep in step with the
+catalogue, and a class of bug where a file moved in Drive resolves to a stale id. A
+walk that is always right beats a cache that is usually right and saves one request.
+
+*The scope, and the experiment that may change it.* What ships is
+`drive.readonly` plus a folder link the user pastes. The scope is broad, and it is
+not the one to launch with: it is the only scope under which a folder id typed into
+a box can be listed at all, and listing a folder recursively is the whole feature.
+The candidate replacement is `drive.file` plus Google's Picker, which grants access
+only to what the user picked and skips Google's verification review for restricted
+scopes. The unknown is whether picking a *folder* extends that grant to everything
+underneath it, subfolders included. That decides whether a library is one pick or
+one pick per series, and it has to be measured before launch rather than reasoned
+about. Both answers are therefore constants rather than branches — `GDRIVE_SCOPE`
+and `FOLDER_ACQUISITION` — so the experiment's outcome is a two-line change:
+narrowing the scope narrows the consent screen, flipping the acquisition swaps the
+paste-a-link form for the Picker. `pickDriveFolder` is a stub that says so, on
+purpose: building it before knowing whether its grant recurses would be building
+the thing the experiment might rule out.
+
+*The client id is a build-time constant, and a placeholder.* `GDRIVE_CLIENT_ID`
+sits in the source beside the PostHog key (`lib/analytics.ts`) rather than in an
+env var, for the same
+reason — a browser OAuth client id is a public value that ships in the bundle
+anyway, so the indirection buys nothing, and `apps/web` has no env plumbing to put
+it in. Until someone pastes theirs in, `isDriveConfigured()` is false and the
+connect flow says "Drive support needs configuration" rather than letting Google
+answer a paste-a-link form with `invalid_client`. Setting one up is in
+`docs/deployment.md`.
+
 **Following someone else's conventions.** The scan invents no layout
 (`lib/library/komga.ts`). Series are folders; chapters are the `.cbz`/`.zip`
 archives and the image folders inside them; the series' picture is a file whose
@@ -1642,9 +1741,15 @@ A shelf containing either lists what it can and skips the rest, silently, which
 is the right behaviour for a scan but does mean a `.cbr`-only series simply does
 not appear.
 
+Both providers apply those rules from the same module, which is what makes a
+shelf synced to Drive and the same shelf on disk reconcile to the same catalogue
+rows. Drive drops one further class of its own, once, where it lists: Google's
+native document types — a Doc, a Sheet, a shortcut — which have an entry and a
+name but no bytes to read.
+
 **The boundary, stated as a rule.** Which folders are connected, what is on
-them, their covers, their read state, and any credential a future provider
-needs, all live in the browser. Opening a chapter from a shelf tells the server
+them, their covers, their read state, and the credential a remote provider reads
+with — today the Drive access token — all live in the browser. Opening a chapter from a shelf tells the server
 exactly what opening a dropped file tells it: the page hashes it has not seen
 before, the bytes of the ones it asks for, and the `ChapterMeta` labels (§4.15)
 — which for a shelf open means the series folder's name and the chapter file's
@@ -1654,9 +1759,9 @@ on it. No route it exposes takes a source id or a path, so there is nothing on
 the server to point at a library with.
 
 > **The first "fix" anyone will reach for is the one that must not be built.**
-> A cloud provider is next (Google Drive), and the first thing a cloud provider
-> meets is CORS. The obvious repair is an API route that takes a file id the
-> user named and fetches the bytes server-side. **Do not build it.** That is
+> A cloud provider now exists (Google Drive, above), and the first thing a cloud
+> provider meets is CORS. The obvious repair is an API route that takes a file id
+> the user named and fetches the bytes server-side. **Do not build it.** That is
 > exactly the fact pattern §4.10 records from *VCAST v RTI*: a service that
 > reproduces content on a user's instruction is making that reproduction itself,
 > and forfeits both the user's private-copying exception and the hosting safe
@@ -1670,7 +1775,18 @@ the server to point at a library with.
 Write providers against that constraint from the start rather than discovering
 it at integration time: `LibrarySource` is deliberately provider-agnostic, and
 the reason it is shaped as ranged reads over a path is that a ranged read is
-something both a `Blob` and a browser-issued HTTP request can do.
+something both a `Blob` and a browser-issued HTTP request can do. Drive was
+built that way and needed no exception — `Range` on `files.get?alt=media` is a
+ranged read, so a cover comes out of a 400 MB CBZ in Drive the same four small
+reads it comes out of a local one.
+
+The credential is where that rule is most easily undone later, and it is the
+strongest form of it: the Drive token is deliberately kept somewhere a server
+could not reach even if someone wanted it to. `getAccessToken` is not
+re-exported from `lib/library/index.ts`, so the provider and its own connect
+flow are its only callers, and nothing in the app carries a Google token to
+Vanga's own origin. There is no committed test holding that line — `apps/web`
+has no test harness — so it is held by the module boundary and by review.
 
 ### 5.11 The catalogue, identity, and opening from a shelf
 
@@ -1727,7 +1843,12 @@ consequences follow, and they are all easy to get wrong in the other direction:
   hashes make, and the row is overwritten with it. The mtime rule is an
   optimisation over the truth, not the truth — which is why a provider whose
   mtimes are unreliable degrades to a redundant hash rather than to a wrong
-  chapter.
+  chapter. Drive is that provider: its `modifiedTime` moves when a file's
+  metadata is touched as well as its bytes, so a Drive shelf clears job ids that
+  were still good and pays a re-hash it did not need. That is the harmless
+  direction for it to be wrong in, and it is the reason the rule is stated as
+  "different bytes are a different chapter" rather than "the same mtime is the
+  same chapter".
 * **`lastReadAt` is carried across a rescan**, because where someone got to is
   about the chapter and not about the bytes: it survives a re-encode or a
   re-download.
@@ -1744,10 +1865,19 @@ worse than none, because the wrong cover looks like a bug in the scan.
 
 The one case a deletion cannot catch is a cover file overwritten in place: same
 path, new bytes. That is what `SeriesRow.mtime` is for, and why a field named
-after the series carries the *cover file's* timestamp — a folder has no
-modification time through these APIs, so the picture beside the chapters stands
-in for one, and a cached thumbnail is used only while its `mtime` still matches
-the origin's.
+after the series carries the *cover file's* timestamp: the picture beside the
+chapters stands in for a folder's own timestamp, and a cached thumbnail is used
+only while its `mtime` still matches the origin's. Both providers do this, for
+different reasons. A local directory has no modification time through the
+File System Access API at all. A Drive folder does have one, and it is worse than
+none for this purpose — it moves whenever anything inside is touched, so using it
+would re-thumbnail an entire shelf after any edit anywhere in it.
+
+The same reasoning is why a folder chapter's `size` and `mtime` are summed and
+maxed over its pages rather than taken from the folder: it keeps the two
+providers' rows field-identical, and it keeps the rule above honest, since a page
+added, replaced or removed then changes the chapter row and clears the job id on
+it.
 
 Which file stands for a series is decided from catalogue rows alone
 (`coverOrigin`, pure): the series' own cover file if the shelf has one, else the
@@ -1905,8 +2035,9 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | — | Model isolation | ~~In-thread via `asyncio.to_thread`~~ — **done**. The detector runs in `apps/worker`, a separately deployable component; the API never imports torch. |
 | — | Where the pages come from (**2026-08-27**) | **The user brings them.** Vanga no longer fetches chapters from third-party sites. The aggregator-reader design was coherent while Vanga was a personal tool run on one machine for one reader, and the connectors worked. What retired it is the move to hosting it publicly: a service that reproduces third-party content on a user's instruction is, per *VCAST v RTI*, making that reproduction itself, and so forfeits both the user's private-copying exception and the hosting safe harbours. That is a property of *who fetches*, which no allowlist or rate limit changes. Excised in one pass: both connectors (§6.1), the five browse/catalog routes and their models (§4.1, §4.2), the Spaces catalog prefix, all search UI, and URL validation and URL-derived job identity (§4.10, §4.9). `POST /chapters` answered `503` for one increment; **since then it is a negotiation** — page hashes in, `needed_pages` out, the client `PUT`ing the bytes the server does not already have an answer for (§4.1). The worker's half landed next: assembly reads those uploads and the cross-user prediction cache instead of fetching anything (§4.5), and `svr/download/` is gone entirely (§6.1). The browser's half closed it: a CBZ or folder is unpacked, hashed and named client-side, the needed pages are uploaded, and the reader is handed the images out of the browser's own store (§5.3, §5.9, §5.7). **The pivot is complete end to end** — this row had one open item for two increments and now has none. |
 | — | Where a page's *bytes* live (**2026-08-27**) | **With the client, and transiently in `uploads/`.** The server keeps no copy of a page image past the job that needed it: `uploads/{id}/` is deleted on `ready` and on a verdict, and nothing re-publishes the bytes under `jobs/{id}/pages/` (§4.8). Predictions are the opposite and are shared across users forever, because coordinates are geometry *about* a page rather than a copy of it (§4.9). This splits what the pre-pivot design treated as one artifact, and the split is the whole reason a cross-user cache is defensible at all. **"With the client" now has an address:** IndexedDB, ten chapters, least-recently-opened evicted (§5.9). For a page the cache already answered, the server never receives the bytes at all, so that copy is the only one in existence — which makes a chapter's readability a property of the device it was opened on, and makes a shared `/read/:jobId` link a link to geometry without pictures (§5.7). |
-| — | Where a library lives (**2026-08-28**) | **Entirely in the browser, and it must stay there.** Connecting a folder gives the browser a shelf; it gives the server nothing. The catalogue, the covers, the read state and any future provider credential are in IndexedDB and localStorage; a submission carries the same chapter labels any other open carries and nothing about the shelf around it, and no API route takes a source id or a path (§5.10, §5.11). This is the pivot row above applied one level further out: the reason the server may not hold the shape of a library is the same reason it may not fetch a chapter. The consequence to plan around is that the **cloud-CORS proxy is forbidden** — when a remote provider cannot be reached from the browser, the answer is that Vanga does not support that source, not that the API fetches it (§5.10). |
+| — | Where a library lives (**2026-08-28**) | **Entirely in the browser, and it must stay there.** Connecting a folder gives the browser a shelf; it gives the server nothing. The catalogue, the covers and the read state are in IndexedDB and localStorage, and a remote provider's credential is in tab memory and nowhere at all; a submission carries the same chapter labels any other open carries and nothing about the shelf around it, and no API route takes a source id or a path (§5.10, §5.11). This is the pivot row above applied one level further out: the reason the server may not hold the shape of a library is the same reason it may not fetch a chapter. The consequence to plan around is that the **cloud-CORS proxy is forbidden** — when a remote provider cannot be reached from the browser, the answer is that Vanga does not support that source, not that the API fetches it (§5.10). **Held under the first cloud provider (2026-08-28):** Google Drive shipped needing no exception, because `googleapis.com` serves CORS and `Range` on `files.get` is the same ranged read a `Blob` answers. Where the rule now bites is the credential rather than the bytes: the Drive access token lives in one module's memory, is never persisted, and never leaves the tab. |
 | — | What identifies a chapter on a shelf (**2026-08-28**) | **`(sourceId, path)`. The job id is discovered, not identity.** A catalogue row remembers which job its bytes were panelled under, cleared when size or mtime change and overwritten by the hashes on the next open, so the id is an optimisation over the truth rather than the truth. Two rows may share one job id and are still two chapters. The alternative — keying the shelf by content hash — would have had to hash every file on every scan, which is the cost the catalogue exists to avoid, and would have merged duplicates the user can see in their own folders (§5.11). |
+| — | How much of a Drive to ask for (**2026-08-28**) | **`drive.readonly` and a pasted folder link, as two constants and an unfinished experiment — not as a launch answer.** `drive.readonly` can read every file in the Drive, which is far more than a comic shelf needs, and it is a restricted scope, so shipping publicly under it means Google's verification review. It is nonetheless what works today: it is the only scope under which a folder id typed into a box can be listed at all, and listing a folder recursively is the whole feature. The candidate replacement is `drive.file` plus the Picker, which grants access only to what the user picked and skips the review. The open question is whether picking a *folder* extends that grant to its subfolders — that decides whether a library is one pick or one pick per series, and it is a thing to measure, not to reason about. So both answers are constants (`GDRIVE_SCOPE`, `FOLDER_ACQUISITION`) rather than branches, and the Picker path is a deliberate stub: building it before knowing whether its grant recurses would be building what the experiment might rule out. **Do the experiment before the app leaves testing mode** (§5.10, `docs/deployment.md`). |
 | — | Resume: one path or two (**2026-08-27**) | **One.** A continuation runs the same assembly a fresh job runs; `_restore_scratch` is deleted. Two paths were correct while a continuation's inputs (`jobs/{id}/pages/`, `jobs/{id}/preds/`) lived somewhere a fresh job never looked. Mirroring every prediction into the cache as its batch completes removed that difference, and a single path cannot drift from itself (§4.5, §4.17). Pre-pivot chapters keep a narrow second path, `_restore_legacy_chapter`, because the cache is keyed by content hash and nothing ever hashed their pages. |
 
 ---

@@ -3,8 +3,10 @@
 Three independently deployable components sharing one Spaces bucket:
 
 ```
-        Browser
-           │ HTTPS
+        Browser ─────────►  accounts.google.com   (sign-in)
+           │                www.googleapis.com    (Drive listings + bytes)
+           │ HTTPS          the user's own token, held in the tab,
+           │                never sent to anything below (note §5.10)
      ┌─────▼──────────────────────────────────┐
      │ App Platform                           │
      │                                        │
@@ -155,6 +157,51 @@ Then set the three secrets (`SVR_SPACES_KEY`, `SVR_SPACES_SECRET`,
 `SVR_INTERNAL_TOKEN`) in the console — the committed spec carries
 `REPLACE_ME` placeholders, and a deploy with those unset fails at boot
 by design.
+
+### 6. Google OAuth client id, if Drive sources are wanted
+
+Connecting a Google Drive folder as a library source (§5.10 of the design
+note) needs an OAuth client of your own. Until one is set, the app still
+works for local folders and the connect panel says "Drive support needs
+configuration" instead of sending anyone to an `invalid_client` page.
+
+In Google Cloud Console, on a project of your own:
+
+1. **APIs & Services → Library → Google Drive API → Enable.**
+2. **OAuth consent screen** — External, in **Testing**. Add yourself
+   (and anyone else who should be able to connect a Drive) under **Test
+   users**; in Testing mode only listed accounts can grant anything, and
+   everyone else is blocked with a message about the app not having
+   completed Google's verification.
+3. **Credentials → Create credentials → OAuth client ID → Web
+   application.** Under **Authorised JavaScript origins** add
+   `http://localhost:5173` for `make dev` and the deployed origin for
+   production. There are no redirect URIs to add: the token client hands
+   the token back in the page, so nothing is redirected anywhere.
+4. Paste the client id over the `REPLACE_ME` placeholder in
+   `apps/web/src/lib/library/gdrive-auth.ts` and rebuild the `web`
+   image. The **client secret is not used and must not be pasted
+   anywhere** — this is a browser client, and it has no secret in the
+   flow it uses.
+
+**The client id is a public value, not a secret**, which is why it is a
+source constant rather than an env var or an App Platform setting. It is
+in the page of every site that uses one. This is the same call as the
+PostHog project key (see [Observability](#observability)), and it is also
+the practical one: `apps/web` is a static nginx image built once and
+served to everyone, with no runtime env plumbing to read a variable from.
+
+**Before the app leaves Testing mode, do the scope experiment.** What
+ships asks for `drive.readonly`, which is a **restricted** scope: taking
+the consent screen to Published under it means Google's verification
+review, including a security assessment for restricted scopes. The
+intended escape is `drive.file` plus the Picker, which is not restricted
+and needs no review — but it only works if a folder picked through the
+Picker grants access to the files underneath it, which is unmeasured (the
+scope row in §7). Measure that first. If it holds, flipping
+`GDRIVE_SCOPE` and `FOLDER_ACQUISITION` in `gdrive-auth.ts` is the whole
+change. If it does not, the choice is verification review or Drive
+staying a testing-mode feature for listed accounts.
 
 ## Shipping a change
 
@@ -576,3 +623,6 @@ Two things this deploy settled:
 | "Open a chapter" fails immediately, mentioning a secure connection | the site was reached over plain http on a non-localhost host, so `crypto.subtle` is unavailable and pages cannot be hashed |
 | Job sits in `downloading`, then fails `abandoned` | the browser stopped uploading — tab closed, or the connection dropped mid-chapter. Re-submitting the same file resumes from whatever landed (§4.9) |
 | Every route 404s | missing `preserve_path_prefix: true` — App Platform strips the matched prefix, so /healthz arrives as / |
+| Drive connect panel says it needs configuration | no OAuth client id pasted into `gdrive-auth.ts` in the image being served (one-time setup step 6) |
+| Drive sign-in is blocked, or the popup refuses to open | the consent screen is in Testing and that Google account is not a listed test user; or the origin being used is not in the client's authorised JavaScript origins |
+| A user's Drive shelf is empty or unreadable, and nothing is in our logs | expected: Drive requests go from their browser to `googleapis.com` and never touch this deployment, so there is nothing server-side to check. Their token, their grant, their folder sharing (§5.10) |

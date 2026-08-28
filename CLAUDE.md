@@ -47,7 +47,7 @@ harbours, which is why the pivot happened. **Do not re-add server-side fetching 
 user-named URL** — not as a convenience, not behind a flag, not "just for dev".
 Both halves are built: `apps/web` opens a CBZ or a folder of images entirely in the
 browser (unpack, hash, measure, upload), and renders the chapter from its own copy.
-Eight things follow that are easy to misread:
+Nine things follow that are easy to misread:
    - **The page hash is the whole protocol.** Job identity is content-based
      (`chapter_id_for` over the ordered page hashes, `jobs/ids.py`), the cross-user
      prediction cache is keyed by page hash, and an upload's body is re-hashed
@@ -106,16 +106,29 @@ Eight things follow that are easy to misread:
      bytes are already uploaded against this job, so an empty list queues the job
      immediately and a reopened tab can finish an interrupted upload.
    - **The library is client-side, and the CORS proxy is the trap.** A connected
-     folder's catalogue, covers, read state and any future provider credential live
-     in the browser (`svr:library` in IndexedDB), and **no API route takes a source
-     id or a path** — a shelf open sends the same `ChapterMeta` labels any open
-     sends and nothing about the shelf around the chapter, so there is nothing on
-     the server to point at a library with. A Google Drive provider is next, and
-     the first CORS failure will suggest an API route that fetches a user-named
-     file id server-side. That is the
-     same fact pattern as fetching a user-named URL and it must not be built: a
-     provider fetches from the browser with the user's own credentials, or Vanga
-     does not support that source (§5.10, and the library row in §7).
+     folder's catalogue, covers and read state live in the browser (`svr:library`
+     in IndexedDB), a remote provider's credential lives in tab memory only (next
+     bullet), and **no API route takes a source id or a path** — a shelf open
+     sends the same `ChapterMeta` labels any open sends and nothing about the
+     shelf around the chapter, so there is nothing on the server to point at a
+     library with. The first CORS failure on a cloud provider will suggest an API
+     route that fetches a user-named file id server-side. That is the same fact
+     pattern as fetching a user-named URL and it must not be built: a provider
+     fetches from the browser with the user's own credentials, or Vanga does not
+     support that source (§5.10, and the library row in §7).
+   - **The Drive token never leaves the tab.** `lib/library/gdrive-auth.ts` holds
+     the Google access token in a module variable and nothing else — not
+     localStorage, not IndexedDB, not the source record, and never a request to
+     Vanga's own origin. `getAccessToken` is deliberately not re-exported from
+     `lib/library/index.ts`, so the Drive provider is its only caller; keep it
+     that way. Every Drive request goes browser→`googleapis.com`. The scope
+     (`drive.readonly`) and how a folder is named (a pasted link) are two
+     constants awaiting one pre-launch measurement — whether a `drive.file` grant
+     from the Picker recurses into subfolders — so `pickDriveFolder` is a stub on
+     purpose, not an unfinished task to complete. The OAuth client id is a public
+     build-time constant carrying a `REPLACE_ME` placeholder, like the PostHog
+     key; `apps/web` has no env plumbing and does not need any (§5.10, the scope
+     row in §7, `docs/deployment.md`).
 
    See §4.1, §4.5, §4.8, §4.9, §4.10, §5.3, §5.7, §5.9, §5.10, §5.11 and the pivot
    rows in §7 of `docs/webapp-architecture.md`.
