@@ -6,7 +6,7 @@ import { ChapterList } from "@/components/library/chapter-list";
 import { CoverTile } from "@/components/library/cover-tile";
 import { TopBar } from "@/components/library/top-bar";
 import { OpenProgress } from "@/components/open-progress";
-import { useChapterProgress, useLocalSource } from "@/hooks/use-library";
+import { useChapterProgress, useConnectedSource } from "@/hooks/use-library";
 import { useOpenChapter } from "@/hooks/use-open-chapter";
 import {
   compareChapters,
@@ -97,7 +97,7 @@ export function SeriesPage() {
 
   useSeriesMeta(phase, setPhase);
 
-  const source = useLocalSource(phase.kind === "ready" ? phase.record : null);
+  const source = useConnectedSource(phase.kind === "ready" ? phase.record : null);
   const progress = useChapterProgress(
     phase.kind === "ready" ? phase.chapters : NO_CHAPTERS
   );

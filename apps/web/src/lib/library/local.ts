@@ -28,11 +28,10 @@ import { joinPath, normaliseName, splitPath } from "@/lib/library/paths";
 import {
   SourceUnavailableError,
   type ChapterEntry,
-  type LibrarySource,
+  type ConnectedSource,
   type PageEntry,
   type SeriesEntry,
   type SourceCapabilities,
-  type SourceStatus,
 } from "@/lib/library/types";
 
 /** How a local source reads its bytes, stored in the source's config. */
@@ -46,15 +45,12 @@ export interface LocalConfig {
 
 /**
  * A local source, plus the two things only the library screen calls:
- * asking whether the folder still reads, and asking for it back.
- * Deliberately off `LibrarySource` — a remote source reconnects by
- * signing in, which is nothing like this.
+ * asking whether the folder still reads, and asking for it back. Both
+ * come from `ConnectedSource`, which a Drive source answers too — the
+ * shapes match so one Reconnect button serves both, while what they do
+ * stays as different as a directory permission and a Google token.
  */
-export interface LocalSource extends LibrarySource {
-  status(): Promise<SourceStatus>;
-  /** Prompt for the folder again. Must be called from a user gesture. */
-  reconnect(): Promise<SourceStatus>;
-}
+export type LocalSource = ConnectedSource;
 
 const FSA_CAPABILITIES: SourceCapabilities = {
   persistent: true,

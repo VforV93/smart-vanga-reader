@@ -20,13 +20,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   chapterProgress,
   compareChapters,
+  connectedSource,
   listAllChapters,
   listSeries,
   listSources,
-  localSource,
   scanSource,
   type ChapterRow,
-  type LocalSource,
+  type ConnectedSource,
+  type LibrarySource,
   type ProgressMap,
   type ScanSummary,
   type SeriesRow,
@@ -174,17 +175,20 @@ function progressOf(chapters: ChapterRow[]): ProgressMap {
  * A stored source as something readable, kept stable across renders so
  * effects that depend on it don't re-run on every keystroke elsewhere.
  */
-export function useLocalSource(record: SourceRecord | null): LocalSource | null {
-  return useMemo(() => (record ? localSource(record) : null), [record]);
+export function useConnectedSource(
+  record: SourceRecord | null
+): ConnectedSource | null {
+  return useMemo(() => (record ? connectedSource(record) : null), [record]);
 }
 
 /**
- * Whether the folder still reads. Asked on mount rather than assumed,
- * because both ways of losing a folder — a permission that lapsed with
- * the tab, files that were only ever picked for one visit — look exactly
- * like a working source until something tries to read one.
+ * Whether the source still reads. Asked on mount rather than assumed,
+ * because every way of losing one — a permission that lapsed with the
+ * tab, files that were only ever picked for one visit, a Google token
+ * that expired an hour ago — looks exactly like a working source until
+ * something tries to read it.
  */
-export function useSourceStatus(source: LocalSource | null) {
+export function useSourceStatus(source: ConnectedSource | null) {
   const [status, setStatus] = useState<SourceStatus | null>(null);
 
   const refresh = useCallback(async () => {
@@ -225,7 +229,7 @@ export function useScan() {
     };
   }, []);
 
-  const run = useCallback(async (source: LocalSource) => {
+  const run = useCallback(async (source: LibrarySource) => {
     if (live.current) setPhase({ kind: "scanning", done: 0, total: 0 });
     try {
       const summary = await scanSource(source, (done, total) => {
@@ -239,7 +243,7 @@ export function useScan() {
           message:
             err instanceof Error
               ? err.message
-              : "The folder couldn't be read all the way through.",
+              : "That shelf couldn't be read all the way through.",
         });
       }
     }

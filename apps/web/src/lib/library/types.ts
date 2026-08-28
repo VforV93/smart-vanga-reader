@@ -75,6 +75,22 @@ export interface LibrarySource {
  */
 export type SourceStatus = "ready" | "needs-permission" | "disconnected";
 
+/**
+ * A source together with the two questions only the screens that manage
+ * shelves ask: whether it reads right now, and can it please read again.
+ *
+ * Off `LibrarySource` on purpose. What these *do* is provider-shaped and
+ * nothing alike — a folder re-grants a directory permission, a Drive
+ * asks Google for a new token — so the read path takes the narrow
+ * interface above and cannot reach either. What they share is only their
+ * shape, which is enough for one Reconnect button to serve both.
+ */
+export interface ConnectedSource extends LibrarySource {
+  status(): Promise<SourceStatus>;
+  /** Ask for the source back. Must be called from a user gesture. */
+  reconnect(): Promise<SourceStatus>;
+}
+
 /** Reading was attempted on a source that isn't `ready`. */
 export class SourceUnavailableError extends Error {
   constructor(

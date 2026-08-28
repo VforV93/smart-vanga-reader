@@ -15,7 +15,7 @@ import { OpenProgress } from "@/components/open-progress";
 import { Button } from "@/components/ui/button";
 import {
   useChapterProgress,
-  useLocalSource,
+  useConnectedSource,
   useScan,
   useShelf,
   useSourceStatus,
@@ -23,7 +23,7 @@ import {
 } from "@/hooks/use-library";
 import { useOpenChapter } from "@/hooks/use-open-chapter";
 import {
-  localSource,
+  connectedSource,
   seriesTitle,
   type ChapterRow,
   type SeriesRow,
@@ -49,7 +49,7 @@ export function LibraryView() {
 
   const active =
     records?.find((record) => record.id === chosen) ?? records?.[0] ?? null;
-  const source = useLocalSource(active);
+  const source = useConnectedSource(active);
   const { status } = useSourceStatus(source);
   const { phase: shelf, reload: reloadShelf } = useShelf(active);
   const scan = useScan();
@@ -85,7 +85,7 @@ export function LibraryView() {
     async (record: SourceRecord) => {
       setSheetOpen(false);
       setChosen(record.id);
-      await scan.run(localSource(record));
+      await scan.run(connectedSource(record));
       // Both: the source row now carries a new `lastScan`, and the
       // shelf under it has been rewritten. Reloading the sources also
       // re-runs the shelf effect when the scan was for a folder that

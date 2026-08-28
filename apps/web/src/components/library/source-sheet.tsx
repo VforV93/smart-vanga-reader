@@ -1,12 +1,26 @@
-import { FolderPlus, RefreshCw, Trash2, Unplug, X } from "lucide-react";
+import {
+  Cloud,
+  Folder,
+  FolderPlus,
+  RefreshCw,
+  Trash2,
+  Unplug,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
+  connectDriveFolder,
+  connectedSource,
   deleteSource,
+  FOLDER_ACQUISITION,
+  isDriveConfigured,
   localConfig,
-  localSource,
+  parseDriveFolderLink,
   pickDirectory,
+  pickDriveFolder,
   putSource,
   rebindPickedFiles,
   rootNameOf,
@@ -121,14 +135,18 @@ export function SourceSheet({
 
   const reconnect = async (record: SourceRecord) => {
     setProblem(null);
-    if (localConfig(record).tier === "files") {
+    // The one source that can't be re-granted: files borrowed for a
+    // single visit are only ever attached by a fresh pick.
+    if (record.kind === "local" && localConfig(record).tier === "files") {
       openPicker(record);
       return;
     }
-    const status = await localSource(record).reconnect();
+    const status = await connectedSource(record).reconnect();
     if (status !== "ready") {
       setProblem(
-        `${record.label} still can't be read. Your browser has to allow this page to read the folder.`
+        record.kind === "gdrive"
+          ? `${record.label} still can't be read. Google has to let this page read your Drive, and the sign-in didn't finish.`
+          : `${record.label} still can't be read. Your browser has to allow this page to read the folder.`
       );
     }
     await onChanged();
@@ -162,8 +180,9 @@ export function SourceSheet({
               Your folders
             </h2>
             <p className="text-sm text-muted-foreground">
-              Nothing here is uploaded. Vanga reads these folders from this
-              device, and sends only the pages it hasn't panelled before.
+              Nothing here is uploaded to Vanga. Your browser reads these
+              folders itself, from this device or straight from your Drive,
+              and sends only the pages it hasn't panelled before.
             </p>
           </div>
           <button
@@ -207,22 +226,32 @@ export function SourceSheet({
           )}
         </div>
 
-        <div className="space-y-3 border-t border-border/70 p-5">
-          <Button
-            type="button"
-            className="w-full"
-            onClick={() =>
-              supportsDirectoryHandles() ? void connectHandle() : openPicker(null)
-            }
-          >
-            <FolderPlus className="h-4 w-4" />
-            Connect a folder
-          </Button>
-          <p className="text-center text-xs text-muted-foreground/80">
-            {supportsDirectoryHandles()
-              ? "Your browser can remember the folder, so your library will still be here tomorrow."
-              : "This browser can't remember a folder between visits, so you'll pick it again each time you come back."}
-          </p>
+        <div className="space-y-5 border-t border-border/70 p-5">
+          <div className="space-y-3">
+            <Button
+              type="button"
+              className="w-full"
+              onClick={() =>
+                supportsDirectoryHandles() ? void connectHandle() : openPicker(null)
+              }
+            >
+              <FolderPlus className="h-4 w-4" />
+              Connect a folder
+            </Button>
+            <p className="text-center text-xs text-muted-foreground/80">
+              {supportsDirectoryHandles()
+                ? "Your browser can remember the folder, so your library will still be here tomorrow."
+                : "This browser can't remember a folder between visits, so you'll pick it again each time you come back."}
+            </p>
+          </div>
+
+          <ConnectDrive
+            onConnected={async (record) => {
+              await putSource(record);
+              await onChanged();
+              onScan(record);
+            }}
+          />
         </div>
 
         <input
@@ -239,6 +268,166 @@ export function SourceSheet({
         />
       </div>
     </div>
+  );
+}
+
+/**
+ * Connecting a folder that lives in Google Drive.
+ *
+ * The whole exchange is between this browser and Google: the sign-in
+ * popup is Google's, the token it hands back stays in this tab, and
+ * every listing and every page is fetched from googleapis.com by this
+ * page. Vanga's servers are not in that path and are not supposed to be
+ * (§5.10), so the copy says what is actually true rather than the
+ * reassuring version — Google is being asked for read access to your
+ * Drive, and you can take it back without asking us.
+ */
+function ConnectDrive({
+  onConnected,
+}: {
+  onConnected: (record: SourceRecord) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [link, setLink] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Nothing here works until the owner of this deployment pastes their
+  // own OAuth client id into `gdrive-auth.ts`, and a connect button that
+  // ends at Google's `invalid_client` page teaches nobody anything.
+  if (!isDriveConfigured()) {
+    return (
+      <div className="space-y-1.5 rounded-lg border border-dashed border-border/70 p-4 text-center">
+        <p className="text-sm font-medium text-muted-foreground">
+          Drive support needs configuration
+        </p>
+        <p className="text-xs text-muted-foreground/80">
+          This copy of Vanga hasn't been given a Google client id yet.
+          Whoever runs it sets one in{" "}
+          <code className="text-[0.7rem]">lib/library/gdrive-auth.ts</code>.
+        </p>
+      </div>
+    );
+  }
+
+  const connect = async () => {
+    setProblem(null);
+    setBusy(true);
+    try {
+      // Both ways of naming a folder end in the same id. Which one is
+      // offered is the `FOLDER_ACQUISITION` constant and nothing else.
+      const folderId =
+        FOLDER_ACQUISITION === "picker"
+          ? (await pickDriveFolder()).id
+          : parseDriveFolderLink(link);
+      if (!folderId) {
+        setProblem(
+          "That doesn't look like a Drive folder. Open the folder in Drive and copy the address out of your browser's bar."
+        );
+        return;
+      }
+      const record = await connectDriveFolder(folderId);
+      setLink("");
+      setOpen(false);
+      await onConnected(record);
+    } catch (err) {
+      setProblem(
+        err instanceof Error
+          ? err.message
+          : "That folder couldn't be connected."
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <Button
+        type="button"
+        variant="secondary"
+        className="w-full"
+        onClick={() => setOpen(true)}
+      >
+        <Cloud className="h-4 w-4" />
+        Connect Google Drive
+      </Button>
+    );
+  }
+
+  return (
+    <form
+      className="space-y-3 rounded-lg border border-border/70 bg-background/40 p-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void connect();
+      }}
+    >
+      <p className="text-sm font-medium">Connect Google Drive</p>
+
+      {FOLDER_ACQUISITION === "link" && (
+        <>
+          <label
+            className="block text-xs text-muted-foreground"
+            htmlFor="drive-folder-link"
+          >
+            Open the folder in Drive and paste its link.
+          </label>
+          <Input
+            id="drive-folder-link"
+            value={link}
+            autoFocus
+            spellCheck={false}
+            disabled={busy}
+            onChange={(event) => setLink(event.target.value)}
+            placeholder="https://drive.google.com/drive/folders/..."
+          />
+        </>
+      )}
+
+      <p className="text-xs text-muted-foreground/80">
+        You'll sign in to Google next, and whichever account you choose is
+        the one Vanga reads with. It asks for read-only access, uses it
+        from this browser only, and you can take it back whenever you like
+        at{" "}
+        <a
+          href="https://myaccount.google.com/permissions"
+          target="_blank"
+          rel="noreferrer"
+          className="underline underline-offset-2 hover:text-foreground"
+        >
+          myaccount.google.com/permissions
+        </a>
+        .
+      </p>
+
+      {problem && (
+        <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {problem}
+        </p>
+      )}
+
+      <div className="flex gap-2">
+        {/* The sign-in popup has to come from this click: a browser
+            blocks one opened any other way. */}
+        <Button type="submit" size="sm" disabled={busy}>
+          <Cloud className="h-3.5 w-3.5" />
+          {busy ? "Connecting…" : "Sign in and connect"}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            setOpen(false);
+            setProblem(null);
+          }}
+        >
+          Cancel
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -259,17 +448,20 @@ function SourceRow({
   onRemove: () => void;
   onCancelRemove: () => void;
 }) {
-  const persistent = localConfig(record).tier === "fsa";
+  const drive = record.kind === "gdrive";
+  const Glyph = drive ? Cloud : Folder;
   return (
     <div className="space-y-3 rounded-lg border border-border/70 bg-background/40 p-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
-          <p className="truncate text-sm font-medium">{record.label}</p>
-          <p className="text-xs text-muted-foreground">
-            {persistent
-              ? "Your browser will remember this folder."
-              : "You'll re-pick this folder next visit."}
+          <p className="flex items-center gap-2 text-sm font-medium">
+            <Glyph
+              className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+            <span className="truncate">{record.label}</span>
           </p>
+          <p className="text-xs text-muted-foreground">{where(record)}</p>
         </div>
         <StatusChip status={status} />
       </div>
@@ -319,10 +511,27 @@ function SourceRow({
           This forgets the catalogue Vanga built for {record.label}: the
           series, the chapters and their covers. Nothing in the folder
           itself is touched.
+          {drive &&
+            " Google still has the access you granted until you take it back at myaccount.google.com/permissions."}
         </p>
       )}
     </div>
   );
+}
+
+/**
+ * What this browser will still have of a shelf tomorrow. Three answers,
+ * and the Drive one is the only one where what comes back is the shelf
+ * without the permission to read it: the folder id is stored, the Google
+ * token never is.
+ */
+function where(record: SourceRecord): string {
+  if (record.kind === "gdrive") {
+    return "In Google Drive. Vanga remembers the folder, and asks Google for access again each visit.";
+  }
+  return localConfig(record).tier === "fsa"
+    ? "Your browser will remember this folder."
+    : "You'll re-pick this folder next visit.";
 }
 
 export function StatusChip({ status }: { status: SourceStatus | null }) {
@@ -347,10 +556,11 @@ export function StatusChip({ status }: { status: SourceStatus | null }) {
 }
 
 /**
- * Whether each folder can be read right now. Asked once per list rather
- * than per row: the answer for a handle is a permission query, and
- * running one per render would prompt nothing but would still be a
- * round trip per row per keystroke elsewhere in the panel.
+ * Whether each shelf can be read right now. Asked once per list rather
+ * than per row: the answer for a handle is a permission query and the
+ * answer for a Drive is a silent token request, and running either per
+ * render would be a round trip per row per keystroke elsewhere in the
+ * panel.
  */
 function useStatuses(records: SourceRecord[]): Record<string, SourceStatus> {
   const [statuses, setStatuses] = useState<Record<string, SourceStatus>>({});
@@ -359,7 +569,8 @@ function useStatuses(records: SourceRecord[]): Record<string, SourceStatus> {
     let live = true;
     void Promise.all(
       records.map(
-        async (record) => [record.id, await localSource(record).status()] as const
+        async (record) =>
+          [record.id, await connectedSource(record).status()] as const
       )
     ).then((pairs) => {
       if (live) setStatuses(Object.fromEntries(pairs));

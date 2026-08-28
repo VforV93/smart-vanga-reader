@@ -1,18 +1,19 @@
 /**
  * The library: shelves the user connected, and what is on them.
  *
- * Six pieces. `types` says what a source is, `local` is the only
- * provider so far, `db` is the catalogue a scan writes and the screens
- * read, `scan` is the walk that keeps the two in step, `covers` turns a
- * series into the one picture the grid shows for it, and `reading` joins
- * a catalogue row to where the reader got to. `komga` sits under all of
- * it as the rules for reading a folder someone laid out for another
- * comic server.
+ * `types` says what a source is, `local` and `gdrive` are the two
+ * providers that answer it, `db` is the catalogue a scan writes and the
+ * screens read, `scan` is the walk that keeps the two in step, `covers`
+ * turns a series into the one picture the grid shows for it, and
+ * `reading` joins a catalogue row to where the reader got to. `komga`
+ * sits under all of it as the rules for reading a folder someone laid
+ * out for another comic server.
  */
 
+import { gdriveSource } from "@/lib/library/gdrive";
 import { localSource } from "@/lib/library/local";
 import type { SourceRecord } from "@/lib/library/db";
-import type { LibrarySource } from "@/lib/library/types";
+import type { ConnectedSource, LibrarySource } from "@/lib/library/types";
 
 export {
   applyCatalogWrite,
@@ -56,6 +57,21 @@ export {
 } from "@/lib/library/komga";
 
 export {
+  connectDriveFolder,
+  gdriveConfig,
+  gdriveSource,
+  type GDriveConfig,
+} from "@/lib/library/gdrive";
+
+export {
+  DRIVE_NOT_CONFIGURED,
+  FOLDER_ACQUISITION,
+  isDriveConfigured,
+  parseDriveFolderLink,
+  pickDriveFolder,
+} from "@/lib/library/gdrive-auth";
+
+export {
   attachFiles,
   localConfig,
   localSource,
@@ -92,6 +108,7 @@ export {
 export {
   SourceUnavailableError,
   type ChapterEntry,
+  type ConnectedSource,
   type LibrarySource,
   type PageEntry,
   type SeriesEntry,
@@ -103,13 +120,21 @@ export {
  * A stored source row, back as something readable.
  *
  * For the read path, which has a chapter's `sourceId` and wants its
- * bytes and nothing else. Anything that offers to reconnect a folder
- * wants `localSource` instead — reconnecting is provider-shaped, and
- * this deliberately returns the narrow interface.
+ * bytes and nothing else — so it deliberately hands back the narrow
+ * interface, with no way to reach a permission prompt or a sign-in from
+ * a screen that is only trying to open a chapter.
  */
 export function sourceFrom(record: SourceRecord): LibrarySource {
-  if (record.kind !== "local") {
-    throw new Error(`${record.label} is a kind of source this build can't read.`);
-  }
-  return localSource(record);
+  return connectedSource(record);
+}
+
+/**
+ * The same source, for the screens that manage shelves rather than read
+ * them: the folder panel, the shelf header, the series page's Reconnect.
+ * They ask the same two questions of both providers and get provider-
+ * shaped answers — a directory permission for a folder, a Google token
+ * for a Drive.
+ */
+export function connectedSource(record: SourceRecord): ConnectedSource {
+  return record.kind === "gdrive" ? gdriveSource(record) : localSource(record);
 }
