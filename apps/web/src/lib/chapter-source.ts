@@ -16,8 +16,9 @@
  * reader looks them up by the same index.
  */
 
+import type { ByteSource, Bytes } from "@/lib/byte-source";
 import { parseChapterName, parseComicInfo } from "@/lib/chapter-meta";
-import { readZipDirectory, readZipEntry, ZipError, type Bytes } from "@/lib/zip";
+import { readZipDirectory, readZipEntry, ZipError } from "@/lib/zip";
 import type { ChapterMeta } from "@/types/api";
 
 /** The image types the API will serve back. Kept in step with `_ALLOWED_IMAGE_SUFFIXES`. */
@@ -73,28 +74,30 @@ export function isArchive(file: File): boolean {
 /**
  * A file from a folder, with the path it had inside it.
  *
- * The path is carried alongside rather than read off the File because
+ * The path is carried alongside rather than read off the file because
  * `webkitRelativePath` is only populated by the directory input; a
  * folder that arrives by drag-and-drop is walked entry by entry and its
  * paths are built as we go.
  */
 export interface FolderFile {
-  file: File;
+  source: ByteSource;
   path: string;
 }
 
+/** `name` is what to call the chapter: a source has bytes, not a name. */
 export async function readArchive(
-  file: File,
+  source: ByteSource,
+  name: string,
   onProgress: (p: ExtractProgress) => void
 ): Promise<LocalChapter> {
   let entries;
   try {
-    entries = await readZipDirectory(file);
+    entries = await readZipDirectory(source);
   } catch (err) {
     throw new OpenError(
       err instanceof ZipError
         ? err.message
-        : `${file.name} couldn't be opened as an archive.`
+        : `${name} couldn't be opened as an archive.`
     );
   }
 
@@ -105,14 +108,14 @@ export async function readArchive(
     .filter((e) => isPage(e.name) && e.uncompressedSize > 0)
     .sort((a, b) => naturalCompare(a.name, b.name));
   if (images.length === 0) {
-    throw new OpenError(`${file.name} has no images in it.`);
+    throw new OpenError(`${name} has no images in it.`);
   }
 
-  let meta = parsed(file.name);
+  let meta = parsed(name);
   if (info) {
     try {
-      const xml = new TextDecoder().decode(await readZipEntry(file, info));
-      meta = parseComicInfo(xml, file.name) ?? meta;
+      const xml = new TextDecoder().decode(await readZipEntry(source, info));
+      meta = parseComicInfo(xml, name) ?? meta;
     } catch {
       // A ComicInfo we can't read is not a reason to refuse the
       // chapter; the filename parse behind it still stands.
@@ -122,7 +125,7 @@ export async function readArchive(
   const pages = await extract(
     images.map((entry) => ({
       path: entry.name,
-      read: () => readZipEntry(file, entry),
+      read: () => readZipEntry(source, entry),
     })),
     onProgress
   );
@@ -140,7 +143,7 @@ export async function readFolder(
   onProgress: (p: ExtractProgress) => void
 ): Promise<LocalChapter> {
   const images = files
-    .filter((f) => isPage(f.path) && f.file.size > 0)
+    .filter((f) => isPage(f.path) && f.source.size > 0)
     .sort((a, b) => naturalCompare(a.path, b.path));
   if (images.length === 0) {
     throw new OpenError("There are no images in what you opened.");
@@ -151,16 +154,17 @@ export async function readFolder(
   let meta = parsed(name);
   if (info) {
     try {
-      meta = parseComicInfo(await info.file.text(), name) ?? meta;
+      const xml = new TextDecoder().decode(await info.source.bytes());
+      meta = parseComicInfo(xml, name) ?? meta;
     } catch {
       /* see readArchive */
     }
   }
 
   const pages = await extract(
-    images.map(({ file, path }) => ({
+    images.map(({ source, path }) => ({
       path,
-      read: async () => new Uint8Array(await file.arrayBuffer()),
+      read: () => source.bytes(),
     })),
     onProgress
   );

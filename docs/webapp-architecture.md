@@ -1477,8 +1477,12 @@ the chapter is called, and keeping the images somewhere the reader can reach the
 picker or by drop, and both reduce to the same list of pages in reading order
 (`lib/chapter-source.ts`). CBR, PDF and EPUB are refused by name rather than
 half-attempted. There is no zip dependency: `lib/zip.ts` reads the central
-directory at the end of the file and pulls entries out one at a time through
-`Blob.slice`, so a 400 MB archive is never held in memory whole. Two compression
+directory at the end of the file and pulls entries out one at a time through a
+`ByteSource` (`lib/byte-source.ts`, `{size, bytes(start, end)}`), so a 400 MB
+archive is never held in memory whole. The primitive is what a local `Blob` and
+a ranged HTTP fetch have in common, which is how the same reader will serve
+cloud sources; reading one named entry costs four small ranged reads (tail
+scan, central directory, local header, the entry itself). Two compression
 methods cover every comic archive in practice — STORED, and DEFLATE via the
 platform's `DecompressionStream`. ZIP64, encryption and anything else are refused by
 name, on the reasoning that a reader that produces garbage is worse than one that

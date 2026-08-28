@@ -8,9 +8,13 @@
  * inflates for us. Anything else is refused by name rather than
  * silently producing garbage.
  *
- * Entries are read one at a time through `Blob.slice`, so a 400 MB
- * archive never lands in memory whole.
+ * Nothing here reads more than it needs: the archive arrives as a
+ * `ByteSource` and every read is a range over it, so a 400 MB CBZ never
+ * lands in memory whole and one entry can be pulled without touching
+ * the rest.
  */
+
+import type { ByteSource, Bytes } from "@/lib/byte-source";
 
 const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
@@ -27,16 +31,6 @@ const METHOD_DEFLATE = 8;
 
 /** Bit 0 of the general-purpose flags: the entry's data is encrypted. */
 const FLAG_ENCRYPTED = 0x1;
-
-/**
- * Bytes we own outright.
- *
- * TypeScript distinguishes a view over a plain `ArrayBuffer` from one
- * that might be over a `SharedArrayBuffer`, and only the former can be
- * put in a Blob or handed to Web Crypto — which is all this module's
- * output is ever used for.
- */
-export type Bytes = Uint8Array<ArrayBuffer>;
 
 /** An archive we can't read, with a message worth showing the user. */
 export class ZipError extends Error {
@@ -65,9 +59,9 @@ export interface ZipEntry {
  * does with a name is sort by it and look for `ComicInfo.xml` — a
  * mojibaked accent changes neither.
  */
-export async function readZipDirectory(file: Blob): Promise<ZipEntry[]> {
-  const tailLength = Math.min(file.size, MAX_EOCD_SCAN);
-  const tail = new DataView(await file.slice(file.size - tailLength).arrayBuffer());
+export async function readZipDirectory(source: ByteSource): Promise<ZipEntry[]> {
+  const tailLength = Math.min(source.size, MAX_EOCD_SCAN);
+  const tail = view(await source.bytes(source.size - tailLength));
 
   let eocd = -1;
   for (let i = tail.byteLength - 22; i >= 0; i--) {
@@ -93,10 +87,8 @@ export async function readZipDirectory(file: Blob): Promise<ZipEntry[]> {
     );
   }
 
-  const directory = new DataView(
-    await file
-      .slice(directoryOffset, directoryOffset + directorySize)
-      .arrayBuffer()
+  const directory = view(
+    await source.bytes(directoryOffset, directoryOffset + directorySize)
   );
   const names = new TextDecoder("utf-8");
   const entries: ZipEntry[] = [];
@@ -125,13 +117,18 @@ export async function readZipDirectory(file: Blob): Promise<ZipEntry[]> {
 }
 
 /**
- * One entry's bytes.
+ * One entry's bytes, and nothing else's — two ranges, wherever in the
+ * archive the entry sits. Reading a single named entry is a directory
+ * read followed by one of these.
  *
  * The local header has to be read even though the central directory
  * already described the entry: only the local copy says how long its
  * own extra field is, and that is what the data starts after.
  */
-export async function readZipEntry(file: Blob, entry: ZipEntry): Promise<Bytes> {
+export async function readZipEntry(
+  source: ByteSource,
+  entry: ZipEntry
+): Promise<Bytes> {
   if (entry.encrypted) {
     throw new ZipError(`"${entry.name}" is password-protected.`);
   }
@@ -141,8 +138,8 @@ export async function readZipEntry(file: Blob, entry: ZipEntry): Promise<Bytes> 
     );
   }
 
-  const header = new DataView(
-    await file.slice(entry.headerOffset, entry.headerOffset + 30).arrayBuffer()
+  const header = view(
+    await source.bytes(entry.headerOffset, entry.headerOffset + 30)
   );
   if (header.byteLength < 30 || header.getUint32(0, true) !== LFH_SIG) {
     throw new ZipError(`"${entry.name}" is missing from the archive.`);
@@ -152,13 +149,20 @@ export async function readZipEntry(file: Blob, entry: ZipEntry): Promise<Bytes> 
     30 +
     header.getUint16(26, true) +
     header.getUint16(28, true);
-  const raw = file.slice(start, start + entry.compressedSize);
+  const raw = await source.bytes(start, start + entry.compressedSize);
 
   if (entry.method === METHOD_STORED) {
-    return new Uint8Array(await raw.arrayBuffer());
+    return raw;
   }
-  const inflated = raw
+  // A source hands back bytes rather than a Blob, and the one-shot Blob
+  // is the shortest way to a stream over them to inflate through.
+  const inflated = new Blob([raw])
     .stream()
     .pipeThrough(new DecompressionStream("deflate-raw"));
   return new Uint8Array(await new Response(inflated).arrayBuffer());
+}
+
+/** A view over exactly the bytes read, which need not start a buffer. */
+function view(bytes: Bytes): DataView {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }

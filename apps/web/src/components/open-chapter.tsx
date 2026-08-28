@@ -2,6 +2,7 @@ import { FolderOpen, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Card, CardContent } from "@/components/ui/card";
+import { blobSource } from "@/lib/byte-source";
 import { isArchive, type FolderFile } from "@/lib/chapter-source";
 import { cn } from "@/lib/utils";
 import type { ChapterSource } from "@/hooks/use-open-chapter";
@@ -124,7 +125,7 @@ export function OpenChapter({
               kind: "folder",
               label: topFolder(files),
               files: files.map((file) => ({
-                file,
+                source: blobSource(file),
                 path: file.webkitRelativePath || file.name,
               })),
             });
@@ -185,7 +186,7 @@ async function sourceFromDrop(data: DataTransfer): Promise<ChapterSource | null>
     return {
       kind: "folder",
       label: null,
-      files: files.map((file) => ({ file, path: file.name })),
+      files: files.map((file) => ({ source: blobSource(file), path: file.name })),
     };
   }
 
@@ -206,7 +207,7 @@ async function sourceFromDrop(data: DataTransfer): Promise<ChapterSource | null>
   return {
     kind: "folder",
     label: null,
-    files: files.map((file) => ({ file, path: file.name })),
+    files: files.map((file) => ({ source: blobSource(file), path: file.name })),
   };
 }
 
@@ -216,7 +217,8 @@ async function walk(
   out: FolderFile[]
 ): Promise<void> {
   if (entry.isFile) {
-    out.push({ file: await fileOf(entry as FileSystemFileEntry), path: prefix + entry.name });
+    const file = await fileOf(entry as FileSystemFileEntry);
+    out.push({ source: blobSource(file), path: prefix + entry.name });
     return;
   }
   const reader = (entry as FileSystemDirectoryEntry).createReader();

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, submitChapter, uploadPage } from "@/lib/api";
+import { blobSource } from "@/lib/byte-source";
 import { saveChapter } from "@/lib/chapter-store";
 import {
   OpenError,
@@ -67,7 +68,7 @@ export function useOpenChapter() {
         show({ kind: "unpacking", label, done: 0, total: 0 });
         const chapter =
           source.kind === "archive"
-            ? await readArchive(source.file, (p) =>
+            ? await readArchive(blobSource(source.file), source.file.name, (p) =>
                 show({ kind: "unpacking", label, ...p })
               )
             : await readFolder(source.label, source.files, (p) =>
