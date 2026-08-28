@@ -9,6 +9,8 @@ import {
   useRecentChapters,
 } from "@/hooks/use-recent-chapters";
 import { track } from "@/lib/analytics";
+import { getJob } from "@/lib/api";
+import type { JobStatus } from "@/types/api";
 import { loadChapterPages, touchChapter } from "@/lib/chapter-store";
 import type { ReaderProgress } from "@/lib/reader-progress";
 import { onReaderEvent } from "@/lib/tutorial";
@@ -38,6 +40,27 @@ export function ReaderPage() {
   const frame = useRef<HTMLIFrameElement>(null);
   const pages = useLocalPages(jobId ?? null);
   const [missing, setMissing] = useState(false);
+  const [failed, setFailed] = useState<JobStatus | null>(null);
+
+  // Pre-flight: a failed job's manifest route answers 409, which the
+  // iframe can only render as a raw error. The API's own message says
+  // what actually happened and what to do (re-open to rebuild), so ask
+  // once and say that instead. Recents and browser history land here
+  // directly, with none of the shelf's openability checks in front.
+  useEffect(() => {
+    if (!jobId) return;
+    let cancelled = false;
+    getJob(jobId)
+      .then((s) => {
+        if (!cancelled && s.state === "failed") setFailed(s);
+      })
+      .catch(() => {
+        // Unknown job: let the iframe's own 404 handling speak.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId]);
 
   // The reader can't say "this page 404'd" in the manifest — it only
   // finds out when an <img> fails — so it reports it back up here,
@@ -96,6 +119,32 @@ export function ReaderPage() {
   }, [jobId]);
 
   if (!jobId) return null;
+
+  if (failed) {
+    return (
+      <div className="fixed inset-x-0 top-0 grid h-dvh place-items-center bg-background px-6">
+        <div className="max-w-sm space-y-3 text-center">
+          <h2 className="text-base font-semibold">
+            This chapter needs to be opened again
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {failed.error?.message ??
+              "Processing stopped before this chapter finished."}{" "}
+            Everything already panelled is kept, so it picks up where it
+            stopped.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate("/")}
+            className="inline-flex items-center gap-2 rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium transition-colors hover:border-primary/50 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to your shelf
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // Nothing is mounted until the lookup answers: the reader is told at
   // boot whether to expect local pages, and it can only be told once.

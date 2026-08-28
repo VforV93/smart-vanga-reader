@@ -122,7 +122,15 @@ export async function uploadPage(
  * batching: the reader fills in the remaining pages by itself.
  */
 export function isOpenable(status: JobStatus): boolean {
-  return status.state === "ready" || (status.batches?.current ?? 0) > 0;
+  // The state check matters: a failed job keeps the batches it
+  // published before dying (abandoned mid-detection is the common
+  // case), so counting batches alone would send the reader to a
+  // manifest route that answers 409 for failed jobs. A failed chapter
+  // is re-opened by resubmitting, never by navigating to it.
+  return (
+    status.state === "ready" ||
+    (status.state === "detecting" && (status.batches?.current ?? 0) > 0)
+  );
 }
 
 export async function getJob(jobId: string): Promise<JobStatus> {
