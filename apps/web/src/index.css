@@ -133,10 +133,37 @@
     width: 6rem;
     height: 6rem;
   }
-  /* The home-page logo: same living mask, sized like the old <img>. */
+  /* The home-page logo: same living mask, sized like the old <img>.
+     Smaller on a phone, where the 9rem version pushed the two ways into
+     a chapter off the bottom of the screen. */
   .tour-mask--brand {
     width: 9rem;
     height: 9rem;
+  }
+  @media (max-width: 640px) {
+    .tour-mask--brand {
+      width: 7rem;
+      height: 7rem;
+    }
+  }
+  /*
+   * The library's top bar. Same mask, logo-sized, and deliberately not
+   * floating: the shelf is what someone came to look at, and a bobbing
+   * mascot in a bar that stays on screen while they scroll would be the
+   * one thing moving on the page. It still watches the pointer and it
+   * still talks, which is the part that makes it a character.
+   */
+  .tour-mask--nav {
+    width: 2.25rem;
+    height: 2.25rem;
+    animation: none;
+    filter: drop-shadow(0 3px 6px hsl(240 8% 4% / 0.6))
+      drop-shadow(0 0 12px hsl(var(--primary) / 0.22));
+    transition: filter 200ms;
+  }
+  .tour-mask--nav:hover {
+    filter: drop-shadow(0 3px 6px hsl(240 8% 4% / 0.6))
+      drop-shadow(0 0 14px hsl(var(--primary) / 0.5));
   }
   .greeting-balloon {
     padding: 1.1rem 1.3rem;
@@ -224,6 +251,15 @@
   .tour-balloon-tail--top .tail-dot--lg { bottom: 0.1rem; left: 1.1rem; }
   .tour-balloon-tail--top .tail-dot--md { bottom: 1.5rem; left: 1.4rem; }
   .tour-balloon-tail--top .tail-dot--sm { bottom: 2.6rem; left: 1.6rem; }
+  /* For a balloon hanging below a speaker that is up and to its left —
+     the top bar's mask. Mirror of --bottom-left. */
+  .tour-balloon-tail--top-left {
+    top: -3.3rem;
+    left: 0.9rem;
+  }
+  .tour-balloon-tail--top-left .tail-dot--lg { bottom: 0.1rem; left: 1.7rem; }
+  .tour-balloon-tail--top-left .tail-dot--md { bottom: 1.5rem; left: 0.9rem; }
+  .tour-balloon-tail--top-left .tail-dot--sm { bottom: 2.6rem; left: 0.2rem; }
   .tour-balloon-tail--left {
     left: -3.3rem;
     top: 1rem;
@@ -413,6 +449,46 @@
       8px 0 0 -1.5px hsl(40 12% 55% / 0.3),
       0 22px 38px -18px hsl(240 30% 1%),
       0 0 0 1px hsl(var(--primary) / 0.55);
+  }
+
+  /*
+   * The same book at thumbnail size, for the home page's invitation to
+   * the shelf. Everything that is measured in pixels has to come down
+   * with it: page edges built for a 180px cover turn a 22px book into
+   * three white stripes, and the fold would swallow half of it.
+   * Ordered after the hover rule above so it can answer it.
+   */
+  .shelf-tile--mini {
+    border-radius: 0.1rem 0.3rem 0.3rem 0.1rem;
+    box-shadow:
+      1px 0 0 -0.25px hsl(40 20% 88% / 0.45),
+      2.5px 0 0 -0.75px hsl(40 12% 70% / 0.3),
+      4px 0 0 -1.25px hsl(40 10% 52% / 0.18),
+      0 6px 14px -8px hsl(240 30% 1% / 0.95);
+  }
+  .shelf-tile--mini::before {
+    width: 4px;
+  }
+  /* Tint without the halftone. The dots are printed at 7px, which on a
+     22px book is five columns of them: at that scale the texture stops
+     reading as paper and starts reading as a perforated rectangle. */
+  .shelf-tile--mini.shelf-blank {
+    background-image: linear-gradient(
+      155deg,
+      hsl(var(--tint) 34% 26%),
+      hsl(var(--tint) 22% 13%) 55%,
+      hsl(240 6% 9%)
+    );
+    background-size: 100% 100%;
+  }
+  .shelf-link:hover .shelf-tile--mini,
+  .shelf-link:focus-within .shelf-tile--mini {
+    box-shadow:
+      1px 0 0 -0.25px hsl(40 25% 92% / 0.6),
+      3px 0 0 -0.75px hsl(40 15% 74% / 0.42),
+      5px 0 0 -1.25px hsl(40 12% 55% / 0.28),
+      0 10px 18px -10px hsl(240 30% 1%),
+      0 0 0 1px hsl(var(--primary) / 0.45);
   }
 
   /*

@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 import { GreetingMask } from "@/components/greeting-mask";
 import { HelpPanel } from "@/components/help-panel";
+import { LibraryInvite } from "@/components/library-invite";
 import { LibraryView } from "@/components/library/library-view";
 import { OpenFlow } from "@/components/open-flow";
 import { RecentChapters } from "@/components/recent-chapters";
@@ -37,16 +38,23 @@ function FirstRun() {
     <div className="flex min-h-full flex-col">
       <HelpPanel onReplayTour={() => setTourActive(true)} />
       {tourActive && <HomeTour onClose={() => setTourActive(false)} />}
-      <main className="grid flex-1 place-items-center px-4 py-8">
+      <main className="grid flex-1 place-items-center px-4 py-6 sm:py-8">
         {/* min-w-0: as a grid item this div defaults to min-width:auto,
             so one unwrappable line deep in the recent-chapters list
             (truncated text is nowrap, and nowrap reports its full width
             during intrinsic sizing) would widen the whole page past a
             phone screen instead of truncating. */}
-        <div className="w-full min-w-0 max-w-2xl space-y-8">
+        <div className="w-full min-w-0 max-w-2xl space-y-6 sm:space-y-8">
           <Brand tourActive={tourActive} />
           <Hero />
-          <OpenFlow variant="card" />
+          {/* The two ways to get a chapter on screen, in the order they
+              are usually wanted: one file right now, or the whole
+              collection once and for good. Tight together, because they
+              are alternatives to each other rather than two sections. */}
+          <div className="space-y-3">
+            <OpenFlow variant="card" />
+            <LibraryInvite />
+          </div>
           <RecentChapters />
         </div>
       </main>
@@ -128,11 +136,14 @@ function MangaArrow() {
 }
 
 /**
- * Two ways out of a page with no library on it. The demo chapter is the
- * one thing here that needs no file of your own, so the way to it stays
- * reachable after the first-visit tour has been seen and dismissed —
- * and connecting a folder is the only route to the shelf that replaces
- * this page, so it can't live only on the page it leads to.
+ * The demo chapter: the one thing here that needs no file of your own,
+ * so the way to it stays reachable after the first-visit tour has been
+ * seen and dismissed.
+ *
+ * The way to the library used to sit beside it. It was a footer line
+ * because the shelf was new and the picker was the page; it turned out
+ * to be the thing people with a collection wanted first, and nobody
+ * read it down here. It is `LibraryInvite` now, in the column above.
  */
 function Footer() {
   const navigate = useNavigate();
@@ -145,9 +156,6 @@ function Footer() {
       >
         No file to hand? See how the reader works →
       </button>
-      <Link to="/library" className="transition-colors hover:text-primary">
-        Got a folder of comics? Make it a library →
-      </Link>
     </footer>
   );
 }

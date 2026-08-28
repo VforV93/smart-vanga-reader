@@ -4,11 +4,20 @@ import { SpeechBalloon } from "@/components/tutorial/balloon";
 import { TutorialMask } from "@/components/tutorial/mask";
 
 /**
- * The home-page logo as a living mascot: the same 3D pointer-tracking
- * mask as the tour, and it talks. Clicking it answers with a random
- * greeting in a thought-cloud; on landing (when the tour isn't running,
- * i.e. returning visitors) it greets on its own after a 1-5 s beat.
- * Greetings fade out on their own so the hero never stays covered.
+ * The logo as a living mascot: the same 3D pointer-tracking mask as the
+ * tour, and it talks. Clicking it answers with a random greeting in a
+ * thought-cloud; on landing (when the tour isn't running, i.e. returning
+ * visitors) it greets on its own after a 1-5 s beat. Greetings fade out
+ * on their own so the page never stays covered.
+ *
+ * Two mountings. On the first-run home it is the hero logo and the
+ * balloon opens diagonally above it, into the empty space up there. In
+ * the library's top bar it is small, pinned at the left edge, and the
+ * balloon opens below-right — the only free direction from a sticky bar
+ * at the top of the screen. There it also greets only once per visit
+ * rather than on every mount: the bar is on every library screen, and a
+ * mascot that says hello each time you walk back to your shelf stops
+ * being a greeting and becomes a notification.
  */
 
 const GREETINGS = [
@@ -27,7 +36,7 @@ const GREETINGS = [
   "Tsundere mode: it's not like I waited for you.",
   "Another day, another dramatic page turn.",
   "My fortune: big reveal in three panels.",
-  "You bring honor to this home page.",
+  "You bring honor to this humble page.",
   "I polished the panels just for you.",
   "Sound effect: DOOM. Just kidding. Hi.",
   "The prophecy said you'd click me.",
@@ -74,9 +83,25 @@ function pickGreeting(): string {
 
 const GREETING_VISIBLE_MS = 7000;
 
-export function GreetingMask({ enabled }: { enabled: boolean }) {
-  // `id` changes on every roll so an identical line still re-types; the
-  // balloon opens diagonally below the mask, on a random side each time.
+/** Set by the first mask to speak in this page's lifetime. */
+let greetedThisVisit = false;
+
+export function GreetingMask({
+  enabled,
+  size = "tour-mask--brand",
+  placement = "above",
+  autoGreet = "every-mount",
+}: {
+  enabled: boolean;
+  /** Size class for the mask itself — see `.tour-mask--*` in index.css. */
+  size?: string;
+  /** Which way the balloon opens out of the mask. */
+  placement?: "above" | "below";
+  autoGreet?: "every-mount" | "once-per-visit";
+}) {
+  // `id` changes on every roll so an identical line still re-types.
+  // `side` is which way a hero-sized balloon leans, rolled per greeting;
+  // the small one under a top bar has only one way to go and ignores it.
   const [greeting, setGreeting] = useState<{
     text: string;
     id: number;
@@ -101,6 +126,7 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
 
   const greet = useCallback(() => {
     greeted.current = true;
+    greetedThisVisit = true;
     setGreeting({
       text: pickGreeting(),
       id: Date.now(),
@@ -115,11 +141,12 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
       setGreeting(null);
       return;
     }
+    if (autoGreet === "once-per-visit" && greetedThisVisit) return;
     const t = window.setTimeout(() => {
       if (!greeted.current) greet();
     }, 1000 + Math.random() * 4000);
     return () => window.clearTimeout(t);
-  }, [enabled, greet]);
+  }, [enabled, greet, autoGreet]);
 
   useEffect(() => {
     if (!greeting) return;
@@ -130,6 +157,8 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
     return () => window.clearTimeout(t);
   }, [greeting]);
 
+  const below = placement === "below";
+
   return (
     <div className="relative">
       <button
@@ -138,28 +167,40 @@ export function GreetingMask({ enabled }: { enabled: boolean }) {
         aria-label="Say hello to the mask"
         className="block cursor-pointer focus-visible:outline-none"
       >
-        <TutorialMask className="tour-mask--brand" speaking={speaking} />
+        <TutorialMask className={size} speaking={speaking} />
       </button>
       {greeting && (
-        // Floats diagonally ABOVE the mask, thought-bubble style — the
-        // space up there is empty, so it never covers the wordmark or
-        // the hero line below. z-10 on purpose: below the help panel's
-        // z-20 overlay, above the unpositioned hero content below. The
-        // min() cap keeps the off-center balloon on-screen on phones.
-        // Click-through: it's decoration, and on phones it can drift
-        // over the help "?" button, which must stay tappable.
+        // Above: floats diagonally out of the mask, thought-bubble style
+        // — the space up there is empty, so it never covers the wordmark
+        // or the hero line below. Below: down and to the right, because
+        // the mask that opens this way is pinned to the top-left corner
+        // and every other direction is off-screen.
+        //
+        // z-10 on purpose: below the help panel's z-20 overlay, above
+        // the unpositioned content next to it. The min() cap keeps the
+        // off-center balloon on-screen on phones. Click-through: it's
+        // decoration, and it drifts over things that must stay tappable
+        // (the help "?" button, the shelf underneath it).
         <div
           ref={bubbleRef}
           className={
-            greeting.side === "right"
-              ? "pointer-events-none absolute bottom-[78%] left-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:left-[90%]"
-              : "pointer-events-none absolute bottom-[78%] right-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:right-[90%]"
+            below
+              ? "pointer-events-none absolute left-[40%] top-[165%] z-10 w-max max-w-[min(12rem,52vw)]"
+              : greeting.side === "right"
+                ? "pointer-events-none absolute bottom-[78%] left-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:left-[90%]"
+                : "pointer-events-none absolute bottom-[78%] right-[65%] z-10 w-max max-w-[min(13rem,40vw)] sm:right-[90%]"
           }
         >
           <SpeechBalloon
             key={greeting.id}
             text={greeting.text}
-            tail={greeting.side === "right" ? "bottom-left" : "bottom-right"}
+            tail={
+              below
+                ? "top-left"
+                : greeting.side === "right"
+                  ? "bottom-left"
+                  : "bottom-right"
+            }
             className="greeting-balloon"
             onSpeakingChange={setSpeaking}
           />
