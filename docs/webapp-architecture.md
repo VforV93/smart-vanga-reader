@@ -1690,30 +1690,76 @@ costing a copy of the shelf's shape, a second structure to keep in step with the
 catalogue, and a class of bug where a file moved in Drive resolves to a stale id. A
 walk that is always right beats a cache that is usually right and saves one request.
 
-*The scope, and the experiment that may change it.* What ships is
-`drive.readonly` plus a folder link the user pastes. The scope is broad, and it is
-not the one to launch with: it is the only scope under which a folder id typed into
-a box can be listed at all, and listing a folder recursively is the whole feature.
-The candidate replacement is `drive.file` plus Google's Picker, which grants access
-only to what the user picked and skips Google's verification review for restricted
-scopes. The unknown is whether picking a *folder* extends that grant to everything
-underneath it, subfolders included. That decides whether a library is one pick or
-one pick per series, and it has to be measured before launch rather than reasoned
-about. Both answers are therefore constants rather than branches — `GDRIVE_SCOPE`
-and `FOLDER_ACQUISITION` — so the experiment's outcome is a two-line change:
-narrowing the scope narrows the consent screen, flipping the acquisition swaps the
-paste-a-link form for the Picker. `pickDriveFolder` is a stub that says so, on
-purpose: building it before knowing whether its grant recurses would be building
-the thing the experiment might rule out.
+*The scope, and how a folder is pointed at.* What ships is `drive.file` plus
+Google's Picker. `drive.file` is a **non-sensitive** scope: it grants access to
+nothing but what the user picked through the Picker, so a user hands Vanga one
+folder rather than their whole Drive, and a public launch needs no verification
+review from Google at all. `pickDriveFolder` opens a `DocsView(ViewId.FOLDERS)`
+with folder selection enabled, in a `PickerBuilder` carrying the token, the Picker
+developer key and the app id; it resolves to `{id, name}`, or to `null` when the
+user closed the chooser, which is an answer rather than a failure. It takes the
+interactive token *before* loading the Picker script, because asking Google for a
+token is the step that opens a popup and it stands the best chance while the click
+is still fresh — the Picker itself is an overlay, so the load in front of it costs
+only time. The same transient-activation caveat applies as everywhere else in that
+file: a browser that has forgotten the gesture blocks the popup, and the user sees
+the failure and clicks again.
 
-*The client id is a build-time constant, and a placeholder.* `GDRIVE_CLIENT_ID`
-sits in the source beside the PostHog key (`lib/analytics.ts`) rather than in an
-env var, for the same
-reason — a browser OAuth client id is a public value that ships in the bundle
-anyway, so the indirection buys nothing, and `apps/web` has no env plumbing to put
-it in. Until someone pastes theirs in, `isDriveConfigured()` is false and the
-connect flow says "Drive support needs configuration" rather than letting Google
-answer a paste-a-link form with `invalid_client`. Setting one up is in
+All of that rested on one thing that had to be measured rather than reasoned about:
+whether picking a *folder* under `drive.file` extends the grant to everything
+underneath it, subfolders included. It does. Measured **2026-08-30** with a
+throwaway harness that signed in under `drive.file`, picked a folder through a
+Picker carrying `setAppId`, then listed the picked folder's children, listed a
+*subfolder's* children, and made a ranged `alt=media` read (`Range: bytes=0-99`) of
+a file two levels down — rows, rows, and a `206`. The middle two are the
+load-bearing ones. A Vanga library is Series/Chapter, two levels deep, so **one
+pick is one library**, not one pick per series. The harness was deliberately
+never committed.
+
+The grant is registered with Google against the app rather than against the token,
+so it outlives the tab that made it: a folder picked in one session is still
+readable by the next session's token. That is why reconnect did not have to change
+shape — a Drive source that has lost its token needs a re-sign-in, never a re-pick,
+and the stored folder id keeps working.
+
+*What this replaced, and what can restore it.* Until 2026-08-30 the answer was
+`drive.readonly` plus a folder link the user pastes, and that was the right answer
+while the recursion question was open: `drive.readonly` is the only combination
+under which a folder id merely *typed* into a box can be listed at all, and listing
+a folder recursively is the whole feature. What retired it is the measurement above,
+not a change of mind — `drive.readonly` can read every file in the Drive, and being
+a restricted scope it would have meant Google's verification review including a
+security assessment. Both answers stayed constants rather than branches
+(`GDRIVE_SCOPE`, `FOLDER_ACQUISITION`) precisely so the flip would be small, and
+they remain the way back: `parseDriveFolderLink` and the paste-a-link form in
+`source-sheet.tsx` are both still there, dead while `FOLDER_ACQUISITION` is
+`"picker"`, kept because a parser is the tedious half of that path and Google's
+Picker behaviour is not ours to guarantee.
+
+*What the connect card may claim.* Under `drive.file` the true statement is a
+*scope* claim, not a permission one: Vanga can see the folder you picked and
+nothing else in the Drive. The copy deliberately does not say "read-only", which
+is what it said under `drive.readonly`, because `drive.file` is a read-write scope
+that happens to be pointed at one folder — a promise the scope does not make is not
+ours to make. What it says instead is that whichever account is chosen is the one
+Vanga reads with, that Google shows the user their own Drive to choose one folder
+from, that the folder is all Vanga is given, that Vanga reads it from this browser
+only, and where to take the access back.
+
+*Three build-time constants, all public.* `GDRIVE_CLIENT_ID`, `GDRIVE_API_KEY` (the
+Picker developer key) and `GDRIVE_APP_ID` (the Cloud project number) sit in the
+source beside the PostHog key (`lib/analytics.ts`) rather than in env vars, for the
+same reason — a browser OAuth client id is a public value that ships in the bundle
+anyway, an API key with no secret in it is the kind of value protected by
+restricting where it may be spent rather than by being hidden, and a project number
+is not a credential at all, so the indirection
+buys nothing and `apps/web` has no env plumbing to put it in. `GDRIVE_APP_ID` is the
+load-bearing odd one: it is what makes a Picker grant register against *this* app,
+and a Picker built without it opens, picks, and grants nothing, which then looks
+like a scope problem rather than a missing line. `isDriveConfigured()` therefore
+checks all three for a `REPLACE_ME` prefix, and a fork that has filled in only some
+of them gets "Drive support needs configuration" rather than an `invalid_client`
+page or a chooser that silently grants nothing. Setting the three up is in
 `docs/deployment.md`.
 
 **Following someone else's conventions.** The scan invents no layout
@@ -2037,7 +2083,7 @@ Locked-in answers to the questions raised during design. Recorded here so this d
 | — | Where a page's *bytes* live (**2026-08-27**) | **With the client, and transiently in `uploads/`.** The server keeps no copy of a page image past the job that needed it: `uploads/{id}/` is deleted on `ready` and on a verdict, and nothing re-publishes the bytes under `jobs/{id}/pages/` (§4.8). Predictions are the opposite and are shared across users forever, because coordinates are geometry *about* a page rather than a copy of it (§4.9). This splits what the pre-pivot design treated as one artifact, and the split is the whole reason a cross-user cache is defensible at all. **"With the client" now has an address:** IndexedDB, ten chapters, least-recently-opened evicted (§5.9). For a page the cache already answered, the server never receives the bytes at all, so that copy is the only one in existence — which makes a chapter's readability a property of the device it was opened on, and makes a shared `/read/:jobId` link a link to geometry without pictures (§5.7). |
 | — | Where a library lives (**2026-08-28**) | **Entirely in the browser, and it must stay there.** Connecting a folder gives the browser a shelf; it gives the server nothing. The catalogue, the covers and the read state are in IndexedDB and localStorage, and a remote provider's credential is in tab memory and nowhere at all; a submission carries the same chapter labels any other open carries and nothing about the shelf around it, and no API route takes a source id or a path (§5.10, §5.11). This is the pivot row above applied one level further out: the reason the server may not hold the shape of a library is the same reason it may not fetch a chapter. The consequence to plan around is that the **cloud-CORS proxy is forbidden** — when a remote provider cannot be reached from the browser, the answer is that Vanga does not support that source, not that the API fetches it (§5.10). **Held under the first cloud provider (2026-08-28):** Google Drive shipped needing no exception, because `googleapis.com` serves CORS and `Range` on `files.get` is the same ranged read a `Blob` answers. Where the rule now bites is the credential rather than the bytes: the Drive access token lives in one module's memory, is never persisted, and never leaves the tab. |
 | — | What identifies a chapter on a shelf (**2026-08-28**) | **`(sourceId, path)`. The job id is discovered, not identity.** A catalogue row remembers which job its bytes were panelled under, cleared when size or mtime change and overwritten by the hashes on the next open, so the id is an optimisation over the truth rather than the truth. Two rows may share one job id and are still two chapters. The alternative — keying the shelf by content hash — would have had to hash every file on every scan, which is the cost the catalogue exists to avoid, and would have merged duplicates the user can see in their own folders (§5.11). |
-| — | How much of a Drive to ask for (**2026-08-28**) | **`drive.readonly` and a pasted folder link, as two constants and an unfinished experiment — not as a launch answer.** `drive.readonly` can read every file in the Drive, which is far more than a comic shelf needs, and it is a restricted scope, so shipping publicly under it means Google's verification review. It is nonetheless what works today: it is the only scope under which a folder id typed into a box can be listed at all, and listing a folder recursively is the whole feature. The candidate replacement is `drive.file` plus the Picker, which grants access only to what the user picked and skips the review. The open question is whether picking a *folder* extends that grant to its subfolders — that decides whether a library is one pick or one pick per series, and it is a thing to measure, not to reason about. So both answers are constants (`GDRIVE_SCOPE`, `FOLDER_ACQUISITION`) rather than branches, and the Picker path is a deliberate stub: building it before knowing whether its grant recurses would be building what the experiment might rule out. **Do the experiment before the app leaves testing mode** (§5.10, `docs/deployment.md`). |
+| — | How much of a Drive to ask for (**2026-08-30**, amending 2026-08-28) | **`drive.file` and Google's Picker: one pick is one library, and no verification review.** `drive.file` is non-sensitive and grants access to nothing but what the user picked, so a user hands over one folder rather than their whole Drive and Vanga can launch publicly with no review from Google. **What this reversed, and why it was right at the time:** on 2026-08-28 the recorded answer was `drive.readonly` plus a pasted folder link, chosen because it is the only combination that can list a folder whose id was merely *typed* at it, and listing a folder recursively is the whole feature — the Picker path was left a deliberate stub because building it before knowing whether its grant recurses would have been building what the experiment might rule out. That reasoning still holds for any acquisition path without a Picker, which is why `parseDriveFolderLink` and the paste form are kept: the two constants (`GDRIVE_SCOPE`, `FOLDER_ACQUISITION`) stayed constants rather than branches so the flip would be small, and they are still the way back. **What retired it** is the measurement, done 2026-08-30: under `drive.file`, picking a folder through a Picker carrying `setAppId` granted access to the picked folder's children, to a *subfolder's* children, and to a ranged `alt=media` read of a file two levels down (`206`). A library is Series/Chapter, two levels, so one pick covers it. The cost of *not* flipping would have been a CASA security assessment for a restricted scope, or Drive staying a testing-mode feature for listed accounts (§5.10, `docs/deployment.md`). |
 | — | Resume: one path or two (**2026-08-27**) | **One.** A continuation runs the same assembly a fresh job runs; `_restore_scratch` is deleted. Two paths were correct while a continuation's inputs (`jobs/{id}/pages/`, `jobs/{id}/preds/`) lived somewhere a fresh job never looked. Mirroring every prediction into the cache as its batch completes removed that difference, and a single path cannot drift from itself (§4.5, §4.17). Pre-pivot chapters keep a narrow second path, `_restore_legacy_chapter`, because the cache is keyed by content hash and nothing ever hashed their pages. |
 
 ---

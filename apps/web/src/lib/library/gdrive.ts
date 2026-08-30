@@ -127,9 +127,10 @@ export function driveApi(token: TokenGetter): DriveApi {
       let page: string | undefined;
       do {
         const url = new URL(FILES);
-        // A Drive id is `[A-Za-z0-9_-]` and nothing else (the connect
-        // flow refuses anything that isn't), so it can go into the
-        // query unescaped without the quoting question arising.
+        // A Drive id is `[A-Za-z0-9_-]` and nothing else — every id here
+        // came from Google, either from the Picker or from a listing —
+        // so it can go into the query unescaped without the quoting
+        // question arising.
         url.searchParams.set("q", `'${folderId}' in parents and trashed=false`);
         url.searchParams.set(
           "fields",
@@ -572,21 +573,27 @@ function folderChapterStats(
 /* ------------------------------------------------------------------ */
 
 /**
- * Turn a folder id the user pasted into a shelf.
+ * Turn a folder id the user chose into a shelf.
  *
- * Called straight from the click that submits the form, because the
+ * Called straight from the click that starts the connect, because the
  * token this asks for is the interactive one and a browser only opens
- * that popup from a gesture. Drive is asked what the folder is called,
- * which does two things at once: it gives the shelf a real name instead
- * of an id, and it fails here — before a source record exists — if the
- * id isn't a folder or isn't one this account can see.
+ * that popup from a gesture. On the Picker path the token is already in
+ * hand by the time this runs, so the request is answered from memory.
+ *
+ * Drive is then asked what the folder is called, which does two things
+ * at once: it gives the shelf a real name instead of an id, and it fails
+ * here — before a source record exists — if the folder isn't one this
+ * grant can see. That second half is worth the request even on the
+ * Picker path, where the name is already known: it is the check that the
+ * pick actually registered as a `drive.file` grant, rather than leaving
+ * a shelf that only fails on its first scan.
  */
 export async function connectDriveFolder(folderId: string): Promise<SourceRecord> {
   await getAccessToken({ interactive: true });
   const entry = await driveApi(driveToken).entry(folderId);
   if (!entry.folder) {
     throw new Error(
-      "That link points at a file, not a folder. Open the folder in Drive and copy the link from there."
+      "That's a file, not a folder. Vanga needs the folder your series sit in."
     );
   }
   return {

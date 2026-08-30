@@ -19,52 +19,69 @@
  */
 
 /**
- * The OAuth client this build asks Google for tokens with.
+ * The three Google values this build is compiled with.
  *
- * ==================================================================
- *  THIS IS A PLACEHOLDER. Vanga's owner has to paste their own client
- *  id here before Drive works at all — see `isDriveConfigured`, which
- *  makes the connect flow say so rather than letting Google answer a
- *  paste-a-link form with `invalid_client`.
- * ==================================================================
+ * All three are public. A browser OAuth client id is in the page of
+ * every site that uses one; a Picker developer key is an API key with no
+ * secret in it — the kind of value protected by restricting where it may
+ * be spent (an HTTP-referrer restriction in the Cloud console is worth
+ * setting) rather than by being hidden; a project number is not a
+ * credential at all. So they sit in the source
+ * beside the PostHog key (`lib/analytics.ts`) rather than in env vars,
+ * for the same reason — a build-time constant that ships to the browser
+ * anyway gains nothing from the indirection, and `apps/web` has no env
+ * plumbing to gain it with.
  *
- * A browser OAuth client id is a public value: it is in the page of
- * every site that uses one, and Google's own docs treat it as such. So
- * it sits in the source beside the PostHog key (`lib/analytics.ts`)
- * rather than in an env var, for the same reason — a build-time constant
- * that ships to the browser anyway gains nothing from the indirection.
+ * A fork replaces all three with its own, from its own Google Cloud
+ * project, and `isDriveConfigured` is what makes a build that hasn't say
+ * so in a sentence rather than letting Google answer with
+ * `invalid_client`. See `docs/deployment.md`.
+ *
+ * `GDRIVE_APP_ID` is the load-bearing odd one: it is the project number,
+ * and it is what makes a Picker grant register against *this* app. A
+ * Picker built without it opens and picks and grants nothing, which then
+ * looks like a scope problem rather than a missing line.
  */
-const GDRIVE_CLIENT_ID = "REPLACE_ME.apps.googleusercontent.com";
+const GDRIVE_CLIENT_ID = "664397257227-psm6eiim7sep4qh4dqlnajb50hu94odv.apps.googleusercontent.com";
+
+const GDRIVE_API_KEY = "AIzaSyBPp2YdJYhKurJKzUqUz5SMbvzWUtNQyHw";
+
+const GDRIVE_APP_ID = "664397257227";
 
 /**
  * How much of someone's Drive this asks for, and how they point at a
- * folder. The two go together and both are still open questions.
+ * folder. The two go together, and as of 2026-08-30 they are answered.
  *
- * What ships today: `drive.readonly` plus a folder link the user pastes.
- * The scope is broad — it can read every file in the Drive — but it is
- * the only scope under which a folder id typed into a box can be listed
- * at all, and listing a folder recursively is the whole feature.
+ * What ships: `drive.file` plus Google's Picker. `drive.file` is a
+ * non-sensitive scope that grants access only to what the user picked,
+ * so a public launch needs no verification review from Google, and a
+ * user grants Vanga one folder rather than their whole Drive.
  *
- * What may replace it: `drive.file` plus Google's Picker. `drive.file`
- * grants access only to files the user chose through the Picker, which
- * is far less to ask for and skips Google's verification review. The
- * unknown is whether picking a *folder* extends that grant to everything
- * underneath it, including subfolders — the answer decides whether a
- * library is one pick or one pick per series, and it has to be measured
- * before launch rather than reasoned about.
+ * That rested on one thing that had to be measured rather than reasoned
+ * about: whether picking a *folder* extends the grant to everything
+ * underneath it. It does. The experiment signed in under `drive.file`,
+ * picked a folder through the Picker, listed the folder's children,
+ * listed a *subfolder's* children, and made a ranged `alt=media` read of
+ * a file two levels down — the last two are the load-bearing ones, and
+ * they returned rows and a 206. A Vanga library is Series/Chapter, two
+ * levels deep, so one pick is one library.
  *
- * Both are constants rather than branches so the experiment's outcome is
- * a two-line change: flip `FOLDER_ACQUISITION` and the connect flow
- * swaps the paste-a-link form for the Picker, flip `GDRIVE_SCOPE` and
- * the consent screen narrows. The Picker path is a stub today, on
- * purpose — building it before knowing whether its grant recurses would
- * be building the thing the experiment might rule out.
+ * What it replaced, and what these constants can restore: `drive.readonly`
+ * plus a folder link the user pastes. That was right while the recursion
+ * question was open — it is the only combination that can list a folder
+ * whose id was merely typed at it — but the scope can read every file in
+ * the Drive and is restricted, so shipping under it meant Google's
+ * review. Both answers stayed constants rather than branches precisely
+ * so this flip would be small, and the way back is the same two lines:
+ * `parseDriveFolderLink` and the paste-a-link form are still here.
  */
-export const GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+export const GDRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
-export const FOLDER_ACQUISITION: "link" | "picker" = "link";
+export const FOLDER_ACQUISITION: "link" | "picker" = "picker";
 
 const GIS_SRC = "https://accounts.google.com/gsi/client";
+
+const PICKER_SRC = "https://apis.google.com/js/api.js";
 
 /** Treated as expired this long before it is, so a read never starts
  * with a token that dies mid-flight. */
@@ -74,15 +91,18 @@ const EXPIRY_MARGIN_MS = 60_000;
 const DEFAULT_LIFETIME_S = 3600;
 
 export const DRIVE_NOT_CONFIGURED =
-  "This copy of Vanga hasn't been given a Google client id, so it can't talk to Drive yet.";
+  "This copy of Vanga hasn't been given its Google credentials, so it can't talk to Drive yet.";
 
 /**
- * Whether this build can talk to Google at all. False until the owner
- * replaces the placeholder above, and the connect flow checks it first
- * so the failure is a sentence rather than an OAuth error page.
+ * Whether this build can talk to Google at all. False while any of the
+ * three constants above is still a placeholder, and the connect flow
+ * checks it first so the failure is a sentence rather than an OAuth
+ * error page or a Picker that grants nothing.
  */
 export function isDriveConfigured(): boolean {
-  return !GDRIVE_CLIENT_ID.startsWith("REPLACE_ME");
+  return ![GDRIVE_CLIENT_ID, GDRIVE_API_KEY, GDRIVE_APP_ID].some((value) =>
+    value.startsWith("REPLACE_ME")
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -117,36 +137,44 @@ function identity(): GoogleIdentity | null {
   return (window as unknown as { google?: GoogleIdentity }).google ?? null;
 }
 
-let script: Promise<void> | null = null;
+const scripts = new Map<string, Promise<void>>();
 
 /**
- * Google's sign-in script, fetched the first time anyone needs a token.
+ * One of Google's scripts, fetched the first time anyone needs it.
  *
  * On demand rather than in `index.html` because most visits never touch
  * Drive: someone reading a file they dropped on the page should not pay
- * for a third-party script, or appear in Google's logs, to do it.
+ * for two third-party scripts, or appear in Google's logs, to do it.
  */
-function loadIdentityServices(): Promise<void> {
-  script ??= new Promise<void>((resolve, reject) => {
-    if (identity()) {
+function loadScript(src: string, ready: () => boolean, what: string): Promise<void> {
+  const held = scripts.get(src);
+  if (held) return held;
+
+  const loading = new Promise<void>((resolve, reject) => {
+    if (ready()) {
       resolve();
       return;
     }
     const tag = document.createElement("script");
-    tag.src = GIS_SRC;
+    tag.src = src;
     tag.async = true;
     tag.defer = true;
     tag.onload = () => resolve();
     tag.onerror = () => {
       // Retried on the next attempt: a blocked or flaky load is not a
       // permanent fact about this page.
-      script = null;
+      scripts.delete(src);
       tag.remove();
-      reject(new Error("Google's sign-in script couldn't be loaded."));
+      reject(new Error(`${what} couldn't be loaded.`));
     };
     document.head.append(tag);
   });
-  return script;
+  scripts.set(src, loading);
+  return loading;
+}
+
+function loadIdentityServices(): Promise<void> {
+  return loadScript(GIS_SRC, () => identity() !== null, "Google's sign-in script");
 }
 
 /* ------------------------------------------------------------------ */
@@ -272,7 +300,11 @@ const ID = /^[A-Za-z0-9_-]{10,}$/;
 const FOLDER_PATH = /^\/drive(?:\/u\/\d+)?\/folders\/([A-Za-z0-9_-]{10,})$/;
 
 /**
- * The folder id out of whatever the user pasted, or `null`.
+ * The folder id out of whatever the user pasted, or `null`. The `"link"`
+ * acquisition path's parser, and dead while `FOLDER_ACQUISITION` is
+ * `"picker"` — kept because that constant is the way back to
+ * `drive.readonly` plus a pasted link if Google's Picker behaviour ever
+ * changes, and a parser is the tedious half of that path.
  *
  * People paste four things: the address bar of an open folder, the same
  * with a `?usp=sharing` tail, the older `open?id=` share link, and
@@ -304,19 +336,126 @@ export function parseDriveFolderLink(url: string): string | null {
   return null;
 }
 
-/**
- * Choose a folder through Google's Picker.
- *
- * Deliberately unbuilt: see `FOLDER_ACQUISITION` above. Flipping that
- * constant to `"picker"` is what brings this path into the connect flow,
- * and the work then is to load `https://apis.google.com/js/api.js`, open
- * a `DocsView` in folder-select mode, and return the chosen folder's id
- * and name here — plus, if `GDRIVE_SCOPE` narrows to `drive.file` at the
- * same time, whatever the recursion experiment says about listing
- * subfolders of a picked folder.
- */
-export async function pickDriveFolder(): Promise<{ id: string; name: string }> {
-  throw new Error(
-    "Choosing a folder through Google's Picker isn't built yet. Paste the folder's link instead."
+/* ------------------------------------------------------------------ */
+/* Google's Picker, as much of it as is used                           */
+/* ------------------------------------------------------------------ */
+
+interface PickerDoc {
+  id?: string;
+  name?: string;
+}
+
+interface PickerResult {
+  action?: string;
+  docs?: PickerDoc[];
+}
+
+interface DocsView {
+  setIncludeFolders(include: boolean): DocsView;
+  setSelectFolderEnabled(enabled: boolean): DocsView;
+}
+
+interface PickerBuilder {
+  setOAuthToken(token: string): PickerBuilder;
+  setDeveloperKey(key: string): PickerBuilder;
+  setAppId(appId: string): PickerBuilder;
+  addView(view: DocsView): PickerBuilder;
+  setCallback(callback: (result: PickerResult) => void): PickerBuilder;
+  build(): { setVisible(visible: boolean): void };
+}
+
+interface PickerApi {
+  DocsView: new (viewId: string) => DocsView;
+  ViewId: { FOLDERS: string };
+  PickerBuilder: new () => PickerBuilder;
+  Action: { PICKED: string; CANCEL: string };
+}
+
+interface Gapi {
+  load(name: string, callback: () => void): void;
+}
+
+function gapi(): Gapi | null {
+  return (window as unknown as { gapi?: Gapi }).gapi ?? null;
+}
+
+function pickerApi(): PickerApi | null {
+  return (
+    (window as unknown as { google?: { picker?: PickerApi } }).google?.picker ??
+    null
   );
+}
+
+/**
+ * The Picker library, in two loads: `api.js` first, then the `picker`
+ * module out of it. `gapi.load` is idempotent and cheap once the module
+ * is in, so only the script fetch is memoised.
+ */
+async function loadPicker(): Promise<PickerApi> {
+  await loadScript(PICKER_SRC, () => gapi() !== null, "Google's file picker");
+  const loader = gapi();
+  if (!loader) throw new Error("Google's file picker loaded but didn't start.");
+  await new Promise<void>((resolve) => loader.load("picker", resolve));
+  const picker = pickerApi();
+  if (!picker) throw new Error("Google's file picker loaded but didn't start.");
+  return picker;
+}
+
+/**
+ * Choose a folder through Google's Picker. `null` if the user closed it
+ * without choosing, which is an answer and not a failure.
+ *
+ * This is the whole of what `drive.file` grants: the token gets nothing
+ * until a Picker built with this app's id hands it a folder, and then it
+ * gets that folder and everything under it (see `GDRIVE_SCOPE`). The
+ * grant is registered with Google rather than with the token, so it
+ * outlives this tab — a folder picked today is still readable by
+ * tomorrow's token, and a reconnect is a sign-in, never a re-pick.
+ *
+ * Called straight from a click. The token comes first for that reason:
+ * asking Google for it is the step that opens a popup, and it stands the
+ * best chance while the click is still fresh. The Picker itself is an
+ * overlay rather than a window, so the script load in front of it costs
+ * nothing but time. This has the same transient-activation caveat every
+ * path through this file has — a browser that has forgotten the gesture
+ * by the time the sign-in script arrives blocks the popup, and the user
+ * sees the failure and clicks again.
+ */
+export async function pickDriveFolder(): Promise<{ id: string; name: string } | null> {
+  const token = await getAccessToken({ interactive: true });
+  const picker = await loadPicker();
+
+  return new Promise<{ id: string; name: string } | null>((resolve, reject) => {
+    const view = new picker.DocsView(picker.ViewId.FOLDERS)
+      .setIncludeFolders(true)
+      .setSelectFolderEnabled(true);
+
+    let settled = false;
+    new picker.PickerBuilder()
+      .setOAuthToken(token)
+      .setDeveloperKey(GDRIVE_API_KEY)
+      // Without this the Picker opens, picks, and grants nothing.
+      .setAppId(GDRIVE_APP_ID)
+      .addView(view)
+      .setCallback((result) => {
+        // The Picker also reports itself loaded and reports a resize.
+        // Only the two ends of the exchange are answers.
+        if (settled) return;
+        if (result.action === picker.Action.CANCEL) {
+          settled = true;
+          resolve(null);
+          return;
+        }
+        if (result.action !== picker.Action.PICKED) return;
+        settled = true;
+        const folder = result.docs?.[0];
+        if (!folder?.id) {
+          reject(new Error("Google's picker didn't say which folder you chose."));
+          return;
+        }
+        resolve({ id: folder.id, name: folder.name ?? "Google Drive" });
+      })
+      .build()
+      .setVisible(true);
+  });
 }

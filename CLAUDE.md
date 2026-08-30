@@ -121,14 +121,23 @@ Nine things follow that are easy to misread:
      localStorage, not IndexedDB, not the source record, and never a request to
      Vanga's own origin. `getAccessToken` is deliberately not re-exported from
      `lib/library/index.ts`, so the Drive provider is its only caller; keep it
-     that way. Every Drive request goes browser→`googleapis.com`. The scope
-     (`drive.readonly`) and how a folder is named (a pasted link) are two
-     constants awaiting one pre-launch measurement — whether a `drive.file` grant
-     from the Picker recurses into subfolders — so `pickDriveFolder` is a stub on
-     purpose, not an unfinished task to complete. The OAuth client id is a public
-     build-time constant carrying a `REPLACE_ME` placeholder, like the PostHog
-     key; `apps/web` has no env plumbing and does not need any (§5.10, the scope
-     row in §7, `docs/deployment.md`).
+     that way. Every Drive request goes browser→`googleapis.com`. The scope is
+     `drive.file` and a folder is chosen through Google's Picker
+     (`pickDriveFolder`), settled by measurement on **2026-08-30**: picking a
+     folder does extend the grant to its subfolders, verified two levels down,
+     which is the depth a Series/Chapter library needs, so one pick is one
+     library. That is what lets Vanga ship Drive publicly with **no Google
+     verification review** — `drive.file` is non-sensitive where `drive.readonly`
+     is restricted. `GDRIVE_SCOPE` and `FOLDER_ACQUISITION` stay constants
+     because they are the flip back to the recorded fallback (`drive.readonly`
+     plus a pasted link, which is the only thing that can list a folder id merely
+     typed at it); `parseDriveFolderLink` and the paste form are dead-but-kept
+     for that reason, so don't delete them as unused. Three public build-time
+     constants, like the PostHog key: `GDRIVE_CLIENT_ID`, `GDRIVE_API_KEY` (the
+     Picker developer key) and `GDRIVE_APP_ID` (the Cloud project number, without
+     which a Picker opens, picks and grants nothing). `apps/web` has no env
+     plumbing and does not need any (§5.10, the scope row in §7,
+     `docs/deployment.md`).
 
    See §4.1, §4.5, §4.8, §4.9, §4.10, §5.3, §5.7, §5.9, §5.10, §5.11 and the pivot
    rows in §7 of `docs/webapp-architecture.md`.

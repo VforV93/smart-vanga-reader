@@ -158,50 +158,77 @@ Then set the three secrets (`SVR_SPACES_KEY`, `SVR_SPACES_SECRET`,
 `REPLACE_ME` placeholders, and a deploy with those unset fails at boot
 by design.
 
-### 6. Google OAuth client id, if Drive sources are wanted
+### 6. Three Google values, if Drive sources are wanted
 
 Connecting a Google Drive folder as a library source (§5.10 of the design
-note) needs an OAuth client of your own. Until one is set, the app still
-works for local folders and the connect panel says "Drive support needs
-configuration" instead of sending anyone to an `invalid_client` page.
+note) needs a Google Cloud project of your own, and **three values out of
+it, not one**: an OAuth client id, a Picker developer key, and the
+project number. Until all three are set the app still works for local
+folders, and the connect panel says "Drive support needs configuration"
+instead of sending anyone to an `invalid_client` page or opening a
+chooser that grants nothing.
 
 In Google Cloud Console, on a project of your own:
 
-1. **APIs & Services → Library → Google Drive API → Enable.**
-2. **OAuth consent screen** — External, in **Testing**. Add yourself
-   (and anyone else who should be able to connect a Drive) under **Test
-   users**; in Testing mode only listed accounts can grant anything, and
-   everyone else is blocked with a message about the app not having
-   completed Google's verification.
+1. **APIs & Services → Library** — enable **both** the **Google Drive
+   API** and the **Google Picker API**. The Picker is a separate API and
+   a build missing it fails at the chooser, not at sign-in.
+2. **OAuth consent screen** — External. What ships asks for
+   `drive.file`, which is a **non-sensitive** scope, so the consent
+   screen can be taken to **Published** with no verification review and
+   no security assessment. Until it is published it is in **Testing**,
+   where only accounts listed under **Test users** can grant anything
+   and everyone else is blocked with a message about the app not having
+   completed Google's verification — so add yourself and anyone else who
+   should be able to connect a Drive while it stays there.
 3. **Credentials → Create credentials → OAuth client ID → Web
    application.** Under **Authorised JavaScript origins** add
    `http://localhost:5173` for `make dev` and the deployed origin for
    production. There are no redirect URIs to add: the token client hands
    the token back in the page, so nothing is redirected anywhere.
-4. Paste the client id over the `REPLACE_ME` placeholder in
-   `apps/web/src/lib/library/gdrive-auth.ts` and rebuild the `web`
-   image. The **client secret is not used and must not be pasted
-   anywhere** — this is a browser client, and it has no secret in the
-   flow it uses.
+4. **Credentials → Create credentials → API key.** This is the Picker's
+   developer key. It is not a secret and is not treated as one — it
+   ships in the bundle. Because it does, restricting it by **HTTP
+   referrer** to the same origins is worth doing: the referrer
+   restriction is what limits who can spend it, and it is the only
+   restriction this key is known to want. How the key on Vanga's own
+   deployment is restricted is not recorded anywhere, so don't read this
+   as a description of it.
+5. **The project number** — the numeric one on the Cloud project's
+   dashboard, not the project *id*. This is the Picker's app id, and it
+   is the value that makes a pick register as a `drive.file` grant
+   against your app. Get it wrong and the Picker opens, the user picks,
+   and nothing is granted, which then reads like a scope problem rather
+   than a wrong number.
+6. Paste all three over the `REPLACE_ME` placeholders in
+   `apps/web/src/lib/library/gdrive-auth.ts` — `GDRIVE_CLIENT_ID`,
+   `GDRIVE_API_KEY`, `GDRIVE_APP_ID` — and rebuild the `web` image. The
+   **client secret is not used and must not be pasted anywhere** — this
+   is a browser client, and it has no secret in the flow it uses.
 
-**The client id is a public value, not a secret**, which is why it is a
-source constant rather than an env var or an App Platform setting. It is
-in the page of every site that uses one. This is the same call as the
-PostHog project key (see [Observability](#observability)), and it is also
-the practical one: `apps/web` is a static nginx image built once and
-served to everyone, with no runtime env plumbing to read a variable from.
+**All three are public values, not secrets**, which is why they are
+source constants rather than env vars or App Platform settings. A browser
+OAuth client id is in the page of every site that uses one; the Picker
+developer key is an API key with no secret in it, the kind of value that
+is protected by restricting where it may be spent rather than by being
+hidden; a project number is not a credential at all. This is the same call as the PostHog project key
+(see [Observability](#observability)), and it is also the practical one:
+`apps/web` is a static nginx image built once and served to everyone,
+with no runtime env plumbing to read a variable from.
 
-**Before the app leaves Testing mode, do the scope experiment.** What
-ships asks for `drive.readonly`, which is a **restricted** scope: taking
-the consent screen to Published under it means Google's verification
-review, including a security assessment for restricted scopes. The
-intended escape is `drive.file` plus the Picker, which is not restricted
-and needs no review — but it only works if a folder picked through the
-Picker grants access to the files underneath it, which is unmeasured (the
-scope row in §7). Measure that first. If it holds, flipping
-`GDRIVE_SCOPE` and `FOLDER_ACQUISITION` in `gdrive-auth.ts` is the whole
-change. If it does not, the choice is verification review or Drive
-staying a testing-mode feature for listed accounts.
+**The scope question is settled, and the answer is why no review is
+needed.** Until 2026-08-30 what shipped asked for `drive.readonly`, a
+**restricted** scope, and publishing under it would have meant Google's
+verification review including a CASA security assessment. The escape was
+always `drive.file` plus the Picker, held back on one unmeasured point:
+whether picking a *folder* grants access to the files underneath it. It
+was measured on 2026-08-30 and it does, two levels down, which is exactly
+the depth a Series/Chapter library needs, so one pick is one library. If
+Google's Picker behaviour ever changes, `GDRIVE_SCOPE` and
+`FOLDER_ACQUISITION` in `gdrive-auth.ts` are still the two lines that go
+back to `drive.readonly` plus a pasted folder link, and the paste form
+and its parser are still in the source for that reason — but going back
+means the verification review again (the scope row in §7).
 
 ## Shipping a change
 
@@ -623,6 +650,8 @@ Two things this deploy settled:
 | "Open a chapter" fails immediately, mentioning a secure connection | the site was reached over plain http on a non-localhost host, so `crypto.subtle` is unavailable and pages cannot be hashed |
 | Job sits in `downloading`, then fails `abandoned` | the browser stopped uploading — tab closed, or the connection dropped mid-chapter. Re-submitting the same file resumes from whatever landed (§4.9) |
 | Every route 404s | missing `preserve_path_prefix: true` — App Platform strips the matched prefix, so /healthz arrives as / |
-| Drive connect panel says it needs configuration | no OAuth client id pasted into `gdrive-auth.ts` in the image being served (one-time setup step 6) |
+| Drive connect panel says it needs configuration | at least one of the three Google constants in `gdrive-auth.ts` is still `REPLACE_ME` in the image being served (one-time setup step 6) |
 | Drive sign-in is blocked, or the popup refuses to open | the consent screen is in Testing and that Google account is not a listed test user; or the origin being used is not in the client's authorised JavaScript origins |
+| Folder chooser never opens, or errors after sign-in | Google Picker API not enabled on the project, or `GDRIVE_API_KEY` is wrong — or, if that key carries a referrer restriction, the origin being served is not covered by it (setup step 6) |
+| Folder chooser opens and picks, but the shelf then can't read anything | `GDRIVE_APP_ID` is not the project number, so the pick registered no `drive.file` grant. `connectDriveFolder` asks Drive the folder's name straight after the pick to catch exactly this at connect time rather than at first scan (§5.10) |
 | A user's Drive shelf is empty or unreadable, and nothing is in our logs | expected: Drive requests go from their browser to `googleapis.com` and never touch this deployment, so there is nothing server-side to check. Their token, their grant, their folder sharing (§5.10) |

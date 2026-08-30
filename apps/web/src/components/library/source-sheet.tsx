@@ -275,12 +275,16 @@ export function SourceSheet({
  * Connecting a folder that lives in Google Drive.
  *
  * The whole exchange is between this browser and Google: the sign-in
- * popup is Google's, the token it hands back stays in this tab, and
- * every listing and every page is fetched from googleapis.com by this
- * page. Vanga's servers are not in that path and are not supposed to be
- * (§5.10), so the copy says what is actually true rather than the
- * reassuring version — Google is being asked for read access to your
- * Drive, and you can take it back without asking us.
+ * popup is Google's, the folder chooser is Google's, the token it hands
+ * back stays in this tab, and every listing and every page is fetched
+ * from googleapis.com by this page. Vanga's servers are not in that path
+ * and are not supposed to be (§5.10), so the copy says what is actually
+ * true rather than the reassuring version. Under `drive.file` the true
+ * thing is a scope claim, not a permission one: Vanga can see the folder
+ * you picked and nothing else in the Drive. It deliberately does not
+ * claim "read-only", because `drive.file` is a read-write scope that
+ * happens to be pointed at one folder, and a promise the scope doesn't
+ * make is not ours to make.
  */
 function ConnectDrive({
   onConnected,
@@ -292,8 +296,8 @@ function ConnectDrive({
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Nothing here works until the owner of this deployment pastes their
-  // own OAuth client id into `gdrive-auth.ts`, and a connect button that
+  // Nothing here works until the owner of this deployment puts their own
+  // Google credentials into `gdrive-auth.ts`, and a connect button that
   // ends at Google's `invalid_client` page teaches nobody anything.
   if (!isDriveConfigured()) {
     return (
@@ -302,8 +306,8 @@ function ConnectDrive({
           Drive support needs configuration
         </p>
         <p className="text-xs text-muted-foreground/80">
-          This copy of Vanga hasn't been given a Google client id yet.
-          Whoever runs it sets one in{" "}
+          This copy of Vanga hasn't been given its Google credentials yet.
+          Whoever runs it sets them in{" "}
           <code className="text-[0.7rem]">lib/library/gdrive-auth.ts</code>.
         </p>
       </div>
@@ -318,12 +322,17 @@ function ConnectDrive({
       // offered is the `FOLDER_ACQUISITION` constant and nothing else.
       const folderId =
         FOLDER_ACQUISITION === "picker"
-          ? (await pickDriveFolder()).id
+          ? ((await pickDriveFolder())?.id ?? null)
           : parseDriveFolderLink(link);
       if (!folderId) {
-        setProblem(
-          "That doesn't look like a Drive folder. Open the folder in Drive and copy the address out of your browser's bar."
-        );
+        // Closing the chooser is a decision, not a mistake, so it is
+        // answered with nothing at all. A link that parsed to nothing is
+        // the other case, and that one needs saying.
+        if (FOLDER_ACQUISITION === "link") {
+          setProblem(
+            "That doesn't look like a Drive folder. Open the folder in Drive and copy the address out of your browser's bar."
+          );
+        }
         return;
       }
       const record = await connectDriveFolder(folderId);
@@ -387,9 +396,12 @@ function ConnectDrive({
 
       <p className="text-xs text-muted-foreground/80">
         You'll sign in to Google next, and whichever account you choose is
-        the one Vanga reads with. It asks for read-only access, uses it
-        from this browser only, and you can take it back whenever you like
-        at{" "}
+        the one Vanga reads with.{" "}
+        {FOLDER_ACQUISITION === "picker"
+          ? "Google then shows you your own Drive so you can choose one folder. That folder is all Vanga is given: nothing else in your Drive can be reached from this page."
+          : "It asks for read-only access to your Drive."}{" "}
+        Vanga reads it from this browser only, and you can take the access
+        back whenever you like at{" "}
         <a
           href="https://myaccount.google.com/permissions"
           target="_blank"
@@ -412,7 +424,11 @@ function ConnectDrive({
             blocks one opened any other way. */}
         <Button type="submit" size="sm" disabled={busy}>
           <Cloud className="h-3.5 w-3.5" />
-          {busy ? "Connecting…" : "Sign in and connect"}
+          {busy
+            ? "Connecting…"
+            : FOLDER_ACQUISITION === "picker"
+              ? "Choose a folder in Google Drive"
+              : "Sign in and connect"}
         </Button>
         <Button
           type="button"
