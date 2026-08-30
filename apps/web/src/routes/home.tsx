@@ -105,6 +105,15 @@ function Footer() {
       >
         No file to hand? See how the reader works →
       </button>
+      {/* Plain anchors, not routes: these are static pages served from
+          public/, reachable without the app (Google's consent screen
+          links straight to them). */}
+      <a href="/privacy.html" className="transition-colors hover:text-primary">
+        Privacy
+      </a>
+      <a href="/terms.html" className="transition-colors hover:text-primary">
+        Terms
+      </a>
     </footer>
   );
 }
