@@ -1640,18 +1640,29 @@ demand — most visits never touch Drive, and someone reading a file they droppe
 on the page should not pay for a third-party script, or appear in Google's logs,
 to do it — and asks it for an access token. The token is held in a module
 variable and nowhere else: not in localStorage, not in IndexedDB, not on the
-source record, and never sent to Vanga's API. It is treated as expired a minute
-early so a read cannot start with a token that dies mid-flight, and a reload
-simply asks for a new one. Concurrent askers share one in-flight request, because
-a cover grid and the status chip above it both wanting Drive at the same moment
-must not open two consent popups side by side.
+source record, and never sent to Vanga's API. (The source record does hold one
+piece of account knowledge beside the folder id: `config.account`, the email
+the grant was made under, captured from `drive/v3/about` at connect time. It is
+a hint, not a credential — passed back to Google as `login_hint` so the silent
+path can answer for someone signed into six accounts instead of degrading to
+the account chooser — and like everything else in the catalogue it never
+reaches Vanga's API.) The token is treated as expired a minute early so a read
+cannot start with a token that dies mid-flight. Concurrent askers share one
+in-flight request, because a cover grid wanting several covers at the same
+moment must not open two consent popups side by side.
 
-There are two ways of asking, and the difference is which screen is asking.
-`prompt: ""` is silent: it answers out of the grant the user already gave and
-fails without showing anything, which is exactly the question `status()` asks. The
-interactive path passes no prompt and lets Google decide — account chooser,
-consent, or nothing — and is only ever reached from a click, because a browser
-blocks a popup opened from anywhere else. So a Drive source is `persistent`
+Nothing asks on page load. Browsing a shelf out of the catalogue needs no
+token, so `status()` is derived from cached knowledge (a configured source with
+a folder id reads `ready`; only a recorded auth failure this visit moves it to
+`needs-permission`), and the first token of a visit is requested at the moment
+bytes are actually wanted — a cover miss, a rescan, an opened chapter. A warm
+shelf makes zero requests to Google. There are two ways of asking, and the
+difference is which screen is asking. `prompt: ""` is silent: it answers out of
+the grant the user already gave and fails without showing anything, and a
+failure is remembered for the visit so two hundred missing covers cost one
+refusal, not two hundred. The interactive path passes no prompt and lets Google
+decide — account chooser, consent, or nothing — and is only ever reached from a
+click, because a browser blocks a popup opened from anywhere else. So a Drive source is `persistent`
 (the folder id is in the source record, so the shelf is there tomorrow) and
 `needsGesture` (the token is not), which is the same capability pair the
 Chromium local tier has, arrived at from a different mechanism.

@@ -25,6 +25,7 @@ import {
   listSeries,
   listSources,
   scanSource,
+  watchDriveAuth,
   type ChapterRow,
   type ConnectedSource,
   type LibrarySource,
@@ -242,11 +243,16 @@ export function useConnectedSource(
 }
 
 /**
- * Whether the source still reads. Asked on mount rather than assumed,
- * because every way of losing one — a permission that lapsed with the
- * tab, files that were only ever picked for one visit, a Google token
- * that expired an hour ago — looks exactly like a working source until
- * something tries to read it.
+ * Whether the source still reads.
+ *
+ * What "asking" costs is the provider's business, and the two answer
+ * differently: a folder handle can be queried for its permission without
+ * anyone noticing, while a Drive source deliberately answers out of what
+ * it already knows rather than requesting a token, because a token
+ * request is a thing the user sees. So this asks on mount and then waits
+ * to be told — a background read that discovers the Drive grant has
+ * lapsed is what usually changes the answer, and it happens long after
+ * this effect has run.
  */
 export function useSourceStatus(source: ConnectedSource | null) {
   const [status, setStatus] = useState<SourceStatus | null>(null);
@@ -261,6 +267,7 @@ export function useSourceStatus(source: ConnectedSource | null) {
 
   useEffect(() => {
     void refresh();
+    return watchDriveAuth(() => void refresh());
   }, [refresh]);
 
   return { status, refresh };

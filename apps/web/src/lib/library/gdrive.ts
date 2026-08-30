@@ -30,8 +30,13 @@
  */
 
 import type { Bytes, ByteSource } from "@/lib/byte-source";
-import { getAccessToken, isDriveConfigured } from "@/lib/library/gdrive-auth";
-import type { SourceRecord } from "@/lib/library/db";
+import {
+  driveSignInNeeded,
+  forgetDriveGrant,
+  getAccessToken,
+  isDriveConfigured,
+} from "@/lib/library/gdrive-auth";
+import { getSource, putSource, type SourceRecord } from "@/lib/library/db";
 import {
   findSeriesCover,
   isArchiveName,
@@ -49,6 +54,8 @@ import {
 } from "@/lib/library/types";
 
 const FILES = "https://www.googleapis.com/drive/v3/files";
+
+const ABOUT = "https://www.googleapis.com/drive/v3/about";
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 
@@ -75,11 +82,31 @@ const CAPABILITIES: SourceCapabilities = {
 export interface GDriveConfig {
   /** The folder the user connected, as its Drive id. */
   folderId: string;
+  /**
+   * The Google account the grant was made under, as its email address,
+   * or `null` for a folder connected before this was recorded.
+   *
+   * Stored for one reason: it is the `login_hint` every token request
+   * for this folder carries, and without it Google's silent path has to
+   * guess which of the browser's sessions to answer for and shows the
+   * account chooser instead. That turned "quietly renew the token" into
+   * "sign in again, visibly, every visit" for anyone signed into more
+   * than one account.
+   *
+   * It is an email address the user has already told Google is theirs,
+   * kept beside the folder id in the same local database, and it goes
+   * nowhere near Vanga's API — the same boundary the token itself sits
+   * behind, minus the part that could be spent.
+   */
+  account: string | null;
 }
 
 export function gdriveConfig(record: SourceRecord): GDriveConfig {
-  const folderId = record.config.folderId;
-  return { folderId: typeof folderId === "string" ? folderId : "" };
+  const { folderId, account } = record.config;
+  return {
+    folderId: typeof folderId === "string" ? folderId : "",
+    account: typeof account === "string" && account ? account : null,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -239,6 +266,10 @@ async function send(
       await sleep(BACKOFF_MS);
       continue;
     }
+    // A 401 on a token minted seconds ago is a grant that was withdrawn
+    // rather than one that expired, and no amount of re-minting fixes
+    // it. Said out loud so the shelf offers the sign-in that does.
+    if (response.status === 401) forgetDriveGrant();
     return response;
   }
 }
@@ -316,6 +347,83 @@ function toEntry(file: Record<string, unknown>): DriveEntry | null {
 }
 
 /* ------------------------------------------------------------------ */
+/* Who granted this                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Which Google account a token belongs to, as its email address.
+ *
+ * `about.get` answers this under `drive.file` — it is the one thing
+ * Google will tell a non-sensitive scope about the person behind it, and
+ * it costs one request at the moment a folder is connected rather than a
+ * second OAuth scope for a profile this app has no other use for.
+ *
+ * Best-effort, and `null` on anything unexpected: what it feeds is a
+ * hint, and the cost of not having one is a chooser the user sees once.
+ */
+async function driveAccount(token: string): Promise<string | null> {
+  try {
+    const url = new URL(ABOUT);
+    url.searchParams.set("fields", "user(emailAddress)");
+    const response = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { user?: { emailAddress?: unknown } };
+    const email = body.user?.emailAddress;
+    return typeof email === "string" && email ? email : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Hints learned during this visit, so a folder connected before the app
+ * recorded them starts using its own from the first successful token
+ * rather than from the next reload.
+ *
+ * Module-level for the same reason the listings below are: the provider
+ * is rebuilt on every render that needs one, so anything held on the
+ * instance would be learned and thrown away in the same breath.
+ */
+const hints = new Map<string, string>();
+
+function hintFor(record: SourceRecord): string | undefined {
+  return hints.get(record.id) ?? gdriveConfig(record).account ?? undefined;
+}
+
+/** Source ids with a lookup in flight, so a grid of covers asks once. */
+const naming = new Set<string>();
+
+/**
+ * Record who granted this folder, if it isn't recorded already.
+ *
+ * Fired off beside a successful token rather than awaited on the read
+ * path: nothing waits on the answer, and what it buys is the *next*
+ * silent request being silent.
+ */
+async function rememberAccount(record: SourceRecord, token: string): Promise<void> {
+  if (hintFor(record) || naming.has(record.id)) return;
+  naming.add(record.id);
+  try {
+    const account = await driveAccount(token);
+    if (!account) return;
+    hints.set(record.id, account);
+    // Re-read rather than writing the record in hand: this one is a copy
+    // held by whichever screen built the provider, and a scan may have
+    // moved `lastScan` on the stored row since.
+    const stored = await getSource(record.id);
+    if (!stored) return;
+    await putSource({ ...stored, config: { ...stored.config, account } });
+  } catch {
+    // The catalogue is a cache and a hint is an optimisation. Losing it
+    // costs an account chooser, once.
+  } finally {
+    naming.delete(record.id);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* The session's listings                                              */
 /* ------------------------------------------------------------------ */
 
@@ -356,7 +464,23 @@ function sessionFor(sourceId: string): Session {
 /* ------------------------------------------------------------------ */
 
 export function gdriveSource(record: SourceRecord): ConnectedSource {
-  const api = driveApi(driveToken);
+  /**
+   * Silent, hinted, and the place the hint is learned. Every read this
+   * provider does goes through it, so a folder whose account was never
+   * recorded records it on the first token it gets — and a read never
+   * opens a popup, because a read is not a click.
+   */
+  const token: TokenGetter = async (refresh) => {
+    const value = await getAccessToken({
+      interactive: false,
+      refresh,
+      hint: hintFor(record),
+    });
+    void rememberAccount(record, value);
+    return value;
+  };
+
+  const api = driveApi(token);
   const session = sessionFor(record.id);
   const root = gdriveConfig(record).folderId;
 
@@ -423,23 +547,40 @@ export function gdriveSource(record: SourceRecord): ConnectedSource {
     label: record.label,
     capabilities: CAPABILITIES,
 
+    /**
+     * Derived, never asked.
+     *
+     * This used to request a token silently, on the theory that the only
+     * honest answer to "can this be read" is to try. It is asked on
+     * mount by the shelf header and by the folder panel, which made
+     * every visit to the library a request to Google — and for someone
+     * signed into several accounts, a silent request without a hint is
+     * an account chooser, so every visit began by asking them to sign in
+     * to something they had not asked to do anything with.
+     *
+     * The contract is now the one §5.10 implies: browsing the catalogue
+     * is not a read, so it needs no token and asks for none. A folder
+     * this app still knows the id of is "connected" until a request for
+     * bytes says otherwise, and that request is the only thing that ever
+     * moves this to `needs-permission`.
+     */
     async status() {
       if (!isDriveConfigured() || !root) return "disconnected";
-      try {
-        // Silent: it answers out of the grant the user already gave, and
-        // fails without showing anything when that has lapsed — which is
-        // exactly the question a status chip is asking.
-        await getAccessToken({ interactive: false });
-        return "ready";
-      } catch {
-        return "needs-permission";
-      }
+      return driveSignInNeeded() ? "needs-permission" : "ready";
     },
 
     async reconnect() {
       if (!isDriveConfigured()) return "disconnected";
       try {
-        await getAccessToken({ interactive: true, refresh: true });
+        const value = await getAccessToken({
+          interactive: true,
+          refresh: true,
+          hint: hintFor(record),
+        });
+        // Awaited here, unlike on the read path: this is the click that
+        // fixes a folder whose hint was missing, and the next silent
+        // request wants the answer already stored.
+        await rememberAccount(record, value);
         return "ready";
       } catch {
         return "needs-permission";
@@ -587,10 +728,19 @@ function folderChapterStats(
  * Picker path, where the name is already known: it is the check that the
  * pick actually registered as a `drive.file` grant, rather than leaving
  * a shelf that only fails on its first scan.
+ *
+ * And Drive is asked who just granted it, because this is the one moment
+ * the answer is certain — the user has this second chosen an account out
+ * of however many they are signed into, and every silent token this
+ * folder ever asks for has to name that same one to be answered without
+ * a chooser (see `GDriveConfig.account`).
  */
 export async function connectDriveFolder(folderId: string): Promise<SourceRecord> {
-  await getAccessToken({ interactive: true });
-  const entry = await driveApi(driveToken).entry(folderId);
+  const token = await getAccessToken({ interactive: true });
+  const [entry, account] = await Promise.all([
+    driveApi(driveToken).entry(folderId),
+    driveAccount(token),
+  ]);
   if (!entry.folder) {
     throw new Error(
       "That's a file, not a folder. Vanga needs the folder your series sit in."
@@ -600,7 +750,7 @@ export async function connectDriveFolder(folderId: string): Promise<SourceRecord
     id: crypto.randomUUID(),
     kind: "gdrive",
     label: entry.name,
-    config: { folderId } satisfies GDriveConfig,
+    config: { folderId, account } satisfies GDriveConfig,
     addedAt: Date.now(),
     lastScan: null,
   };

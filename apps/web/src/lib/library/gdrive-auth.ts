@@ -12,10 +12,21 @@
  * somewhere a server could never reach even if someone later wanted it
  * to.
  *
- * Keeping it in memory only costs a silent re-grant on every reload,
- * which is what `status()` on a Drive source is: an attempt to get a
- * token without showing anything, reported as "needs permission" when it
- * fails.
+ * Keeping it in memory costs a re-grant on every reload, and the whole
+ * shape of this file is about making that re-grant invisible and rare.
+ * Two rules do it. Nothing here runs on page load — browsing a shelf out
+ * of the catalogue needs no token, so a Drive source's status is derived
+ * rather than probed (`gdrive.ts`), and the first token of a visit is
+ * asked for at the moment bytes are actually wanted. And every request
+ * carries `login_hint`, the account the grant was made under, so
+ * Google's silent path can answer for someone signed into six accounts
+ * at once instead of falling back to the chooser.
+ *
+ * When a silent request does fail, that is remembered for the visit
+ * (`driveSignInNeeded`) and every later silent request is refused out of
+ * hand. A shelf whose covers are all missing must not ask Google two
+ * hundred times, and the answer to the first "no" is a Reconnect button,
+ * not a retry.
  */
 
 /**
@@ -126,6 +137,7 @@ interface GoogleIdentity {
       initTokenClient(config: {
         client_id: string;
         scope: string;
+        login_hint?: string;
         callback: (response: TokenResponse) => void;
         error_callback?: (error: { type?: string; message?: string }) => void;
       }): TokenClient;
@@ -184,6 +196,40 @@ function loadIdentityServices(): Promise<void> {
 let held: { value: string; expiresAt: number } | null = null;
 let pending: Promise<string> | null = null;
 
+/**
+ * That a sign-in was asked for this visit and didn't happen.
+ *
+ * Set the moment any request for a token comes back empty — the grant
+ * lapsed, the user closed the popup — and cleared by the next one that
+ * succeeds. Two things read it: silent requests, which refuse rather
+ * than ask again, and the shelf, which turns it into the chip that says
+ * a folder needs signing back into.
+ */
+let signInNeeded = false;
+const watchers = new Set<() => void>();
+
+export function driveSignInNeeded(): boolean {
+  return signInNeeded;
+}
+
+/**
+ * Be told when that answer changes, because it changes underneath the
+ * screen: a cover the grid asked for quietly is what usually discovers
+ * the grant has lapsed, and the header above it has to notice.
+ */
+export function watchDriveAuth(listener: () => void): () => void {
+  watchers.add(listener);
+  return () => {
+    watchers.delete(listener);
+  };
+}
+
+function setSignInNeeded(needed: boolean): void {
+  if (signInNeeded === needed) return;
+  signInNeeded = needed;
+  for (const listener of watchers) listener();
+}
+
 export interface TokenRequest {
   /**
    * Show Google's account and consent screens if they are needed. Only
@@ -195,6 +241,18 @@ export interface TokenRequest {
   /** Drop the token being held first. For a 401 on a token that should
    * still have been good — a revoked grant, a clock that drifted. */
   refresh?: boolean;
+  /**
+   * The account this folder was connected under, as its email address.
+   *
+   * This is what makes the silent path silent for someone signed into
+   * more than one Google account. Without it, `prompt: ""` has no way to
+   * choose between the sessions in the browser and falls back to showing
+   * the chooser — which is a visible sign-in on every visit, and exactly
+   * what a background request must never do. It is stored on the source
+   * record, so it is only missing for a folder connected before the app
+   * started asking who granted it (`gdrive.ts`).
+   */
+  hint?: string;
 }
 
 export async function getAccessToken(request: TokenRequest = {}): Promise<string> {
@@ -206,10 +264,18 @@ export async function getAccessToken(request: TokenRequest = {}): Promise<string
     return current.value;
   }
 
+  // A silent request after a sign-in that already failed is answered
+  // from that failure. A grid of two hundred covers is two hundred
+  // callers, and each one asking Google again would be a burst of
+  // requests that can only fail the same way.
+  if (!request.interactive && signInNeeded) {
+    throw new Error("Google Drive needs you to sign in again.");
+  }
+
   if (pending) {
-    // Two screens can want Drive at the same moment — a cover grid and
-    // the status chip above it. They wait on the one request rather than
-    // opening two consent popups side by side.
+    // A grid of covers is a screenful of callers wanting Drive in the
+    // same moment. They wait on the one request rather than each opening
+    // a sign-in of its own.
     try {
       return await pending;
     } catch (err) {
@@ -219,21 +285,36 @@ export async function getAccessToken(request: TokenRequest = {}): Promise<string
     }
   }
 
-  const attempt = ask(request.interactive === true);
+  const attempt = ask(request.interactive === true, request.hint);
   pending = attempt;
   try {
-    return await attempt;
+    const value = await attempt;
+    setSignInNeeded(false);
+    return value;
+  } catch (err) {
+    // Every way this fails — a lapsed grant, a closed popup, a blocked
+    // script — is answered by the same click, so they are one state.
+    setSignInNeeded(true);
+    throw err;
   } finally {
     if (pending === attempt) pending = null;
   }
 }
 
-/** Forget the token this tab is holding. */
-export function forgetAccessToken(): void {
+/**
+ * Throw away the token this tab is holding and treat the grant behind it
+ * as gone.
+ *
+ * For the one failure a new token can't fix: Drive refusing a token that
+ * was minted seconds ago, which is a grant withdrawn from somewhere else
+ * rather than one that expired.
+ */
+export function forgetDriveGrant(): void {
   held = null;
+  setSignInNeeded(true);
 }
 
-async function ask(interactive: boolean): Promise<string> {
+async function ask(interactive: boolean, hint?: string): Promise<string> {
   await loadIdentityServices();
   const google = identity();
   if (!google) {
@@ -245,6 +326,10 @@ async function ask(interactive: boolean): Promise<string> {
     const client = google.accounts.oauth2.initTokenClient({
       client_id: GDRIVE_CLIENT_ID,
       scope: GDRIVE_SCOPE,
+      // Undefined rather than an empty string when there is none: GIS
+      // reads the key's presence, and an empty hint is a hint at
+      // nobody.
+      login_hint: hint || undefined,
       callback: (response) => {
         if (settled) return;
         settled = true;

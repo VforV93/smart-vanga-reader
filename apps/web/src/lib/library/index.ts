@@ -70,6 +70,7 @@ export {
   isDriveConfigured,
   parseDriveFolderLink,
   pickDriveFolder,
+  watchDriveAuth,
 } from "@/lib/library/gdrive-auth";
 
 export {

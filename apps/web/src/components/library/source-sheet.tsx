@@ -26,6 +26,7 @@ import {
   rootNameOf,
   sourceRecordForFiles,
   supportsDirectoryHandles,
+  watchDriveAuth,
   type SourceRecord,
   type SourceStatus,
 } from "@/lib/library";
@@ -540,10 +541,15 @@ function SourceRow({
  * and the Drive one is the only one where what comes back is the shelf
  * without the permission to read it: the folder id is stored, the Google
  * token never is.
+ *
+ * That used to be worth warning about, because it cost a visible sign-in
+ * on arrival. It no longer does: the token is fetched when a page is
+ * wanted rather than when the shelf is opened, and it names the account
+ * that granted it, so Google answers without showing anything.
  */
 function where(record: SourceRecord): string {
   if (record.kind === "gdrive") {
-    return "In Google Drive. Vanga remembers the folder, and asks Google for access again each visit.";
+    return "In Google Drive. Vanga remembers the folder, and signs back in quietly when it needs to read from it.";
   }
   return localConfig(record).tier === "fsa"
     ? "Your browser will remember this folder."
@@ -573,26 +579,35 @@ export function StatusChip({ status }: { status: SourceStatus | null }) {
 
 /**
  * Whether each shelf can be read right now. Asked once per list rather
- * than per row: the answer for a handle is a permission query and the
- * answer for a Drive is a silent token request, and running either per
- * render would be a round trip per row per keystroke elsewhere in the
- * panel.
+ * than per row: the answer for a handle is a permission query, and
+ * running one per render would be a round trip per row per keystroke
+ * elsewhere in the panel.
+ *
+ * Nothing here asks Google anything — a Drive source answers this out of
+ * what it already knows (`gdrive.ts`), so opening this panel to remove a
+ * folder does not start a sign-in. It re-asks when a read elsewhere
+ * discovers the grant has lapsed.
  */
 function useStatuses(records: SourceRecord[]): Record<string, SourceStatus> {
   const [statuses, setStatuses] = useState<Record<string, SourceStatus>>({});
 
   useEffect(() => {
     let live = true;
-    void Promise.all(
-      records.map(
-        async (record) =>
-          [record.id, await connectedSource(record).status()] as const
-      )
-    ).then((pairs) => {
-      if (live) setStatuses(Object.fromEntries(pairs));
-    });
+    const read = () => {
+      void Promise.all(
+        records.map(
+          async (record) =>
+            [record.id, await connectedSource(record).status()] as const
+        )
+      ).then((pairs) => {
+        if (live) setStatuses(Object.fromEntries(pairs));
+      });
+    };
+    read();
+    const stop = watchDriveAuth(read);
     return () => {
       live = false;
+      stop();
     };
   }, [records]);
 
