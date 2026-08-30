@@ -593,8 +593,14 @@ async def get_manifest(job_id: str, request: Request):
     return JSONResponse(content=raw, headers=headers)
 
 
-@router.get("/chapters/{job_id}/pages/{filename}")
-async def get_page_image(job_id: str, filename: str, request: Request):
+@router.get("/chapters/{job_id}/pages/{page_hash}")
+async def get_page_image(job_id: str, page_hash: str, request: Request):
+    # The parameter is named page_hash only because OpenAPI forbids two
+    # operations on one path template with differently named parameters,
+    # and the PUT above owns the honest name. Here it is a legacy page
+    # FILENAME (001.webp): this route serves pre-pivot jobs, the only
+    # ones with images in the bucket (§4.8).
+    filename = page_hash
     registry: JobRegistry = request.app.state.registry
     settings = request.app.state.settings
     if await registry.fetch(job_id) is None:

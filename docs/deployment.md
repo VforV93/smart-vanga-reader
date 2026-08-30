@@ -200,9 +200,14 @@ In Google Cloud Console, on a project of your own:
    against your app. Get it wrong and the Picker opens, the user picks,
    and nothing is granted, which then reads like a scope problem rather
    than a wrong number.
-6. Paste all three over the `REPLACE_ME` placeholders in
+6. Set all three constants in
    `apps/web/src/lib/library/gdrive-auth.ts` — `GDRIVE_CLIENT_ID`,
    `GDRIVE_API_KEY`, `GDRIVE_APP_ID` — and rebuild the `web` image. The
+   committed tree carries the values of Vanga's own Google project, so
+   this repo's builds work as-is; **a fork must replace all three with
+   its own project's values**, or its users will be consenting to
+   somebody else's Google app. (`isDriveConfigured()` only catches
+   `REPLACE_ME`-style placeholders, not inherited real values.) The
    **client secret is not used and must not be pasted anywhere** — this
    is a browser client, and it has no secret in the flow it uses.
 

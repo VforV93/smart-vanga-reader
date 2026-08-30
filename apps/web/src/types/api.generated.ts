@@ -48,7 +48,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Get Page Image */
+        get: operations["get_page_image_chapters__job_id__pages__page_hash__get"];
         /**
          * Upload Page
          * @description Accept one page's bytes for a job that is waiting for them.
@@ -90,23 +91,6 @@ export interface paths {
          *     learns to stop polling and show the error instead.
          */
         get: operations["get_manifest_chapters__job_id__manifest_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/chapters/{job_id}/pages/{filename}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Page Image */
-        get: operations["get_page_image_chapters__job_id__pages__filename__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -507,6 +491,38 @@ export interface operations {
             };
         };
     };
+    get_page_image_chapters__job_id__pages__page_hash__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                page_hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     upload_page_chapters__job_id__pages__page_hash__put: {
         parameters: {
             query?: never;
@@ -565,38 +581,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_page_image_chapters__job_id__pages__filename__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-                filename: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
             };
             /** @description Validation Error */
             422: {

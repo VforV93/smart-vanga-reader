@@ -1309,7 +1309,15 @@ Three details of that graph are load-bearing rather than incidental:
   chapter is the common failure. A refusal the server meant — a bad hash, a page
   over `SVR_MAX_PAGE_BYTES` — is not retried into the same answer twice.
 - **Navigation happens on the first detection batch, not on `ready`.** That is
-  §4.3a's whole point and it is `isOpenable` in `job-status-card.tsx`.
+  §4.3a's whole point and it is `isOpenable` in `lib/api.ts` — one rule shared
+  by the status card's navigation and the shelf's fast path
+  (`lib/library/reading.ts`). Openable means `ready`, or `detecting` with a
+  published batch; the state check matters because a *failed* job keeps the
+  batches it published before dying, and counting batches alone would navigate
+  into a manifest route that answers 409 for failed jobs. A failed chapter is
+  re-opened by resubmitting, never by navigating to it — and `/read` itself
+  pre-flights the job so a stale link to a failed chapter renders the API's own
+  explanation with a way back, instead of the raw 409.
 
 **No in-app retry.** Per §4.9, the frontend does not offer a retry button. The error card renders `error.code` + `error.message` and hints that the operator should check the job's `error.log`. Opening the same file again produces the same content-derived job id and gets the cached failed status straight back — same result, no wasted CPU. This last sentence used to say "pastes the same URL again in the input field"; the mechanism changed, the outcome did not.
 
@@ -1978,7 +1986,9 @@ filename parse is the last resort it always was, and none of it is load-bearing
 reader with no unpacking, hashing or uploading. Three conditions, asked in that
 order because each costs more than the last: the row remembers a job id, this
 browser still holds that job's pages, and `GET /jobs/{id}` says the job is
-openable. The middle one is the one that actually bites — the chapter store keeps
+openable — `ready`, or `detecting` with a published batch, and never `failed`,
+whose lingering batch count is exactly the trap the shared `isOpenable` rule
+exists to avoid (§5.7). The middle one is the one that actually bites — the chapter store keeps
 ten chapters and evicts the oldest (§5.9), so a job id easily outlives the images
 it names.
 
