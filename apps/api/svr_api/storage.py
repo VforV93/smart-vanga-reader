@@ -19,8 +19,8 @@ the data root (local). Callers never see the prefix, which is what makes
 the dev/prod split a pure config change.
 
 Local disk does not disappear: the pipeline still needs a scratch
-directory to hand real ``Path`` objects to ``svr.download`` and the
-detectors. Scratch is ephemeral — Storage is the durable record.
+directory to hand real ``Path`` objects to the detectors. Scratch is
+ephemeral — Storage is the durable record.
 """
 
 from __future__ import annotations

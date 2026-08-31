@@ -63,27 +63,30 @@ class WorkerSettings(StorageSettings):
         ),
     )
 
-    # ── Source fetch ─────────────────────────────────────────────
+    # ── Page assembly ────────────────────────────────────────────
     download_concurrency: int = Field(
         default=6,
         ge=1,
         description=(
-            "Page fetches in flight per job. Network-bound, so this does "
-            "not compete with the model threads above. Six is what a "
-            "browser opens per host; drop to 1 for the old serial "
-            "behaviour if the source ever objects."
+            "Storage reads in flight while a job's pages are assembled "
+            "into scratch — one per page, either a cached prediction or "
+            "the client's uploaded image. Network-bound, so this does "
+            "not compete with the model threads above. Named for the "
+            "third-party page fetches it used to bound (retired "
+            "2026-08-27); the reasoning carried over unchanged, since "
+            "these are the same round-trips against a different host."
         ),
     )
 
     # ── Detector ─────────────────────────────────────────────────
-    # Moved here from the API in the worker split: this is the only
-    # process that loads a model. Default is `magi_v2` because the
-    # deployment target is CPU and v3's autoregressive decoder is too
-    # slow there for interactive reads.
-    detector: Literal["magi_v2", "magi_v2_ultra", "magi_v3", "magi_v3_vanilla"] = Field(
-        default="magi_v2",
-        description="Which detector backend to load at startup.",
-    )
+    # `detector` and `model_revision` moved UP into StorageSettings
+    # (2026-08-27): they name the cross-user prediction-cache namespace,
+    # which the API must be able to check at submit time, so both
+    # processes need one definition. Everything else about *loading*
+    # the model stays here — the API still never imports torch.
+    # Default is `magi_v2` because the deployment target is CPU and
+    # v3's autoregressive decoder is too slow there for interactive
+    # reads.
     device: Literal["auto", "cuda", "mps", "cpu"] = Field(
         default="auto",
         description="Torch device passed to the predictor.",
@@ -148,13 +151,6 @@ class WorkerSettings(StorageSettings):
         default="local",
         description="Where fine-tuned weights come from.",
     )
-    model_revision: str = Field(
-        default="step-12000",
-        description=(
-            "Checkpoint identifier under models/{detector}/{revision}/ in "
-            "storage. Also what the worker reports as ModelInfo.revision."
-        ),
-    )
     model_cache_dir: Path = Field(
         default=Path("data/models"),
         description=(
@@ -207,9 +203,9 @@ class WorkerSettings(StorageSettings):
     def scratch_dir(self) -> Path:
         """Disposable working directory for in-flight jobs.
 
-        ``svr.download`` and the detectors need real files, so a job runs
-        against local disk and uploads each stage's output to storage as
-        it completes. Nothing under here survives the job.
+        The detectors need real files, so a job assembles its pages onto
+        local disk and uploads each stage's output to storage as it
+        completes. Nothing under here survives the job.
         """
         return self.data_dir / "scratch"
 

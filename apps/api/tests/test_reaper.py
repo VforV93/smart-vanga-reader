@@ -1,10 +1,14 @@
-"""Tests for reaping jobs whose worker died holding a claim.
+"""Tests for dropping jobs that nothing is going to finish.
 
-The queue is in-process, so nothing else notices. Observed in
-production: a redeploy terminated the worker mid-detection and the job
-sat in `detecting` for hours while the replacement worker idled beside
-it. Re-submitting could not recover it either, because a non-terminal
-job is still a cache hit.
+Two sweeps, for two different absences. `reap_stale` catches a worker
+that died holding a claim — the queue is in-process, so nothing else
+notices; observed in production when a redeploy terminated the worker
+mid-detection and the job sat in `detecting` for hours while the
+replacement idled beside it. `abandon_idle_uploads` catches the
+opposite, a client that stopped sending pages.
+
+Either way the job is stuck non-terminal, and a non-terminal job is
+still a cache hit, so re-submitting cannot recover it.
 """
 
 from __future__ import annotations
@@ -12,12 +16,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi.testclient import TestClient
 from svr_api.jobs.registry import JobRegistry
-from svr_api.schemas import JobState
+from svr_api.schemas import ChapterMeta, JobState
 from svr_api.storage import LocalStorage
-
-_URL = "https://mangakatana.com/manga/boku-no-hero-academia.551/c{}"
 
 
 @pytest.fixture
@@ -28,7 +29,7 @@ def registry(tmp_path) -> JobRegistry:
 async def _seed(registry: JobRegistry, job_id: str, state: JobState) -> None:
     await registry.create(
         job_id=job_id,
-        source_url=_URL.format(1),
+        chapter=ChapterMeta(series="Test", chapter="1"),
         pipeline_version="0.0.1",
     )
     if state is not JobState.queued:
@@ -56,10 +57,19 @@ class TestReapStale:
         assert status.error.code == "interrupted"
         assert status.finished_at is not None
 
-    async def test_silent_downloading_job_is_failed(self, registry: JobRegistry):
+    async def test_a_downloading_job_is_not_this_reaper_s_business(
+        self, registry: JobRegistry
+    ):
+        """Since the pivot it means "the browser is uploading pages".
+
+        No worker has claimed it, so silence says nothing about a
+        worker. `abandon_idle_uploads` owns this case, and reports it as
+        `abandoned` rather than blaming a worker that was never there.
+        """
         await _seed(registry, "j2", JobState.downloading)
         _age(registry, "j2", 400)
-        assert await registry.reap_stale(180, set()) == ["j2"]
+        assert await registry.reap_stale(180, set()) == []
+        assert registry.get("j2").state == JobState.downloading
 
     async def test_recently_active_job_is_left_alone(self, registry: JobRegistry):
         """A working job reports progress; that is the whole signal."""
@@ -111,117 +121,47 @@ class TestReapStale:
         assert seen[-1] == JobState.failed
 
 
-class TestRecoveryAfterReaping:
-    """The user-facing half: a stranded chapter must become submittable."""
+class TestAbandonIdleUploads:
+    """The other way a job gets stuck: the *client* goes away.
 
-    def test_resubmitting_a_reaped_chapter_rebuilds_it(
-        self, api_client: TestClient
-    ):
-        """Reaping alone is not recovery — the chapter must be readable.
+    A job in `downloading` is waiting on PUTs from the browser that
+    submitted it. Nothing else will ever finish it, and a non-terminal
+    job is still a cache hit, so a closed tab would otherwise leave the
+    chapter permanently unopenable for everyone.
+    """
 
-        §4.9 returns failed jobs as-is so a genuine failure is not blindly
-        re-run. An interrupted job never reached a verdict, so that
-        reasoning does not apply; left cached it would be permanently
-        unreadable, since the error card offers no retry either.
-        """
-        import asyncio
+    async def test_an_idle_uploader_is_abandoned(self, registry: JobRegistry):
+        await _seed(registry, "j1", JobState.downloading)
+        registry._last_interest["j1"] = 0.0
 
-        r = api_client.post("/chapters", json={"url": _URL.format(1)})
-        job_id = r.json()["job_id"]
-        registry: JobRegistry = api_client.app.state.registry
+        assert await registry.abandon_idle_uploads(45) == ["j1"]
+        status = registry.get("j1")
+        assert status.state == JobState.failed
+        assert status.error.code == "abandoned"
 
-        # Worker claims it, then dies.
-        asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
-        _age(registry, job_id, 400)
-        assert asyncio.run(registry.reap_stale(180, set())) == [job_id]
+    async def test_an_active_uploader_is_left_alone(self, registry: JobRegistry):
+        """Every PUT touches the job, so a slow connection is presence."""
+        await _seed(registry, "j2", JobState.downloading)
+        registry.touch("j2")
 
-        again = api_client.post("/chapters", json={"url": _URL.format(1)})
-        assert again.status_code == 202, "should rebuild, not return the corpse"
-        assert again.json()["state"] == "queued"
+        assert await registry.abandon_idle_uploads(45) == []
+        assert registry.get("j2").state == JobState.downloading
 
-    def test_a_genuine_failure_is_still_not_retried(self, api_client: TestClient):
-        """The §4.9 guarantee must survive the interrupted carve-out."""
-        import asyncio
+    async def test_other_states_are_not_its_business(self, registry: JobRegistry):
+        """A queued job is dropped at claim; a detecting one is preempted."""
+        await _seed(registry, "j3", JobState.queued)
+        await _seed(registry, "j4", JobState.detecting)
+        registry._last_interest["j3"] = 0.0
+        registry._last_interest["j4"] = 0.0
 
-        from svr_api.schemas import JobError
+        assert await registry.abandon_idle_uploads(45) == []
 
-        r = api_client.post("/chapters", json={"url": _URL.format(3)})
-        job_id = r.json()["job_id"]
-        registry: JobRegistry = api_client.app.state.registry
-        asyncio.run(
-            registry.update(
-                job_id,
-                state=JobState.failed,
-                message="no such chapter",
-                error=JobError(code="chapter_not_found", message="no such chapter"),
-            )
-        )
-        again = api_client.post("/chapters", json={"url": _URL.format(3)})
-        assert again.status_code == 200
-        assert again.json()["error"]["code"] == "chapter_not_found"
+    async def test_it_forgets_what_the_job_still_owed(self, registry: JobRegistry):
+        """Those uploads can no longer complete anything."""
+        await _seed(registry, "j5", JobState.downloading)
+        registry.expect_uploads("j5", ["a" * 64, "b" * 64])
+        registry._last_interest["j5"] = 0.0
 
-    def test_an_unreaped_stuck_job_would_block_forever(
-        self, api_client: TestClient
-    ):
-        """Documents why the reaper is necessary, not just tidy.
+        await registry.abandon_idle_uploads(45)
 
-        Without it the job stays non-terminal, and a non-terminal job is
-        returned as a cache hit — so the chapter can never be retried.
-        """
-        import asyncio
-
-        r = api_client.post("/chapters", json={"url": _URL.format(2)})
-        job_id = r.json()["job_id"]
-        registry: JobRegistry = api_client.app.state.registry
-        asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
-        _age(registry, job_id, 9999)
-
-        # No reap: still a cache hit on a job nobody is working on.
-        again = api_client.post("/chapters", json={"url": _URL.format(2)})
-        assert again.status_code == 200
-        assert again.json()["state"] == "detecting"
-
-
-class TestDiscardIsComplete:
-    """Forgetting a job in memory alone is not forgetting it."""
-
-    def test_discarded_job_does_not_resurrect_from_storage(
-        self, api_client: TestClient
-    ):
-        """fetch() re-hydrates from status.json, so eviction must be durable.
-
-        Dropping only the in-memory entry left the next request free to
-        read the same corpse back out of storage.
-        """
-        import asyncio
-
-        r = api_client.post("/chapters", json={"url": _URL.format(4)})
-        job_id = r.json()["job_id"]
-        registry: JobRegistry = api_client.app.state.registry
-        asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
-        _age(registry, job_id, 400)
-        asyncio.run(registry.reap_stale(180, set()))
-
-        api_client.post("/chapters", json={"url": _URL.format(4)})  # triggers rebuild
-
-        # A fresh lookup must not find the interrupted status again.
-        assert asyncio.run(registry.fetch(job_id)).state == JobState.queued
-
-    def test_rebuild_can_recreate_the_same_job_id(self, api_client: TestClient):
-        """create() rejects a job whose status.json still exists.
-
-        Job ids are a hash of the URL, so a rebuild reuses the id — the
-        durable copy has to be gone or creation raises.
-        """
-        import asyncio
-
-        r = api_client.post("/chapters", json={"url": _URL.format(5)})
-        job_id = r.json()["job_id"]
-        registry: JobRegistry = api_client.app.state.registry
-        asyncio.run(registry.update(job_id, state=JobState.detecting, message="…"))
-        _age(registry, job_id, 400)
-        asyncio.run(registry.reap_stale(180, set()))
-
-        again = api_client.post("/chapters", json={"url": _URL.format(5)})
-        assert again.status_code == 202
-        assert again.json()["job_id"] == job_id
+        assert "j5" not in registry._pending_uploads

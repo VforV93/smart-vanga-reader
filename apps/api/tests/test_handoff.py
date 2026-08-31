@@ -19,17 +19,17 @@ import pytest
 from fastapi.testclient import TestClient
 from svr_api.jobs.queue import InMemoryQueue
 from svr_api.jobs.registry import JobRegistry
-from svr_api.schemas import JobState, QueuedJob
+from svr_api.schemas import ChapterMeta, JobState, QueuedJob
 from svr_api.storage import LocalStorage
 
-_URL = "https://mangakatana.com/manga/boku-no-hero-academia.551/c{}"
+from .conftest import enqueue
 
 
 class TestLanes:
     async def test_fresh_work_is_claimed_before_continuations(self):
         q = InMemoryQueue()
-        await q.put_continuation(QueuedJob(job_id="old", source_url="u", resume=True))
-        await q.put(QueuedJob(job_id="new", source_url="u"))
+        await q.put_continuation(QueuedJob(job_id="old", resume=True))
+        await q.put(QueuedJob(job_id="new"))
 
         assert (await q.claim(1)).job_id == "new"
         assert (await q.claim(1)).job_id == "old"
@@ -37,13 +37,13 @@ class TestLanes:
     async def test_continuations_keep_their_own_order(self):
         q = InMemoryQueue()
         for i in "abc":
-            await q.put_continuation(QueuedJob(job_id=i, source_url="u", resume=True))
+            await q.put_continuation(QueuedJob(job_id=i, resume=True))
         assert [(await q.claim(1)).job_id for _ in "abc"] == ["a", "b", "c"]
 
     async def test_depth_counts_both_lanes(self):
         q = InMemoryQueue()
-        await q.put(QueuedJob(job_id="a", source_url="u"))
-        await q.put_continuation(QueuedJob(job_id="b", source_url="u", resume=True))
+        await q.put(QueuedJob(job_id="a"))
+        await q.put_continuation(QueuedJob(job_id="b", resume=True))
 
         assert q.depth() == 2
         assert q.fresh_depth() == 1
@@ -58,7 +58,7 @@ class TestLanes:
         async def put_soon() -> None:
             await asyncio.sleep(0.05)
             await q.put_continuation(
-                QueuedJob(job_id="late", source_url="u", resume=True)
+                QueuedJob(job_id="late", resume=True)
             )
 
         asyncio.create_task(put_soon())
@@ -68,7 +68,7 @@ class TestLanes:
 
 def _mid_chapter(api_client: TestClient, worker_auth: dict[str, str]) -> str:
     """A claimed chapter that has published batch 1 of 8."""
-    job_id = api_client.post("/chapters", json={"url": _URL.format(1)}).json()["job_id"]
+    job_id = enqueue(api_client)
     api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
     api_client.post(
         f"/internal/jobs/{job_id}/status",
@@ -102,7 +102,7 @@ class TestHandOff:
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
         open_chapter = _mid_chapter(api_client, worker_auth)
-        api_client.post("/chapters", json={"url": _URL.format(2)})  # someone arrives
+        enqueue(api_client, 2)  # someone arrives
 
         r = _batch(api_client, worker_auth, open_chapter, 2)
 
@@ -112,7 +112,7 @@ class TestHandOff:
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
         open_chapter = _mid_chapter(api_client, worker_auth)
-        api_client.post("/chapters", json={"url": _URL.format(2)})
+        enqueue(api_client, 2)
 
         _batch(api_client, worker_auth, open_chapter, 2)
 
@@ -126,9 +126,9 @@ class TestHandOff:
     def test_the_continuation_says_resume(
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
-        """Otherwise the worker re-fetches the chapter from the source."""
+        """Otherwise the worker rebuilds the chapter from scratch."""
         open_chapter = _mid_chapter(api_client, worker_auth)
-        api_client.post("/chapters", json={"url": _URL.format(2)})
+        enqueue(api_client, 2)
         _batch(api_client, worker_auth, open_chapter, 2)
 
         api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)  # the fresh one
@@ -155,7 +155,7 @@ class TestHandOff:
         open_chapter = _mid_chapter(api_client, worker_auth)
         api_client.portal.call(
             api_client.app.state.queue.put_continuation,
-            QueuedJob(job_id="other", source_url="u", resume=True),
+            QueuedJob(job_id="other", resume=True),
         )
 
         assert _batch(api_client, worker_auth, open_chapter, 2).json()["action"] == (
@@ -171,7 +171,7 @@ class TestHandOff:
         are not published yet, and the batch would be redone.
         """
         open_chapter = _mid_chapter(api_client, worker_auth)
-        api_client.post("/chapters", json={"url": _URL.format(2)})
+        enqueue(api_client, 2)
 
         r = api_client.post(
             f"/internal/jobs/{open_chapter}/status",
@@ -187,7 +187,7 @@ class TestHandOff:
     ):
         """`ready` is the next thing that happens; there is nothing to hand."""
         open_chapter = _mid_chapter(api_client, worker_auth)
-        api_client.post("/chapters", json={"url": _URL.format(2)})
+        enqueue(api_client, 2)
 
         r = _batch(api_client, worker_auth, open_chapter, 8, total=8)
 
@@ -203,7 +203,7 @@ class TestHandOff:
 
         actions = []
         for n in (2, 3, 4):
-            api_client.post("/chapters", json={"url": _URL.format(n + 10)})
+            enqueue(api_client, n + 10)
             actions.append(_batch(api_client, worker_auth, open_chapter, n).json()["action"])
 
         assert actions == ["hand_off", "hand_off", "continue"]
@@ -213,7 +213,7 @@ class TestHandOff:
     ):
         """Nobody is waiting, so there is nothing to hand on to."""
         open_chapter = _mid_chapter(api_client, worker_auth)
-        api_client.post("/chapters", json={"url": _URL.format(2)})
+        enqueue(api_client, 2)
         api_client.app.state.registry._last_interest[open_chapter] = 0.0
 
         r = _batch(api_client, worker_auth, open_chapter, 2)
@@ -231,7 +231,9 @@ class TestReaperLeavesContinuationsAlone:
 
     async def _silent_detecting(self, registry: JobRegistry, job_id: str) -> None:
         await registry.create(
-            job_id=job_id, source_url=_URL.format(1), pipeline_version="0.0.1"
+            job_id=job_id,
+            chapter=ChapterMeta(series="Test", chapter="1"),
+            pipeline_version="0.0.1",
         )
         await registry.update(job_id, state=JobState.detecting, message="working")
         status = registry.get(job_id)

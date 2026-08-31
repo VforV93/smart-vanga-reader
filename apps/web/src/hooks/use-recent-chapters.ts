@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { getJob } from "@/lib/api";
+import {
+  progressStorageKey,
+  readReaderProgress,
+  type ReaderProgress,
+} from "@/lib/reader-progress";
 
 /**
  * Client-side "recently viewed" store, backed by localStorage.
@@ -96,50 +101,20 @@ export async function recordChapterView(
 }
 
 /**
- * Per-chapter reader progress written by the vanilla reader on every
- * state change (see apps/web/public/reader/reader.js). Same-origin
- * localStorage means iframe writes reach us via the `storage` event.
+ * The position the reader last reported for one chapter. Same-origin
+ * localStorage means the iframe's writes reach us via the `storage`
+ * event; the key and the shape live in `lib/reader-progress.ts`.
  */
-
-export interface ReaderProgress {
-  page_idx: number;
-  total_pages: number;
-  updated_at: number;
-}
-
-export function progressStorageKey(jobId: string): string {
-  return `svr:reader-progress:/chapters/${jobId}/manifest`;
-}
-
-function readProgress(jobId: string): ReaderProgress | null {
-  try {
-    const raw = localStorage.getItem(progressStorageKey(jobId));
-    if (!raw) return null;
-    const data = JSON.parse(raw);
-    if (
-      typeof data?.page_idx !== "number" ||
-      typeof data?.total_pages !== "number"
-    ) return null;
-    return {
-      page_idx: data.page_idx,
-      total_pages: data.total_pages,
-      updated_at: typeof data.updated_at === "number" ? data.updated_at : 0,
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function useReaderProgress(jobId: string): ReaderProgress | null {
   const [progress, setProgress] = useState<ReaderProgress | null>(() =>
-    readProgress(jobId)
+    readReaderProgress(jobId)
   );
 
   useEffect(() => {
-    setProgress(readProgress(jobId));
+    setProgress(readReaderProgress(jobId));
     const key = progressStorageKey(jobId);
     const onStorage = (e: StorageEvent) => {
-      if (e.key === key) setProgress(readProgress(jobId));
+      if (e.key === key) setProgress(readReaderProgress(jobId));
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);

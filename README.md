@@ -27,12 +27,19 @@ depends on how reliably we can extract panels + text regions from a page.
 
 ```
 src/svr/
-  download/    # Fetch manga chapters (per-source scrapers)
+  core/        # Torch-free schema, reading order, geometry, paths
+  detect/      # Detector backends behind one Predictor protocol
   labels/      # Ground-truth schema + LabelMe <-> internal converters
   eval/        # IoU / precision / recall / mAP metrics + CLI
+  reader/      # Manifest builder + the standalone `svr-reader serve` CLI
 data/          # Raw pages, labels, predictions  (gitignored)
 tests/
 ```
+
+`src/svr/download/` used to sit in this list. It is gone: the scrapers were
+deleted with the pivot to user-supplied content, and the typed source errors
+that outlived them by one increment went when the worker's assembly stage
+replaced their last caller. Nothing in this repo fetches third-party content.
 
 ## Setup
 
@@ -45,8 +52,9 @@ pip install -e ".[label,eval,dev]"
 ## End-to-end pipeline
 
 ```bash
-# 1. Download a chapter
-svr-download mha --chapter 1 --out data/raw/mha/chapter-1
+# 1. Start from pages you already have (one image per page, in reading
+#    order). Vanga does not fetch content; see CLAUDE.md invariant 0.
+#    e.g. data/raw/my-series/chapter-1/0001.png ...
 
 # 2. Label a handful of pages (LabelMe)
 labelme data/raw/mha/chapter-1 \
@@ -106,5 +114,6 @@ svr-reader serve \
 
 ## Data & copyright
 
-Raw manga scans are **not** committed. `data/` is gitignored. Use the
-downloader locally against sources you have the right to access.
+Raw manga scans are **not** committed. `data/` is gitignored. Nothing
+in this repo downloads content; work only with pages you have the
+right to hold locally.

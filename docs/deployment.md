@@ -3,8 +3,10 @@
 Three independently deployable components sharing one Spaces bucket:
 
 ```
-        Browser
-           │ HTTPS
+        Browser ─────────►  accounts.google.com   (sign-in)
+           │                www.googleapis.com    (Drive listings + bytes)
+           │ HTTPS          the user's own token, held in the tab,
+           │                never sent to anything below (note §5.10)
      ┌─────▼──────────────────────────────────┐
      │ App Platform                           │
      │                                        │
@@ -19,8 +21,10 @@ Three independently deployable components sharing one Spaces bucket:
              │
      ┌───────▼────────────────────────────────┐
      │ Spaces  smart-vanga-reader (ams3)      │
-     │   prod/jobs/{id}/…   artifacts         │
-     │   dev/jobs/{id}/…    local development │
+     │   prod/jobs/{id}/…      artifacts      │
+     │   prod/uploads/{id}/…   page bytes     │
+     │   prod/preds/{det}/{rev}/…  pred cache │
+     │   dev/…                 local dev      │
      │   models/{detector}/{revision}/…       │
      └────────────────────────────────────────┘
 ```
@@ -34,12 +38,67 @@ it was when the pipeline ran in-process.
 
 ### 1. Spaces
 
-Bucket `smart-vanga-reader` in `ams3`, **private**. Page images are
-served through short-lived presigned URLs, so nothing needs public read.
+Bucket `smart-vanga-reader` in `ams3`, **private**. Nothing in it needs
+public read: the one route that hands the browser bytes from the bucket,
+`GET /chapters/{id}/pages/{file}`, redirects to a short-lived presigned
+URL (`SVR_PRESIGNED_TTL_SECONDS`). That route only ever finds anything
+for chapters created before 2026-08-27 — a job submitted since has no
+page images in the bucket at all (§4.8 of the design note) — so on a
+bucket with no pre-pivot jobs left, presigning has nothing to sign and
+the setting stops mattering.
 
 Generate a **Spaces key** (API → Spaces Keys — *not* a Personal Access
 Token; a PAT cannot read bucket objects), scoped to this bucket with
 read + write + delete.
+
+**`catalog/mangaplus/` is orphaned and should be deleted.** It held the
+pre-built series catalog that `GET /catalog` served: `index.json`,
+`titles/{title_id}.json`, and `chapters/{chapter_id}.zip` — the last of
+which is archived page images, so this prefix is the one part of the
+bucket that is not small. The route, its builder script and every reader
+of the prefix were removed on 2026-08-27 (§4.1 of the design note), so
+nothing writes it, reads it, or would notice it going.
+
+Delete it from the Spaces console, or with any S3 client pointed at
+`https://ams3.digitaloceanspaces.com`. It sits *outside* `prod/` and
+`dev/`, so a recursive delete scoped to `catalog/` cannot reach job
+artifacts — which is also the reason to scope it explicitly rather than
+sweeping the bucket root.
+
+This is the only stored content the pivot orphaned. Job artifacts under
+`prod/jobs/` are untouched and still served.
+
+**Both components must set `SVR_DETECTOR` and `SVR_MODEL_REVISION` to the
+same values.** The API reads them to answer "which of these pages do you
+already have a prediction for" at submit time; the worker reads them to
+pick what it loads and where it writes. Disagreement is silent: the API
+probes a namespace nothing fills, every page is reported as needed, and
+the cross-user cache never hits. Check this whenever either component's
+env is edited — `.do/app.yaml` sets them on `ml-worker` only
+(`magi_v2_ultra` / `step-12000`), so the `api` component needs them set
+in the console to match, or it falls back to the code default `magi_v2`.
+
+Note which revision the worker writes under: the **configured**
+`SVR_MODEL_REVISION`, not the revision the loaded model reports about
+itself. Those are different values, and the difference is deliberate.
+`ModelInfo.revision` on a job's status is what actually got loaded and
+reads `unknown` for a stock `magi_v2`, which is the honest answer for
+provenance and the wrong one for a cache key — filing predictions under
+`unknown` would put them somewhere the API never probes. So a job whose
+status card shows `magi_v2 @ unknown` is not evidence of a
+misconfiguration. The thing to compare is the two components' env, and
+the thing to watch is whether the cache ever hits: a second submission of
+the same chapter should come back with an empty `needed_pages`.
+
+**Retiring a model orphans a prediction-cache namespace.** The cross-user
+prediction cache lives at `{prefix}preds/{detector}/{revision}/` (§4.8 of
+the design doc), and its namespace comes from `SVR_DETECTOR` +
+`SVR_MODEL_REVISION` — shared settings both components must agree on.
+Changing either starts a fresh, empty namespace; nothing reads or reaps
+the old one. After a model upgrade, delete the previous
+`preds/{old_detector}/{old_revision}/` prefix once you are sure you will
+not roll back to it. Entries are small JSON, so this is hygiene rather
+than cost control, but the prefixes accumulate one per retired model.
 
 ### 2. Publish the model checkpoint
 
@@ -98,6 +157,83 @@ Then set the three secrets (`SVR_SPACES_KEY`, `SVR_SPACES_SECRET`,
 `SVR_INTERNAL_TOKEN`) in the console — the committed spec carries
 `REPLACE_ME` placeholders, and a deploy with those unset fails at boot
 by design.
+
+### 6. Three Google values, if Drive sources are wanted
+
+Connecting a Google Drive folder as a library source (§5.10 of the design
+note) needs a Google Cloud project of your own, and **three values out of
+it, not one**: an OAuth client id, a Picker developer key, and the
+project number. Until all three are set the app still works for local
+folders, and the connect panel says "Drive support needs configuration"
+instead of sending anyone to an `invalid_client` page or opening a
+chooser that grants nothing.
+
+In Google Cloud Console, on a project of your own:
+
+1. **APIs & Services → Library** — enable **both** the **Google Drive
+   API** and the **Google Picker API**. The Picker is a separate API and
+   a build missing it fails at the chooser, not at sign-in.
+2. **OAuth consent screen** — External. What ships asks for
+   `drive.file`, which is a **non-sensitive** scope, so the consent
+   screen can be taken to **Published** with no verification review and
+   no security assessment. Until it is published it is in **Testing**,
+   where only accounts listed under **Test users** can grant anything
+   and everyone else is blocked with a message about the app not having
+   completed Google's verification — so add yourself and anyone else who
+   should be able to connect a Drive while it stays there.
+3. **Credentials → Create credentials → OAuth client ID → Web
+   application.** Under **Authorised JavaScript origins** add
+   `http://localhost:5173` for `make dev` and the deployed origin for
+   production. There are no redirect URIs to add: the token client hands
+   the token back in the page, so nothing is redirected anywhere.
+4. **Credentials → Create credentials → API key.** This is the Picker's
+   developer key. It is not a secret and is not treated as one — it
+   ships in the bundle. Because it does, restricting it by **HTTP
+   referrer** to the same origins is worth doing: the referrer
+   restriction is what limits who can spend it, and it is the only
+   restriction this key is known to want. How the key on Vanga's own
+   deployment is restricted is not recorded anywhere, so don't read this
+   as a description of it.
+5. **The project number** — the numeric one on the Cloud project's
+   dashboard, not the project *id*. This is the Picker's app id, and it
+   is the value that makes a pick register as a `drive.file` grant
+   against your app. Get it wrong and the Picker opens, the user picks,
+   and nothing is granted, which then reads like a scope problem rather
+   than a wrong number.
+6. Set all three constants in
+   `apps/web/src/lib/library/gdrive-auth.ts` — `GDRIVE_CLIENT_ID`,
+   `GDRIVE_API_KEY`, `GDRIVE_APP_ID` — and rebuild the `web` image. The
+   committed tree carries the values of Vanga's own Google project, so
+   this repo's builds work as-is; **a fork must replace all three with
+   its own project's values**, or its users will be consenting to
+   somebody else's Google app. (`isDriveConfigured()` only catches
+   `REPLACE_ME`-style placeholders, not inherited real values.) The
+   **client secret is not used and must not be pasted anywhere** — this
+   is a browser client, and it has no secret in the flow it uses.
+
+**All three are public values, not secrets**, which is why they are
+source constants rather than env vars or App Platform settings. A browser
+OAuth client id is in the page of every site that uses one; the Picker
+developer key is an API key with no secret in it, the kind of value that
+is protected by restricting where it may be spent rather than by being
+hidden; a project number is not a credential at all. This is the same call as the PostHog project key
+(see [Observability](#observability)), and it is also the practical one:
+`apps/web` is a static nginx image built once and served to everyone,
+with no runtime env plumbing to read a variable from.
+
+**The scope question is settled, and the answer is why no review is
+needed.** Until 2026-08-30 what shipped asked for `drive.readonly`, a
+**restricted** scope, and publishing under it would have meant Google's
+verification review including a CASA security assessment. The escape was
+always `drive.file` plus the Picker, held back on one unmeasured point:
+whether picking a *folder* grants access to the files underneath it. It
+was measured on 2026-08-30 and it does, two levels down, which is exactly
+the depth a Series/Chapter library needs, so one pick is one library. If
+Google's Picker behaviour ever changes, `GDRIVE_SCOPE` and
+`FOLDER_ACQUISITION` in `gdrive-auth.ts` are still the two lines that go
+back to `drive.readonly` plus a pasted folder link, and the paste form
+and its parser are still in the source for that reason — but going back
+means the verification review again (the scope row in §7).
 
 ## Shipping a change
 
@@ -290,8 +426,9 @@ Measured on a real 22-page chapter, not estimated:
 headroom for a longer chapter. 2 GiB is the honest choice.
 
 Throughput on one shared vCPU: **~1.3 s/page** for detection (vs 0.4 s
-on Apple-silicon MPS). A 52-page chapter is roughly 40 s download +
-70 s detect.
+on Apple-silicon MPS), so roughly 70 s to detect a 52-page chapter. This
+line used to add "+ 40 s download" in front of that; there is no download
+stage any more (§6.1 of the design note).
 
 Routing: `web` owns `/` as a catch-all and `api` owns the longer
 prefixes (`/chapters`, `/jobs`, `/healthz`), which win on longest-prefix
@@ -333,8 +470,19 @@ Platform's router.
 
 Submissions are limited to `SVR_SUBMIT_LIMIT` per client per
 `SVR_SUBMIT_WINDOW_SECONDS` (10/hour), the queue's **fresh** lane is
-capped at `SVR_MAX_QUEUE_DEPTH` (503 past it), and bodies over
-`SVR_MAX_REQUEST_BYTES` are refused with 413 before being buffered.
+capped at `SVR_MAX_QUEUE_DEPTH` (503 past it), a submission may declare
+at most `SVR_MAX_PAGES_PER_CHAPTER` pages (400, 422 past it), and bodies
+over `SVR_MAX_REQUEST_BYTES` (256 KiB) are refused with 413 before being
+buffered.
+
+Page uploads are the exception to that last cap, and the exception is
+deliberate: `PUT /chapters/{id}/pages/{hash}` is bulk by nature and gets
+`SVR_MAX_PAGE_BYTES` (16 MiB) instead, matched on the request path in the
+body-size middleware. It is also **not** rate limited, because one
+chapter is one submission and hundreds of uploads — the submission
+limiter counted that client once already. The ceiling a single client can
+push is therefore its submission budget times the page and size caps, not
+an unbounded stream.
 
 The limiter is a token bucket, not a fixed window: the two settings
 combine into a refill rate (10/3600 = one token every 6 minutes) against
@@ -342,16 +490,28 @@ a burst of 10. Pasting a few chapters at once is fine; emptying the
 bucket then costs 6 minutes per submission, with no hourly reset. It is
 per-process memory, so a restart clears every bucket.
 
-Two scheduling knobs are **not** in `.do/app.yaml` and run on their code
-defaults: `SVR_JOB_ABANDONED_SECONDS` (45) and `SVR_MAX_HANDOFFS_PER_JOB`
-(3). See §4.16 / §4.17 of the design note. Because they are not in the
-spec, changing either in production means editing the code default and
-shipping `make deploy-api` — not a console tweak.
+None of these caps are in `.do/app.yaml`, nor are the two scheduling
+knobs `SVR_JOB_ABANDONED_SECONDS` (45) and `SVR_MAX_HANDOFFS_PER_JOB` (3)
+(§4.16 / §4.17 of the design note). They all run on their code defaults,
+so changing one in production means editing the default and shipping
+`make deploy-api`, not a console tweak. Adding one to the spec is not a
+shortcut either: applying that file to the running app wipes the three
+secrets (see above).
 
 **Retention is deliberately absent.** A chapter averages 10 MB and the
 $5 Spaces plan includes 250 GiB — about 27,000 chapters — while a single
 worker at ~7 min/chapter would need months of continuous saturation to
 fill it. Storage is not the pressure point; the in-memory queue is.
+
+Uploads no longer add to that. This paragraph carried a caveat for one
+increment — page bytes sat in `uploads/` with nothing to remove them, and
+were expected to be duplicated again as per-job page images — and neither
+half survived. The worker deletes `uploads/{jobId}/` when a job reaches
+`ready` or fails with a verdict, and it never republishes the images at
+all, so what a finished chapter leaves behind is its predictions and its
+manifest. What does grow monotonically is the cross-user prediction cache
+under `{prefix}preds/`, which is small JSON per page and is *meant* to
+outlive every job that filled it.
 
 **`SVR_TRUSTED_PROXY_HOPS` is load-bearing and fails open.** The client
 IP is read that many entries from the right of `X-Forwarded-For`. On App
@@ -406,10 +566,42 @@ no-op, and dev builds never send). No backend involvement.
 - **Cold start re-downloads the checkpoint.** App Platform disks are
   ephemeral, so every restart pulls ~174 MB from Spaces. Same region,
   so seconds — but it is on the critical path before the first job.
-- **URL ingestion only.** Upload support (Phase 3) is not built. Source
-  reachability from a datacenter IP was verified from an Azure runner;
-  DigitalOcean's egress is a different ASN and is only truly proven by
-  this deployment.
+- ~~**Ingestion is not built.**~~ **Closed.** This bullet read four wrong
+  things in turn, kept here because each was the deployment's actual
+  state for a while and someone reading old logs will meet them: "URL
+  ingestion only; upload support (Phase 3) is not built", then "`POST
+  /chapters` answers `503 ingestion_disabled`", then "the worker's
+  assembly stage is missing", then "the browser half is not built, so the
+  public site has no way to submit a chapter and an idle worker is the
+  expected steady state". None hold now. The path is complete end to end:
+  the browser unpacks a CBZ or folder and hashes its pages, `POST
+  /chapters` negotiates which are wanted, `PUT
+  /chapters/{id}/pages/{hash}` takes those bytes, the job queues when the
+  last one lands, and the worker assembles the chapter from the uploads
+  plus the cross-user prediction cache and panels it (§4.1, §4.5, §5.3,
+  §5.9 of the design note). An idle worker is now a symptom again, not a
+  design consequence.
+
+  Two things to expect operationally that follow from *where the pages
+  live* rather than from anything unfinished. `prod/uploads/` stays small
+  and mostly empty: it is swept on `ready` (§4.8), and a chapter that
+  overlaps the prediction cache heavily uploads only the pages the cache
+  cannot answer — a re-run of a popular chapter can upload nothing at
+  all. And **opening a file requires https**, because `crypto.subtle` is
+  withheld from insecure origins; the app names that failure, but a
+  deployment reached over plain http on a non-localhost hostname cannot
+  ingest anything.
+- **Hand-deleting a half-panelled job's uploads is recoverable, but
+  wasteful.** The worker sweeps `{prefix}uploads/{jobId}/` on `ready`
+  and on a failure nobody will retry, and deliberately keeps it on a
+  hand-off, an `abandoned` and an `interrupted` — the job is
+  re-submittable and those bytes are the only copy of the pages it has
+  not reached (§4.8). If a sweep takes them anyway, the resume branch
+  re-checks what is still answerable and asks the returning client for
+  the missing pages (`needed_pages` is recomputed, not assumed empty),
+  so the chapter repairs itself on the next submission. Still: sweep
+  `uploads/` only for jobs that are `ready`, and leave everything else
+  alone — a kept upload is a page nobody has to re-send.
 
 ## Measured in production
 
@@ -433,8 +625,13 @@ Two things this deploy settled:
 - **SSE is not buffered** by App Platform's router. Frames arrived
   incrementally across the full 406 s job, so `use-job-events.ts` needs
   no polling fallback.
-- **Scraping works from DigitalOcean egress.** The Azure-runner probe
-  was only a proxy for this; the real thing downloads 52 pages in 33 s.
+- **Scraping worked from DigitalOcean egress** — 52 pages in 33 s. This
+  settled a genuinely open question at the time and then stopped
+  mattering. Source fetching was removed on 2026-08-27 (§4.10 of the
+  design note), and with it the manual `source-reachability` workflow
+  and its probe script, which had been answering the same question from
+  an Azure runner as a stand-in for this measurement. The 33 s download
+  row above is history, not something to expect.
 
 ## Troubleshooting
 
@@ -450,5 +647,16 @@ Two things this deploy settled:
 | Worker 401s on every claim | token differs between the two components |
 | `WeightsNotFoundError` at boot | checkpoint not published, or `SVR_MODEL_REVISION` mismatch |
 | Jobs stay `queued` forever | no worker running, or it cannot reach the API |
+| Job fails `interrupted` seconds after being claimed | a page had neither a cached prediction nor uploaded bytes — the client never finished uploading, or `uploads/{jobId}/` was deleted by hand (see Known gaps) |
+| Job fails `internal` before reporting `detecting` | usually a submission whose page names collide by stem; `error.log` names both offenders |
+| Every submission asks for every page | `SVR_DETECTOR`/`SVR_MODEL_REVISION` differ between `api` and `ml-worker`, so the cache namespace the API probes is not the one the worker fills |
 | Manifest 500s on a `ready` job | artifacts deleted under a running API (see retention gap) |
+| Reader says "this chapter's pages aren't on this device" | working as designed — the images live only in the browser that opened the file (§5.9), so a shared link, a second browser or a chapter past the 10-chapter LRU all land here. Nothing server-side to check |
+| "Open a chapter" fails immediately, mentioning a secure connection | the site was reached over plain http on a non-localhost host, so `crypto.subtle` is unavailable and pages cannot be hashed |
+| Job sits in `downloading`, then fails `abandoned` | the browser stopped uploading — tab closed, or the connection dropped mid-chapter. Re-submitting the same file resumes from whatever landed (§4.9) |
 | Every route 404s | missing `preserve_path_prefix: true` — App Platform strips the matched prefix, so /healthz arrives as / |
+| Drive connect panel says it needs configuration | at least one of the three Google constants in `gdrive-auth.ts` is still `REPLACE_ME` in the image being served (one-time setup step 6) |
+| Drive sign-in is blocked, or the popup refuses to open | the consent screen is in Testing and that Google account is not a listed test user; or the origin being used is not in the client's authorised JavaScript origins |
+| Folder chooser never opens, or errors after sign-in | Google Picker API not enabled on the project, or `GDRIVE_API_KEY` is wrong — or, if that key carries a referrer restriction, the origin being served is not covered by it (setup step 6) |
+| Folder chooser opens and picks, but the shelf then can't read anything | `GDRIVE_APP_ID` is not the project number, so the pick registered no `drive.file` grant. `connectDriveFolder` asks Drive the folder's name straight after the pick to catch exactly this at connect time rather than at first scan (§5.10) |
+| A user's Drive shelf is empty or unreadable, and nothing is in our logs | expected: Drive requests go from their browser to `googleapis.com` and never touch this deployment, so there is nothing server-side to check. Their token, their grant, their folder sharing (§5.10) |

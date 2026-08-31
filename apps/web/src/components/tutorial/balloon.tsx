@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 
 export type BalloonTail =
   | "top"
+  | "top-left"
   | "left"
   | "right"
   | "bottom-left"
@@ -15,6 +16,7 @@ export type BalloonTail =
 // get every variant purged.
 const TAIL_CLASS: Record<BalloonTail, string> = {
   top: "tour-balloon-tail--top",
+  "top-left": "tour-balloon-tail--top-left",
   left: "tour-balloon-tail--left",
   right: "tour-balloon-tail--right",
   "bottom-left": "tour-balloon-tail--bottom-left",
@@ -45,8 +47,13 @@ export function SpeechBalloon({
   const [shown, setShown] = useState(0);
   const done = shown >= text.length;
 
+  // The cleanup is what stops a balloon that goes away mid-line from
+  // leaving the mask flaring its speech lines for ever after: a greeting
+  // that expires on its timer, or a tour step that closes, unmounts the
+  // balloon without `done` ever flipping.
   useEffect(() => {
     onSpeakingChange?.(!done);
+    return () => onSpeakingChange?.(false);
   }, [done, onSpeakingChange]);
 
   useEffect(() => {

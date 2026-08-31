@@ -42,6 +42,10 @@ const state = {
                            // debug starts every layer on, the user can still
                            // switch some off, and re-entering starts over.
   prefs: null,             // control preferences; see DEFAULT_PREFS.
+  localPages: null,        // page name -> blob URL, when the embedding app
+                           // holds the chapter's images itself. Null under
+                           // `svr-reader serve` and for the bundled demo,
+                           // where pages_base serves them.
 };
 
 const els = {
@@ -462,14 +466,62 @@ function emit(event, detail) {
   );
 }
 
+// Resolves the wait in boot() once the page images arrive; see localPages().
+let localPagesReady = null;
+
 window.addEventListener("message", (e) => {
   if (e.origin !== window.location.origin) return;
   const d = e.data;
-  if (!d || d.type !== "svr-reader-cmd" || !state.manifest) return;
+  if (!d) return;
+  if (d.type === "svr-reader-pages") {
+    state.localPages = d.urls || {};
+    if (localPagesReady) {
+      localPagesReady();
+      localPagesReady = null;
+    } else if (state.manifest) {
+      render();
+    }
+    return;
+  }
+  if (d.type !== "svr-reader-cmd" || !state.manifest) return;
   if (d.cmd === "fullpage") toggleFullPage();
   else if (d.cmd === "settings") toggleSettings(d.open);
   else if (d.cmd === "advanced") toggleAdvanced(d.open);
 });
+
+/**
+ * Where a page's image comes from.
+ *
+ * The chapter's images may live only in the embedding app's browser
+ * storage — the server holds a page's bytes just long enough to panel
+ * it, and not at all for one answered from the prediction cache. When
+ * they've been handed over, they win; the manifest's own base is the
+ * fallback, which is what keeps `svr-reader serve` and the bundled demo
+ * chapter working untouched.
+ */
+function pageSrc(page) {
+  const local = state.localPages && state.localPages[page.image];
+  return local || `${state.manifest.pages_base}/${page.image}`;
+}
+
+/**
+ * Wait for the embedding app to hand over this chapter's images.
+ *
+ * Gated at boot rather than patched in afterwards: the first render
+ * would otherwise ask the server for pages it does not have, and the
+ * chapter would flash a screenful of broken images before the message
+ * landed. The timeout is the escape hatch for a parent that never
+ * answers — the pages then fail to load and say so, which is a better
+ * end than a reader stuck on "loading…" forever.
+ */
+const LOCAL_PAGES_TIMEOUT_MS = 8000;
+
+function localPages() {
+  return new Promise((resolve) => {
+    localPagesReady = resolve;
+    setTimeout(resolve, LOCAL_PAGES_TIMEOUT_MS);
+  });
+}
 
 // ── Boot ─────────────────────────────────────────────────────────────────
 
@@ -500,6 +552,7 @@ async function boot() {
   loadPrefs();
   syncPrefRows();
   try {
+    if (qs.get("local") === "1") await localPages();
     state.manifest = await fetchManifest(url);
     if (!state.manifest.pages?.length) throw new Error("manifest has no pages");
     initLayers();
@@ -509,6 +562,12 @@ async function boot() {
     emit("ready", { pages: state.manifest.pages.length });
     emitPrefs();
     schedulePoll();
+    // A page that will not load is not something the manifest can
+    // express: the images may live only in the browser the chapter was
+    // opened in, and this may not be it. The embedding app is the half
+    // that can do something about that, so it gets told.
+    els.image.addEventListener("error", () =>
+      emit("missing", { page: currentPage().image }));
     window.addEventListener("resize", updateTransform);
     narrowUI.addEventListener("change", updateHUD);
     document.addEventListener("keydown", onKey);
@@ -648,7 +707,7 @@ function preloadNeighbours() {
   for (let d = 1; d <= PRELOAD_RADIUS; d++) {
     for (const i of [state.pageIdx + d, state.pageIdx - d]) {
       if (i >= 0 && i < pages.length) {
-        wanted.push(`${state.manifest.pages_base}/${pages[i].image}`);
+        wanted.push(pageSrc(pages[i]));
       }
     }
   }
@@ -671,7 +730,7 @@ function preloadNeighbours() {
 
 function render() {
   const page = currentPage();
-  const src = `${state.manifest.pages_base}/${page.image}`;
+  const src = pageSrc(page);
   if (els.image.getAttribute("src") !== src) {
     els.image.setAttribute("src", src);
     els.image.onload = () => updateTransform();
@@ -1480,7 +1539,7 @@ function makeGhost(idx, offset) {
   const w = page.width * scale;
   const h = page.height * scale;
   const img = document.createElement("img");
-  img.src = `${state.manifest.pages_base}/${page.image}`;
+  img.src = pageSrc(page);
   img.draggable = false;
   Object.assign(img.style, {
     left: (els.viewport.clientWidth - w) / 2 + "px",

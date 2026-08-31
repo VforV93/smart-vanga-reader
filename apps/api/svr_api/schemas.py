@@ -12,148 +12,68 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field
 
 # ── Requests ─────────────────────────────────────────────────────────────
 
+# Lowercase hex SHA-256. Enforced at the schema boundary because the
+# hash is a storage key: an unconstrained string would let a submission
+# name any object under ``uploads/`` or ``preds/``.
+SHA256_HEX = r"^[0-9a-f]{64}$"
+
+
+class PageRef(BaseModel):
+    """One page as the client describes it, before any bytes are sent.
+
+    ``hash`` is the SHA-256 of the page's raw image bytes, computed
+    client-side while unpacking the archive. It is a claim, not a fact,
+    until ``PUT /chapters/{id}/pages/{hash}`` re-hashes the body and
+    compares — which is what keeps the shared prediction cache from
+    being poisoned (§4.9).
+
+    ``width``/``height`` come from the client because it has already
+    decoded the image to display it, and the API never will: it holds
+    no image library and the bytes only pass through it.
+    """
+
+    hash: Annotated[str, Field(pattern=SHA256_HEX)]
+    name: str
+    width: Annotated[int, Field(gt=0)]
+    height: Annotated[int, Field(gt=0)]
+
+
+class ChapterMeta(BaseModel):
+    """What the chapter calls itself.
+
+    Labels only — nothing downstream keys on these, which is why they
+    are free-form strings rather than a parsed series/volume/number.
+    The page count is deliberately absent: it is ``len(pages)`` on the
+    submission, and a second copy could only ever disagree with it.
+    """
+
+    series: str
+    chapter: str
+    title: str | None = None
+    # The archive the reader opened, kept so a job can be shown back to
+    # the person who submitted it in the terms they submitted it.
+    filename: str | None = None
+
 
 class CreateChapterRequest(BaseModel):
-    url: Annotated[
-        HttpUrl,
-        Field(
-            description=(
-                "Chapter URL. Normally a MangaPlus viewer URL "
-                "(https://mangaplus.shueisha.co.jp/viewer/{chapterId}), which "
-                "GET /titles/{titleId}/chapters hands back ready-made."
-            )
-        ),
-    ]
+    """A negotiation, not an upload: page identities first, bytes after.
 
+    The client sends the ordered page list; the API answers with the
+    subset whose bytes it actually needs (:class:`ChapterSubmitResponse`).
+    Everything already in the cross-user prediction cache is skipped, so
+    a chapter that overlaps one already processed uploads only its
+    differences (§4.9).
 
-# ── Search (MangaPlus) ───────────────────────────────────────────────────
-
-
-class TitleSummary(BaseModel):
-    """One series in a search result."""
-
-    title_id: int
-    name: str
-    author: str
-    language: str  # MangaPlus language code, e.g. "eng"
-    portrait_image_url: str | None = None
-    # Same vocabulary as CatalogTitle.status and KatanaTitleSummary.status.
-    # Only the catalog knows it: upstream's title list carries no
-    # publishing state, so a search result we do not hold locally stays
-    # "unknown" rather than costing a per-title upstream call to fill in.
-    status: str = "unknown"
-
-
-class SearchResponse(BaseModel):
-    query: str
-    titles: list[TitleSummary]
-
-
-class ChapterSummary(BaseModel):
-    """One chapter of a series, ready to submit.
-
-    ``viewer_url`` is what the client POSTs to ``/chapters`` — the
-    frontend never has to know how a chapter id becomes a URL.
+    The upper bound on ``pages`` is ``SVR_MAX_PAGES_PER_CHAPTER`` and is
+    checked in the route, since it is configuration rather than shape.
     """
 
-    chapter_id: int
-    name: str  # the source's own label, e.g. "#600"
-    chapter: str  # normalized for display, e.g. "600"
-    sub_title: str | None = None
-    thumbnail_url: str | None = None
-    viewer_url: str
-    # Listed by the source but only served to its subscribers. Submitting
-    # one fails, so the reader shows it locked instead of offering it.
-    locked: bool = False
-    # Held in the pre-built catalog, so opening it skips the source and is
-    # fast. Purely informational for the reader.
-    archived: bool = False
-
-
-class TitleChaptersResponse(BaseModel):
-    title: TitleSummary
-    overview: str | None = None
-    chapters: list[ChapterSummary]
-    # Reported by the source and reflecting the *API's* egress IP, not the
-    # browser's. Surfaced because chapter availability varies by region,
-    # so a support question about a missing chapter starts here.
-    region_code: str | None = None
-    viewing_period_description: str | None = None
-    # True when this list was served from the pre-built catalog rather
-    # than fetched live from the source.
-    from_catalog: bool = False
-
-
-# ── Search (MangaKatana) ─────────────────────────────────────────────────
-
-
-class KatanaChapterSummary(BaseModel):
-    """One MangaKatana chapter, ready to submit.
-
-    ``viewer_url`` is the site's own chapter href, accepted verbatim by
-    ``POST /chapters`` — same contract as :class:`ChapterSummary`.
-    """
-
-    name: str  # the site's own label, e.g. "Chapter 1190: Wailing Void"
-    chapter: str  # the number out of the URL — opaque, may be "1053.4"
-    viewer_url: str
-    # The site's own update date as written, e.g. "Aug-07-2026".
-    released_at: str | None = None
-
-
-class KatanaTitleSummary(BaseModel):
-    """One MangaKatana series in a search result."""
-
-    slug: str  # e.g. "one-piece.49"; series ids are slugs, not ints
-    name: str
-    cover_url: str | None = None
-    # Authors and artists joined with ", ", as in TitleSummary.author.
-    # Often empty on a fresh search — the source's search page names no
-    # author — and filled in server-side a few seconds later, which is why
-    # the frontend refetches a search once or twice. Chapter-list
-    # responses always carry it.
-    author: str = ""
-    # Same vocabulary as CatalogTitle.status, so one renderer covers both.
-    status: str = "unknown"
-    # The newest chapters the search page shows — up to 3, newest first.
-    latest_chapters: list[KatanaChapterSummary] = []
-
-
-class KatanaSearchResponse(BaseModel):
-    query: str
-    titles: list[KatanaTitleSummary]
-
-
-class KatanaTitleChaptersResponse(BaseModel):
-    title: KatanaTitleSummary
-    chapters: list[KatanaChapterSummary]  # oldest first, matching MangaPlus
-
-
-# ── Catalog (§ pre-built series held in storage) ─────────────────────────
-
-
-class CatalogTitle(BaseModel):
-    """One series held in the pre-built catalog."""
-
-    title_id: int
-    name: str
-    author: str
-    portrait_image_url: str | None = None
-    chapter_count: int
-    archived_count: int
-    # Publishing status (ongoing / completed / …) and when this title was
-    # first archived. Optional so an index written before these existed
-    # still loads.
-    status: str = "unknown"
-    downloaded_at: str | None = None
-
-
-class CatalogResponse(BaseModel):
-    titles: list[CatalogTitle]
+    pages: Annotated[list[PageRef], Field(min_length=1)]
+    chapter: ChapterMeta
 
 
 # ── Job status ───────────────────────────────────────────────────────────
@@ -161,6 +81,11 @@ class CatalogResponse(BaseModel):
 
 class JobState(str, Enum):
     queued = "queued"
+    # Receiving page bytes from the client that submitted the chapter.
+    # It kept the name it had when the *server* did the fetching: the
+    # phase still means "the pages are being assembled", the direction
+    # reversed with the pivot (§4.10), and a renamed state would have
+    # broken every stored status.json for a cosmetic gain.
     downloading = "downloading"
     detecting = "detecting"
     ready = "ready"
@@ -171,10 +96,12 @@ TERMINAL_STATES: frozenset[JobState] = frozenset({JobState.ready, JobState.faile
 
 # States only a worker that has claimed the job can set. Silence in one
 # of these means the worker is gone, which is what the registry's stale
-# reaper keys on. `queued` is deliberately absent: it has no owner yet.
-CLAIMED_STATES: frozenset[JobState] = frozenset(
-    {JobState.downloading, JobState.detecting}
-)
+# reaper keys on. `queued` is deliberately absent: it has no owner yet —
+# and so is `downloading`, since the pivot. A job receiving uploads is
+# owned by the browser, not a worker, and reaping it as `interrupted`
+# would blame a worker that was never involved; the registry's
+# upload sweep drops it as `abandoned` instead.
+CLAIMED_STATES: frozenset[JobState] = frozenset({JobState.detecting})
 
 
 class JobProgress(BaseModel):
@@ -182,6 +109,12 @@ class JobProgress(BaseModel):
     total: int
 
 
+# The first five are legacy-only: no live path emits them since the
+# pivot (the connectors that raised them are gone, and detector crashes
+# land as `internal`). They stay in the Literal because stored
+# status.json files carry them, and the registry treats an unparseable
+# status as an absent job — removing a member would silently discard
+# every chapter that ever failed with it.
 ErrorCode = Literal[
     "invalid_url",
     "source_unreachable",
@@ -205,13 +138,6 @@ RETRYABLE_ERROR_CODES: frozenset[str] = frozenset({"interrupted", "abandoned"})
 class JobError(BaseModel):
     code: ErrorCode
     message: str  # user-safe; full traceback lives in {job_dir}/error.log
-
-
-class ChapterMeta(BaseModel):
-    series: str
-    chapter: str
-    title: str | None = None
-    page_count: int
 
 
 class ModelInfo(BaseModel):
@@ -238,8 +164,11 @@ class JobStatus(BaseModel):
     # rather than waiting for ``state == ready``.
     batches: JobProgress | None = None
     error: JobError | None = None
+    # Recorded from the submission, so the status card can name the
+    # chapter it is waiting on. Null for jobs stored before the pivot,
+    # whose metadata was scraped rather than supplied — those status.json
+    # objects must keep loading, so this cannot become required.
     chapter: ChapterMeta | None = None
-    source_url: str
 
     # Metadata (§4.15)
     created_at: datetime
@@ -262,6 +191,38 @@ class JobStatus(BaseModel):
     state_durations_ms: dict[str, int] = Field(default_factory=dict)
 
 
+class ChapterSubmitResponse(BaseModel):
+    """The answer to a negotiation: the job, and what it still needs.
+
+    ``needed_pages`` is the subset of the submitted hashes whose bytes
+    the server does not already hold — neither as a prediction in the
+    cross-user cache nor as an upload against this job. The client
+    ``PUT``s exactly those and nothing else; an empty list means the
+    chapter is answerable from cache and is queued already.
+    """
+
+    status: JobStatus
+    needed_pages: list[str]
+
+
+class PageManifest(BaseModel):
+    """``jobs/{id}/pages.json`` — the submission, as persisted (§4.8).
+
+    Written once at create time and never rewritten, because it is what
+    the job *is*: change a page and the id changes with it. The worker
+    reads it to know the page order and filenames, since nothing else in
+    storage records them — uploads are keyed by content hash, which is
+    orderless by construction.
+    """
+
+    chapter: ChapterMeta
+    pages: list[PageRef]
+    # Deliberately NOT persisted: the negotiate-time needed_pages answer.
+    # It goes stale the moment anyone else's job fills the cache, and on
+    # a resume it would miss the predictions the first run cached — the
+    # worker probes the cache per page instead, which is always current.
+
+
 # ── Worker protocol (internal; not part of the browser-facing API) ───────
 
 
@@ -275,12 +236,10 @@ class QueuedJob(BaseModel):
     """
 
     job_id: str
-    source_url: str
-    # A continuation: the chapter is already downloaded and openable, and
+    # A continuation: the chapter is already assembled and openable, and
     # what is left is the batches after the first. The worker rebuilds
-    # its scratch from storage instead of re-fetching from the source,
-    # since the claim may land on a different worker than the one that
-    # downloaded it.
+    # its scratch from storage, since the claim may land on a different
+    # worker than the one that started the chapter.
     resume: bool = False
 
 

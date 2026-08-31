@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from svr_api.jobs.registry import JobRegistry
 from svr_api.schemas import JobState
 
-_URL = "https://mangakatana.com/manga/boku-no-hero-academia.551/c1"
+from .conftest import enqueue
 
 
 def _parse_sse_events(body: str) -> list[dict]:
@@ -35,8 +35,7 @@ def test_unknown_job_404(api_client: TestClient):
 
 
 def test_stream_emits_initial_then_terminal(api_client: TestClient):
-    posted = api_client.post("/chapters", json={"url": _URL}).json()
-    job_id = posted["job_id"]
+    job_id = enqueue(api_client)
 
     # Drive the job to terminal from a background thread so the SSE
     # response has something to stream and then close on.

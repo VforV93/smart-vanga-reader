@@ -11,7 +11,7 @@ import webbrowser
 from pathlib import Path
 
 from svr.core.paths import REPO_ROOT
-from svr.reader.manifest import build_manifest, write_manifest
+from svr.reader.manifest import build_manifest, pages_from_dir, write_manifest
 
 # Static assets served by the ``serve`` subcommand. Overridable via
 # ``SVR_READER_WEB_DIR`` so a future package split (or a dev copy of the
@@ -59,7 +59,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "build":
         manifest = build_manifest(
-            args.pred, args.pages, pages_base=args.pages_base, chapter=args.chapter
+            args.pred,
+            pages_from_dir(args.pages),
+            pages_base=args.pages_base,
+            chapter=args.chapter or args.pages.name,
         )
         path = write_manifest(manifest, args.out)
         pages_ct = len(manifest["pages"])

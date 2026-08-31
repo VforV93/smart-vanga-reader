@@ -24,21 +24,6 @@ export default defineConfig({
         target: "http://localhost:8000",
         changeOrigin: false,
       },
-      // Browsing MangaPlus. Without these, the dev server answers with
-      // index.html and the fetch fails parsing HTML as JSON — the API
-      // itself is fine, it just never gets asked.
-      "/search": {
-        target: "http://localhost:8000",
-        changeOrigin: false,
-      },
-      "/titles": {
-        target: "http://localhost:8000",
-        changeOrigin: false,
-      },
-      "/catalog": {
-        target: "http://localhost:8000",
-        changeOrigin: false,
-      },
       "/healthz": "http://localhost:8000",
     },
   },

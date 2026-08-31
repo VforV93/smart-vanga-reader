@@ -139,13 +139,14 @@ export function HelpPanel({ onReplayTour }: { onReplayTour?: () => void }) {
             </h2>
 
             <ol className="mt-4 space-y-3 text-sm">
-              <Step n={1} title="Search a manga">
-                Find a series by title or author, then pick any chapter
-                from the list.
+              <Step n={1} title="Open a chapter">
+                Drop in a CBZ or a folder of images. Your comic stays on
+                this device, and only the pages Vanga hasn't panelled
+                before are sent to be looked at.
               </Step>
-              <Step n={2} title="Breathe">
-                The chapter is downloaded and every panel + speech
-                balloon is detected automatically.
+              <Step n={2} title="Vanga looks at it">
+                Every panel and speech balloon in the chapter is detected
+                automatically.
               </Step>
               <Step n={3} title="Read panel by panel">
                 The reader zooms into each panel and reveals bubbles

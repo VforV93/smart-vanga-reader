@@ -1,18 +1,22 @@
 # smart-vanga-reader
 
-Smart online manga reader: parse pages into panels + text regions, render intelligently.
-Four parts: the `svr` Python library (`src/svr`), a FastAPI service (`apps/api`, package
-`svr_api`), an ML worker (`apps/worker`, package `svr_worker`), and a React webapp
-(`apps/web`) that embeds a vanilla-JS reader (`apps/web/public/reader/`, no build step —
-also served standalone by `svr-reader serve`).
+Smart online reader for comics **the user supplies**: parse pages into panels + text
+regions, render intelligently. Four parts: the `svr` Python library (`src/svr`), a
+FastAPI service (`apps/api`, package `svr_api`), an ML worker (`apps/worker`, package
+`svr_worker`), and a React webapp (`apps/web`) that opens the user's CBZ or folder
+in the browser and embeds a vanilla-JS reader (`apps/web/public/reader/`, no build
+step — also served standalone by `svr-reader serve`). The webapp is also a **library
+over folders the user connects**: one file at a time for a visitor, a browsable shelf
+for someone who already keeps a comics folder (`apps/web/src/lib/library/`, §5.10 and
+§5.11 of the design doc).
 
 ## Commands
 
 ```bash
 make dev                                        # api (:8000) + worker + web (:5173)
-.venv/bin/python -m pytest tests -q             # svr suite (~97 tests, torch-free, fast)
-.venv/bin/python -m pytest apps/api/tests -q    # API suite (~100 tests, torch-free)
-.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~18 tests)
+.venv/bin/python -m pytest tests -q             # svr suite (~95 tests, torch-free, fast)
+.venv/bin/python -m pytest apps/api/tests -q    # API suite (~237 tests, torch-free)
+.venv/bin/python -m pytest apps/worker/tests -q # worker suite (~93 tests)
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
 git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint changed files
@@ -31,6 +35,113 @@ make deploy-status                              # what's actually running
 
 ## Architecture invariants
 
+**0. Nothing in this repo fetches third-party content. The browser sends the pages.**
+As of 2026-08-27 the MangaKatana and MangaPlus connectors, the browse/catalog routes
+and the search UI are deleted. Ingestion is a negotiation followed by an upload:
+`POST /chapters` takes the ordered page hashes plus chapter labels and answers
+`ChapterSubmitResponse{status, needed_pages}`, then the client `PUT`s each needed
+page's bytes to `/chapters/{job_id}/pages/{page_hash}` (§4.1, §4.9). This is not a
+temporary shape to be worked around: a service that reproduces content on a user's
+instruction is making that reproduction itself and forfeits the hosting safe
+harbours, which is why the pivot happened. **Do not re-add server-side fetching of a
+user-named URL** — not as a convenience, not behind a flag, not "just for dev".
+Both halves are built: `apps/web` opens a CBZ or a folder of images entirely in the
+browser (unpack, hash, measure, upload), and renders the chapter from its own copy.
+Nine things follow that are easy to misread:
+   - **The page hash is the whole protocol.** Job identity is content-based
+     (`chapter_id_for` over the ordered page hashes, `jobs/ids.py`), the cross-user
+     prediction cache is keyed by page hash, and an upload's body is re-hashed
+     server-side before it is stored (`400 hash_mismatch`). That last check is the
+     cache-poisoning defence, not a formality: bytes stored under a hash they do not
+     have would hand somebody else's chapter an answer computed from this one.
+   - **`downloading` means "receiving pages from the browser".** The state kept its
+     name through the pivot; the direction reversed. It is therefore *not* in
+     `CLAIMED_STATES` (only `detecting` is) — no worker owns a job in it, so
+     `reap_stale` must not touch it, and `registry.abandon_idle_uploads` fails it as
+     `abandoned` instead when the submitter goes quiet.
+   - **The pipeline's first stage assembles, it does not fetch.** `_fetch_pages`
+     reads `jobs/{id}/pages.json` and puts one answer per page into scratch: the
+     cross-user prediction cache first, `uploads/{id}/` second, and
+     `MissingPagesError` → `failed(interrupted)` if neither has it (retryable, so
+     the uploads are kept and the re-submission asks only for what is gone). A page
+     answered from the cache is never pulled and never detected. Fresh jobs and
+     continuations run this same stage — `_restore_scratch` is gone — and resume
+     works because every new prediction is mirrored into the cache as its batch
+     completes, so re-assembling a half-detected chapter finds its earlier batches
+     sitting there. The worker therefore **never reports `downloading`**: assembly
+     is a message over `queued`, then straight to `detecting`.
+   - **Page names in one submission must be unique by stem.** A page's name is its
+     filename in scratch, the stem its prediction is stored under, and the key the
+     manifest looks that prediction up by, so `001.jpg` alongside `001.png` is a
+     page that stays pending for the life of the chapter. `_page_specs` rejects the
+     job as `internal` naming both offenders, and also rejects anything that is not
+     a plain basename. This is a contract the client has to meet, not something the
+     worker can repair. `apps/web` meets it by *generating* names — zero-padded
+     reading-order index plus extension, `0001.jpg` — rather than passing archive
+     paths through. Don't "fix" that back to the original filenames; the check
+     stays as the contract for any other client (`lib/chapter-source.ts`, §5.3).
+   - **Nothing writes `jobs/{id}/pages/` any more, and the browser holds the only
+     copy.** A job created after the pivot publishes no page images at all;
+     `GET /chapters/{id}/pages/{file}` and the `_restore_legacy_chapter` path exist
+     for pre-pivot jobs still in the bucket. `apps/web` keeps the pages it opened in
+     IndexedDB (`svr:chapters`, 10 chapters LRU) and hands them to the reader as
+     blob URLs over `postMessage`; for a page the prediction cache already answered,
+     the server never receives the bytes at all, so that copy is the only one in
+     existence. A chapter whose pages are not on this device is a normal outcome
+     (shared link, other browser, evicted) and the reader says so through the
+     `missing` reader event. See §5.9 and §5.7. The library's fast path is guarded
+     on exactly this: a shelf click skips straight to the reader only after
+     `hasChapterPages(jobId)` says the store still holds them, because a remembered
+     job id easily outlives the images it names. Don't drop that check to save a
+     lookup — it is what keeps a click on your own shelf off the "not on this
+     device" overlay (§5.11).
+   - **The reader must keep working without an app behind it.** `pageSrc()` in
+     `reader.js` prefers the handed-over local pages and falls back to
+     `${pages_base}/${page.image}`; that fallback is the live path for
+     `svr-reader serve` and the bundled `/tutorial` demo, not dead code. The
+     `local=1` query flag is what tells the reader to wait for the message before
+     its first render, and `read.tsx` sets it only when it actually holds pages.
+   - **`needed_pages` is a cache answer, not a diff of what you sent.** A page is
+     unneeded if its prediction is already in `preds/{detector}/{revision}/` or its
+     bytes are already uploaded against this job, so an empty list queues the job
+     immediately and a reopened tab can finish an interrupted upload.
+   - **The library is client-side, and the CORS proxy is the trap.** A connected
+     folder's catalogue, covers and read state live in the browser (`svr:library`
+     in IndexedDB), a remote provider's credential lives in tab memory only (next
+     bullet), and **no API route takes a source id or a path** — a shelf open
+     sends the same `ChapterMeta` labels any open sends and nothing about the
+     shelf around the chapter, so there is nothing on the server to point at a
+     library with. The first CORS failure on a cloud provider will suggest an API
+     route that fetches a user-named file id server-side. That is the same fact
+     pattern as fetching a user-named URL and it must not be built: a provider
+     fetches from the browser with the user's own credentials, or Vanga does not
+     support that source (§5.10, and the library row in §7).
+   - **The Drive token never leaves the tab.** `lib/library/gdrive-auth.ts` holds
+     the Google access token in a module variable and nothing else — not
+     localStorage, not IndexedDB, not the source record, and never a request to
+     Vanga's own origin. `getAccessToken` is deliberately not re-exported from
+     `lib/library/index.ts`, so the Drive provider is its only caller; keep it
+     that way. Every Drive request goes browser→`googleapis.com`. The scope is
+     `drive.file` and a folder is chosen through Google's Picker
+     (`pickDriveFolder`), settled by measurement on **2026-08-30**: picking a
+     folder does extend the grant to its subfolders, verified two levels down,
+     which is the depth a Series/Chapter library needs, so one pick is one
+     library. That is what lets Vanga ship Drive publicly with **no Google
+     verification review** — `drive.file` is non-sensitive where `drive.readonly`
+     is restricted. `GDRIVE_SCOPE` and `FOLDER_ACQUISITION` stay constants
+     because they are the flip back to the recorded fallback (`drive.readonly`
+     plus a pasted link, which is the only thing that can list a folder id merely
+     typed at it); `parseDriveFolderLink` and the paste form are dead-but-kept
+     for that reason, so don't delete them as unused. Three public build-time
+     constants, like the PostHog key: `GDRIVE_CLIENT_ID`, `GDRIVE_API_KEY` (the
+     Picker developer key) and `GDRIVE_APP_ID` (the Cloud project number, without
+     which a Picker opens, picks and grants nothing). `apps/web` has no env
+     plumbing and does not need any (§5.10, the scope row in §7,
+     `docs/deployment.md`).
+
+   See §4.1, §4.5, §4.8, §4.9, §4.10, §5.3, §5.7, §5.9, §5.10, §5.11 and the pivot
+   rows in §7 of `docs/webapp-architecture.md`.
+
 1. **`svr.core` is torch-free** (schema, order, geometry, paths). CI installs with no
    extras and imports it. Device/dtype helpers live in `svr.detect.device` for this reason.
 2. **The API process never imports torch.** Inference lives in `apps/worker`; `apps/api`
@@ -46,8 +157,12 @@ make deploy-status                              # what's actually running
    `ValkeyQueue` replaces it.
 2c. **The status response is the only channel to a running job** — nothing can push to a
    worker. It answers with a `WorkerDirective` (`status` + `action`), and the pipeline
-   obeys it at two stage boundaries only, after the download and after each detection
-   batch (`raise_for_directive`). Per-page heartbeats deliberately ignore it: they fire
+   obeys it at two stage boundaries only, at the *start* of assembly and after each
+   detection batch (`raise_for_directive`). Assembly checks on the way in rather than
+   on the way out because it now costs seconds rather than minutes: there is no point
+   assembling a chapter to find out afterwards that nobody wants it. That check used
+   to sit after the download, when the stage was the expensive one.
+   Per-page heartbeats deliberately ignore it: they fire
    from a detector thread, and raising there lands inside model code. Two actions matter —
    `stop` when nobody is waiting for the chapter (§4.16 of the design doc) and `hand_off`
    when a fresh submission outranks it (§4.17). Presence is tracked in memory by
@@ -55,9 +170,13 @@ make deploy-status                              # what's actually running
    present on its own, which is why **both** the status card and the reader hold a stream.
 2d. **The queue has two lanes.** Fresh submissions outrank continuations, because what a
    reader waits for is the *first* detection batch. A continuation carries
-   `QueuedJob.resume=True` and no cursor — the worker rebuilds scratch from storage and
-   counts the leading batches whose predictions are already there. That makes storage the
-   durable record, so a dropped or restart-orphaned chapter resumes instead of rebuilding.
+   `QueuedJob.resume=True` and no cursor — it re-runs the same assembly a fresh job
+   does and counts the leading batches whose predictions came back with the pages
+   (`_completed_batches`). What makes that work is the prediction cache: each batch's
+   output is written there as the batch completes, so storage is the durable record and
+   a dropped or restart-orphaned chapter resumes instead of rebuilding. `resume` changes
+   nothing but the message shown while scratch is rebuilt, which is why running a
+   continuation twice is harmless.
    Anything reading `queue.depth()` for abuse protection wants `fresh_depth()` instead.
 3. Detectors implement the `Predictor` Protocol (`src/svr/detect/base.py`); prediction
    serialization goes only through `svr/detect/io.py`; the training-time eval hook
@@ -77,7 +196,13 @@ make deploy-status                              # what's actually running
    `apps/web/src/types/api.ts` (needs manual update when schemas are added). Config changes
    touch `svr_api/config.py` + `apps/api/.env.example` (and `svr_worker/config.py` +
    `apps/worker/.env.example` for worker knobs) + usually codegen. Storage settings are
-   shared via `svr_api.config.StorageSettings`, which the worker inherits.
+   shared via `svr_api.config.StorageSettings`, which the worker inherits — including
+   `SVR_DETECTOR`/`SVR_MODEL_REVISION`, shared because they name the prediction-cache
+   namespace both processes must agree on (§4.13); the knobs for *loading* the model
+   stay worker-only. The namespace is always the *configured* pair, never
+   `ModelInfo.revision` — that reports the checkpoint actually loaded and is
+   `"unknown"` for a stock `magi_v2`, so filing predictions under it would put them
+   somewhere the API never probes and the cache would silently never hit.
    `apps/api/openapi.json` is gitignored — always regenerate.
 7. No `Path(__file__).parents[N]` chains — use `svr.core.paths` or an `SVR_` env var.
 8. The design doc is `docs/webapp-architecture.md`; API code cites its § numbers inline.

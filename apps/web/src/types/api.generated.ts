@@ -21,139 +21,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/search": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Search Titles
-         * @description Find series by name or author, across the catalog and upstream.
-         *
-         *     **The local catalog wins.** A series already archived is listed
-         *     first, so picking it opens from storage rather than the source. The
-         *     upstream catalogue then fills in everything not held locally, deduped
-         *     by title id.
-         *
-         *     Both halves are in-memory scans in the common case: the catalog index
-         *     is cached for :data:`~svr_api.catalog.DEFAULT_INDEX_TTL_SECONDS` and
-         *     the upstream title list for an hour, so typing does not fan out to
-         *     either backend per keystroke.
-         *
-         *     Each half fails independently — an unreachable source still returns
-         *     your catalog, and vice versa.
-         */
-        get: operations["search_titles_search_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/search/katana": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Search Katana
-         * @description Find MangaKatana series by name.
-         *
-         *     Every call is a scrape of the source's search page, so unlike
-         *     ``/search`` there is no local catalogue to fall back on — an
-         *     unreachable source is a 503, not a degraded result. Repeat queries
-         *     inside the browser's TTL are served from memory, which is what keeps
-         *     a debounced search box from being one request per keystroke.
-         */
-        get: operations["search_katana_search_katana_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/titles/katana/{slug}/chapters": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Katana Chapters
-         * @description Every chapter of a MangaKatana series, oldest first.
-         *
-         *     Declared ahead of ``/titles/{title_id}/chapters`` so the two are
-         *     matched in the intended order. They cannot actually collide — this
-         *     path has one more segment, and the other's ``title_id`` is an int —
-         *     but the order costs nothing and stops a later signature change from
-         *     quietly swallowing this route.
-         */
-        get: operations["list_katana_chapters_titles_katana__slug__chapters_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/catalog": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Catalog
-         * @description The series held in the pre-built catalog, with archive counts.
-         *
-         *     Served straight from the catalog index in storage — no source call,
-         *     so it works even when the source is unreachable.
-         */
-        get: operations["get_catalog_catalog_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/titles/{title_id}/chapters": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Chapters
-         * @description Every chapter of a series, oldest first, each ready to submit.
-         *
-         *     A catalogued title is served from the stored metadata — no source
-         *     call at all, and every archived chapter flagged. Otherwise the list
-         *     comes live from the source, with archive status filled in from the
-         *     catalog per chapter.
-         */
-        get: operations["list_chapters_titles__title_id__chapters_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/chapters": {
         parameters: {
             query?: never;
@@ -163,8 +30,40 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create Chapter */
+        /**
+         * Create Chapter
+         * @description Negotiate a chapter: identify it, then ask for what is missing.
+         */
         post: operations["create_chapter_chapters_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chapters/{job_id}/pages/{page_hash}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Page Image */
+        get: operations["get_page_image_chapters__job_id__pages__page_hash__get"];
+        /**
+         * Upload Page
+         * @description Accept one page's bytes for a job that is waiting for them.
+         *
+         *     Idempotent: re-sending a page that already landed is a no-op that
+         *     returns the current status, which is what makes a client safe to
+         *     retry a request whose response it never saw.
+         *
+         *     Not rate limited. A chapter is one submission and hundreds of
+         *     uploads, so a per-request budget here would throttle the very
+         *     clients the submission limiter already counted once.
+         */
+        put: operations["upload_page_chapters__job_id__pages__page_hash__put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -192,23 +91,6 @@ export interface paths {
          *     learns to stop polling and show the error instead.
          */
         get: operations["get_manifest_chapters__job_id__manifest_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/chapters/{job_id}/pages/{filename}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Page Image */
-        get: operations["get_page_image_chapters__job_id__pages__filename__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -287,37 +169,15 @@ export interface components {
             /** Reveal */
             reveal: boolean;
         };
-        /** CatalogResponse */
-        CatalogResponse: {
-            /** Titles */
-            titles: components["schemas"]["CatalogTitle"][];
-        };
         /**
-         * CatalogTitle
-         * @description One series held in the pre-built catalog.
+         * ChapterMeta
+         * @description What the chapter calls itself.
+         *
+         *     Labels only — nothing downstream keys on these, which is why they
+         *     are free-form strings rather than a parsed series/volume/number.
+         *     The page count is deliberately absent: it is ``len(pages)`` on the
+         *     submission, and a second copy could only ever disagree with it.
          */
-        CatalogTitle: {
-            /** Title Id */
-            title_id: number;
-            /** Name */
-            name: string;
-            /** Author */
-            author: string;
-            /** Portrait Image Url */
-            portrait_image_url?: string | null;
-            /** Chapter Count */
-            chapter_count: number;
-            /** Archived Count */
-            archived_count: number;
-            /**
-             * Status
-             * @default unknown
-             */
-            status: string;
-            /** Downloaded At */
-            downloaded_at?: string | null;
-        };
-        /** ChapterMeta */
         ChapterMeta: {
             /** Series */
             series: string;
@@ -325,48 +185,41 @@ export interface components {
             chapter: string;
             /** Title */
             title?: string | null;
-            /** Page Count */
-            page_count: number;
+            /** Filename */
+            filename?: string | null;
         };
         /**
-         * ChapterSummary
-         * @description One chapter of a series, ready to submit.
+         * ChapterSubmitResponse
+         * @description The answer to a negotiation: the job, and what it still needs.
          *
-         *     ``viewer_url`` is what the client POSTs to ``/chapters`` — the
-         *     frontend never has to know how a chapter id becomes a URL.
+         *     ``needed_pages`` is the subset of the submitted hashes whose bytes
+         *     the server does not already hold — neither as a prediction in the
+         *     cross-user cache nor as an upload against this job. The client
+         *     ``PUT``s exactly those and nothing else; an empty list means the
+         *     chapter is answerable from cache and is queued already.
          */
-        ChapterSummary: {
-            /** Chapter Id */
-            chapter_id: number;
-            /** Name */
-            name: string;
-            /** Chapter */
-            chapter: string;
-            /** Sub Title */
-            sub_title?: string | null;
-            /** Thumbnail Url */
-            thumbnail_url?: string | null;
-            /** Viewer Url */
-            viewer_url: string;
-            /**
-             * Locked
-             * @default false
-             */
-            locked: boolean;
-            /**
-             * Archived
-             * @default false
-             */
-            archived: boolean;
+        ChapterSubmitResponse: {
+            status: components["schemas"]["JobStatus"];
+            /** Needed Pages */
+            needed_pages: string[];
         };
-        /** CreateChapterRequest */
+        /**
+         * CreateChapterRequest
+         * @description A negotiation, not an upload: page identities first, bytes after.
+         *
+         *     The client sends the ordered page list; the API answers with the
+         *     subset whose bytes it actually needs (:class:`ChapterSubmitResponse`).
+         *     Everything already in the cross-user prediction cache is skipped, so
+         *     a chapter that overlaps one already processed uploads only its
+         *     differences (§4.9).
+         *
+         *     The upper bound on ``pages`` is ``SVR_MAX_PAGES_PER_CHAPTER`` and is
+         *     checked in the route, since it is configuration rather than shape.
+         */
         CreateChapterRequest: {
-            /**
-             * Url
-             * Format: uri
-             * @description Chapter URL. Normally a MangaPlus viewer URL (https://mangaplus.shueisha.co.jp/viewer/{chapterId}), which GET /titles/{titleId}/chapters hands back ready-made.
-             */
-            url: string;
+            /** Pages */
+            pages: components["schemas"]["PageRef"][];
+            chapter: components["schemas"]["ChapterMeta"];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -406,8 +259,6 @@ export interface components {
             batches?: components["schemas"]["JobProgress"] | null;
             error?: components["schemas"]["JobError"] | null;
             chapter?: components["schemas"]["ChapterMeta"] | null;
-            /** Source Url */
-            source_url: string;
             /**
              * Created At
              * Format: date-time
@@ -429,63 +280,6 @@ export interface components {
             state_durations_ms?: {
                 [key: string]: number;
             };
-        };
-        /**
-         * KatanaChapterSummary
-         * @description One MangaKatana chapter, ready to submit.
-         *
-         *     ``viewer_url`` is the site's own chapter href, accepted verbatim by
-         *     ``POST /chapters`` — same contract as :class:`ChapterSummary`.
-         */
-        KatanaChapterSummary: {
-            /** Name */
-            name: string;
-            /** Chapter */
-            chapter: string;
-            /** Viewer Url */
-            viewer_url: string;
-            /** Released At */
-            released_at?: string | null;
-        };
-        /** KatanaSearchResponse */
-        KatanaSearchResponse: {
-            /** Query */
-            query: string;
-            /** Titles */
-            titles: components["schemas"]["KatanaTitleSummary"][];
-        };
-        /** KatanaTitleChaptersResponse */
-        KatanaTitleChaptersResponse: {
-            title: components["schemas"]["KatanaTitleSummary"];
-            /** Chapters */
-            chapters: components["schemas"]["KatanaChapterSummary"][];
-        };
-        /**
-         * KatanaTitleSummary
-         * @description One MangaKatana series in a search result.
-         */
-        KatanaTitleSummary: {
-            /** Slug */
-            slug: string;
-            /** Name */
-            name: string;
-            /** Cover Url */
-            cover_url?: string | null;
-            /**
-             * Author
-             * @default
-             */
-            author: string;
-            /**
-             * Status
-             * @default unknown
-             */
-            status: string;
-            /**
-             * Latest Chapters
-             * @default []
-             */
-            latest_chapters: components["schemas"]["KatanaChapterSummary"][];
         };
         /** Manifest */
         Manifest: {
@@ -555,6 +349,30 @@ export interface components {
              */
             pending: boolean;
         };
+        /**
+         * PageRef
+         * @description One page as the client describes it, before any bytes are sent.
+         *
+         *     ``hash`` is the SHA-256 of the page's raw image bytes, computed
+         *     client-side while unpacking the archive. It is a claim, not a fact,
+         *     until ``PUT /chapters/{id}/pages/{hash}`` re-hashes the body and
+         *     compares — which is what keeps the shared prediction cache from
+         *     being poisoned (§4.9).
+         *
+         *     ``width``/``height`` come from the client because it has already
+         *     decoded the image to display it, and the API never will: it holds
+         *     no image library and the bytes only pass through it.
+         */
+        PageRef: {
+            /** Hash */
+            hash: string;
+            /** Name */
+            name: string;
+            /** Width */
+            width: number;
+            /** Height */
+            height: number;
+        };
         /** Panel */
         Panel: {
             /** Xyxy */
@@ -566,13 +384,6 @@ export interface components {
             ];
             /** Texts */
             texts: components["schemas"]["TextBox"][];
-        };
-        /** SearchResponse */
-        SearchResponse: {
-            /** Query */
-            query: string;
-            /** Titles */
-            titles: components["schemas"]["TitleSummary"][];
         };
         /**
          * TextBox
@@ -593,44 +404,6 @@ export interface components {
             ];
             /** Bridge To */
             bridge_to?: number | null;
-        };
-        /** TitleChaptersResponse */
-        TitleChaptersResponse: {
-            title: components["schemas"]["TitleSummary"];
-            /** Overview */
-            overview?: string | null;
-            /** Chapters */
-            chapters: components["schemas"]["ChapterSummary"][];
-            /** Region Code */
-            region_code?: string | null;
-            /** Viewing Period Description */
-            viewing_period_description?: string | null;
-            /**
-             * From Catalog
-             * @default false
-             */
-            from_catalog: boolean;
-        };
-        /**
-         * TitleSummary
-         * @description One series in a search result.
-         */
-        TitleSummary: {
-            /** Title Id */
-            title_id: number;
-            /** Name */
-            name: string;
-            /** Author */
-            author: string;
-            /** Language */
-            language: string;
-            /** Portrait Image Url */
-            portrait_image_url?: string | null;
-            /**
-             * Status
-             * @default unknown
-             */
-            status: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -676,152 +449,6 @@ export interface operations {
             };
         };
     };
-    search_titles_search_get: {
-        parameters: {
-            query: {
-                /** @description Series or author */
-                q: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SearchResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    search_katana_search_katana_get: {
-        parameters: {
-            query: {
-                /** @description Series name */
-                q: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["KatanaSearchResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_katana_chapters_titles_katana__slug__chapters_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["KatanaTitleChaptersResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_catalog_catalog_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CatalogResponse"];
-                };
-            };
-        };
-    };
-    list_chapters_titles__title_id__chapters_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                title_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TitleChaptersResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     create_chapter_chapters_post: {
         parameters: {
             query?: never;
@@ -834,6 +461,79 @@ export interface operations {
                 "application/json": components["schemas"]["CreateChapterRequest"];
             };
         };
+        responses: {
+            /** @description An existing job: a cache hit, one already in flight, or a half-panelled chapter picked back up. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChapterSubmitResponse"];
+                };
+            };
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChapterSubmitResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_page_image_chapters__job_id__pages__page_hash__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                page_hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_page_chapters__job_id__pages__page_hash__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                page_hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -881,38 +581,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_page_image_chapters__job_id__pages__filename__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                job_id: string;
-                filename: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
             };
             /** @description Validation Error */
             422: {

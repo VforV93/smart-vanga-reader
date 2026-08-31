@@ -11,10 +11,15 @@ import {
 
 /**
  * Home half of the first-visit tour: the mask introduces itself, points
- * at the (?) legend button and the search box (each lit by a spotlight
- * cutout in the dim layer), then hands off to /tutorial where a bundled
- * chapter demonstrates the reader. Modal on purpose — the backdrop
- * swallows clicks so the page can't change under the tour.
+ * at the (?) legend button (lit by a spotlight cutout in the dim layer),
+ * then points at the card you open a chapter with, then hands off to
+ * /tutorial where a bundled chapter demonstrates the reader. Modal on
+ * purpose — the backdrop swallows clicks so the page can't change under
+ * the tour.
+ *
+ * The third step used to spotlight a search box. It went with the search
+ * itself: chapters now arrive as files the reader already has, which is
+ * what the step in its place says.
  */
 
 type Step = {
@@ -40,12 +45,12 @@ const STEPS: Step[] = [
     next: "Got it",
   },
   {
-    target: '[data-tour="search"]',
+    target: '[data-tour="open"]',
     text:
-      "Here you summon your manga. Type a title, pick a chapter, and I " +
-      "fetch its pages and read them, finding panels and balloons all on " +
-      "my own. No help needed.",
-    next: "And then?",
+      "This is where your comics come in. A CBZ, or a folder of pages. " +
+      "They stay on your machine; I only ask for the pages I have never " +
+      "laid an eye on before.",
+    next: "Understood",
   },
   {
     text:

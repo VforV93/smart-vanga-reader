@@ -15,10 +15,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 from svr_api.jobs.registry import JobRegistry
-from svr_api.schemas import JobState
+from svr_api.schemas import ChapterMeta, JobState
 from svr_api.storage import LocalStorage
 
-_URL = "https://mangakatana.com/manga/boku-no-hero-academia.551/c{}"
+from .conftest import enqueue
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def registry(tmp_path) -> JobRegistry:
 async def _seed(registry: JobRegistry, job_id: str) -> None:
     await registry.create(
         job_id=job_id,
-        source_url=_URL.format(1),
+        chapter=ChapterMeta(series="Test", chapter="1"),
         pipeline_version="0.0.1",
     )
 
@@ -147,16 +147,11 @@ class TestAbandon:
 class TestClaimSkipsAbandoned:
     """The whole point: a worker is never handed a job nobody wants."""
 
-    def _submit(self, api_client: TestClient, n: int) -> str:
-        r = api_client.post("/chapters", json={"url": _URL.format(n)})
-        assert r.status_code == 202
-        return r.json()["job_id"]
-
     def test_abandoned_job_is_skipped_for_the_next_one(
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
-        stale = self._submit(api_client, 1)
-        wanted = self._submit(api_client, 2)
+        stale = enqueue(api_client, 1)
+        wanted = enqueue(api_client, 2)
         _idle_for(api_client.app.state.registry, stale, 200)
 
         r = api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
@@ -167,8 +162,8 @@ class TestClaimSkipsAbandoned:
     def test_skipped_job_is_failed_as_abandoned(
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
-        stale = self._submit(api_client, 1)
-        self._submit(api_client, 2)
+        stale = enqueue(api_client, 1)
+        enqueue(api_client, 2)
         _idle_for(api_client.app.state.registry, stale, 200)
 
         api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
@@ -182,7 +177,7 @@ class TestClaimSkipsAbandoned:
     ):
         """A run of skips shares one deadline, so the hold stays bounded."""
         for n in (1, 2, 3):
-            job_id = self._submit(api_client, n)
+            job_id = enqueue(api_client, n)
             _idle_for(api_client.app.state.registry, job_id, 200)
 
         started = time.monotonic()
@@ -195,7 +190,7 @@ class TestClaimSkipsAbandoned:
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
         """The reader's own polling is what speaks for a job it has open."""
-        job_id = self._submit(api_client, 1)
+        job_id = enqueue(api_client, 1)
         _idle_for(api_client.app.state.registry, job_id, 200)
 
         # 409: queued, nothing published yet. Still a live client asking.
@@ -217,7 +212,7 @@ class TestClaimSkipsAbandoned:
         """
         from svr_api.jobs import keys
 
-        job_id = self._submit(api_client, 1)
+        job_id = enqueue(api_client, 1)
         registry = api_client.app.state.registry
         registry.storage.put_bytes(
             keys.page_key(job_id, "001.webp"), b"webp", "image/webp"
@@ -233,7 +228,7 @@ class TestClaimSkipsAbandoned:
         self, api_client: TestClient, worker_auth: dict[str, str]
     ):
         """read.tsx hits GET /jobs/{id} on mount, via recordChapterView."""
-        job_id = self._submit(api_client, 1)
+        job_id = enqueue(api_client, 1)
         _idle_for(api_client.app.state.registry, job_id, 200)
 
         api_client.get(f"/jobs/{job_id}")
@@ -258,7 +253,7 @@ class TestClaimSkipsAbandoned:
         registry tests, and why both halves were also driven against a
         real server with curl.
         """
-        job_id = self._submit(api_client, 1)
+        job_id = enqueue(api_client, 1)
         registry = api_client.app.state.registry
         stream = registry.subscribe(job_id)
         api_client.portal.call(stream.__anext__)  # registers the subscriber
@@ -279,7 +274,7 @@ class TestClaimSkipsAbandoned:
         Together these two are the whole mechanism: presence wins while
         the stream is open, and the clock takes over the moment it is not.
         """
-        job_id = self._submit(api_client, 1)
+        job_id = enqueue(api_client, 1)
         registry = api_client.app.state.registry
         stream = registry.subscribe(job_id)
         api_client.portal.call(stream.__anext__)
@@ -315,8 +310,7 @@ class TestPreemptInFlight:
     """
 
     def _claimed(self, api_client: TestClient, worker_auth: dict[str, str]) -> str:
-        r = api_client.post("/chapters", json={"url": _URL.format(1)})
-        job_id = r.json()["job_id"]
+        job_id = enqueue(api_client)
         api_client.get("/internal/jobs/next?wait=1", headers=worker_auth)
         api_client.post(
             f"/internal/jobs/{job_id}/status",
@@ -437,25 +431,3 @@ def await_sync(api_client: TestClient, registry: JobRegistry, threshold: float):
     the lock to a loop the app never uses again.
     """
     return api_client.portal.call(registry.reap_stale, threshold, set())
-
-
-class TestResubmitAfterAbandon:
-    def test_abandoned_chapter_rebuilds_instead_of_replaying(
-        self, api_client: TestClient, worker_auth: dict[str, str]
-    ):
-        """Otherwise the reader who comes back is stuck on a dead cache hit.
-
-        The error card offers no retry, so a cached `abandoned` would make
-        the chapter permanently unopenable — strictly worse than the
-        wasted CPU this whole change exists to save.
-        """
-        url = _URL.format(1)
-        first = api_client.post("/chapters", json={"url": url}).json()["job_id"]
-        _idle_for(api_client.app.state.registry, first, 200)
-        api_client.get("/internal/jobs/next?wait=0.2", headers=worker_auth)
-        assert api_client.get(f"/jobs/{first}").json()["error"]["code"] == "abandoned"
-
-        again = api_client.post("/chapters", json={"url": url})
-
-        assert again.status_code == 202
-        assert again.json()["state"] == "queued"

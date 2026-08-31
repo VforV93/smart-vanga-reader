@@ -95,17 +95,12 @@ services:
         preserve_path_prefix: true
       - path: /jobs
         preserve_path_prefix: true
-      # Browse endpoints. Without these, a request to /search matches no
+      # Every API path needs an entry here. One that is missing matches no
       # API route, falls through to the web service's catch-all `/`, and
       # comes back as index.html — the "Unexpected token '<'" the reader
       # shows when it parses that HTML as JSON. Must mirror the dev proxy
-      # in apps/web/vite.config.ts.
-      - path: /search
-        preserve_path_prefix: true
-      - path: /titles
-        preserve_path_prefix: true
-      - path: /catalog
-        preserve_path_prefix: true
+      # in apps/web/vite.config.ts. (/search, /titles and /catalog lived
+      # here until the browse surface was removed.)
       - path: /healthz
         preserve_path_prefix: true
       # /internal is deliberately absent, and no catch-all `/` route is
@@ -116,6 +111,14 @@ services:
         value: spaces
       - key: SVR_STORAGE_PREFIX
         value: prod/
+      # Must match ml-worker's values below. The pair names the
+      # prediction-cache namespace the API probes at submit time and the
+      # worker fills; disagreement is silent and the cross-user cache
+      # simply never hits (docs/deployment.md, Spaces section).
+      - key: SVR_DETECTOR
+        value: magi_v2_ultra
+      - key: SVR_MODEL_REVISION
+        value: step-12000
       - key: SVR_SPACES_BUCKET
         value: smart-vanga-reader
       - key: SVR_SPACES_REGION

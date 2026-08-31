@@ -77,7 +77,7 @@ async def _run(client, settings, stop, run_job):
 
 class TestClaimLoop:
     async def test_processes_claimed_jobs(self, stop: asyncio.Event):
-        client = FakeClient([QueuedJob(job_id="a", source_url="https://mk/1")])
+        client = FakeClient([QueuedJob(job_id="a")])
         seen: list[str] = []
 
         async def fake_run_job(*, job_id: str, **_kw) -> None:
@@ -88,7 +88,7 @@ class TestClaimLoop:
 
     async def test_reports_the_model_on_claim(self, stop: asyncio.Event):
         """Nothing knows the model until a worker picks the job up."""
-        client = FakeClient([QueuedJob(job_id="a", source_url="https://mk/1")])
+        client = FakeClient([QueuedJob(job_id="a")])
 
         async def fake_run_job(**_kw) -> None:
             return None
@@ -104,8 +104,8 @@ class TestClaimLoop:
         """One bad chapter must not take the worker down with it."""
         client = FakeClient(
             [
-                QueuedJob(job_id="bad", source_url="https://mk/1"),
-                QueuedJob(job_id="good", source_url="https://mk/2"),
+                QueuedJob(job_id="bad"),
+                QueuedJob(job_id="good"),
             ]
         )
         seen: list[str] = []
@@ -150,7 +150,7 @@ class TestClaimLoop:
     async def test_concurrency_limit_is_respected(self, stop: asyncio.Event):
         """Oversubscribing CPU makes throughput worse, not better."""
         client = FakeClient(
-            [QueuedJob(job_id=str(i), source_url="https://mk/1") for i in range(6)]
+            [QueuedJob(job_id=str(i)) for i in range(6)]
         )
         active = 0
         peak = 0
@@ -167,7 +167,7 @@ class TestClaimLoop:
 
     async def test_shutdown_drains_in_flight_jobs(self):
         """SIGTERM on redeploy: finishing beats abandoning to 'interrupted'."""
-        client = FakeClient([QueuedJob(job_id="slow", source_url="https://mk/1")])
+        client = FakeClient([QueuedJob(job_id="slow")])
         finished: list[str] = []
 
         async def fake_run_job(*, job_id: str, **_kw) -> None:
@@ -242,13 +242,13 @@ class TestModelRevision:
 class TestJobLogContext:
     """A worker log line is useless if it doesn't say which job it is about.
 
-    The pipeline runs stages across `svr.download`, the detectors and
-    httpx, none of which take a job id — binding it for the life of the
-    task is what makes their output attributable.
+    The pipeline runs stages across storage, the detectors and httpx,
+    none of which take a job id — binding it for the life of the task is
+    what makes their output attributable.
     """
 
     async def test_job_id_is_bound_for_the_duration(self, stop: asyncio.Event):
-        client = FakeClient([QueuedJob(job_id="a", source_url="https://mk/1")])
+        client = FakeClient([QueuedJob(job_id="a")])
         bound: list[dict] = []
 
         async def fake_run_job(**_kw) -> None:
@@ -261,8 +261,8 @@ class TestJobLogContext:
         """A crashed job must not leave its id labelling the next one."""
         client = FakeClient(
             [
-                QueuedJob(job_id="bad", source_url="https://mk/1"),
-                QueuedJob(job_id="good", source_url="https://mk/2"),
+                QueuedJob(job_id="bad"),
+                QueuedJob(job_id="good"),
             ]
         )
         bound: list[dict] = []

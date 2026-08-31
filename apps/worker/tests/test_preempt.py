@@ -17,7 +17,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from PIL import Image
 from svr_api.jobs import keys
 from svr_api.schemas import JobState, JobStatus, WorkerAction, WorkerDirective
 from svr_worker.client import (
@@ -38,7 +37,6 @@ def _directive(action: WorkerAction) -> WorkerDirective:
             job_id="job1",
             state=JobState.detecting,
             message="…",
-            source_url="https://mangakatana.com/manga/x.1/c1",
             created_at=now,
             updated_at=now,
             pipeline_version="0.0.1",
@@ -114,13 +112,31 @@ class CountingPredictor:
         ]
 
 
+_NAMES = [f"{i:03d}.png" for i in range(1, 9)]  # 8 pages → 4 batches of 2
+
+
 @pytest.fixture
 def scratch(tmp_path: Path) -> Path:
     pages = tmp_path / "pages"
     pages.mkdir()
-    for i in range(1, 9):  # 8 pages → 4 batches of 2
-        Image.new("RGB", (500, 800), "white").save(pages / f"{i:03d}.png")
+    for name in _NAMES:
+        (pages / name).write_bytes(b"page")
     return tmp_path
+
+
+async def _detect(scratch: Path, client, storage, predictor, chapter, batch_size=2):
+    """Drive detection over the fixture chapter."""
+    await _do_detect(
+        "job1",
+        scratch,
+        client,
+        storage,
+        predictor,
+        batch_size,
+        chapter=chapter(_NAMES),
+        detector="magi_v2",
+        revision="step-12000",
+    )
 
 
 class TestCompletedBatches:
@@ -151,75 +167,53 @@ class TestCompletedBatches:
 
 
 class TestPreemption:
-    async def test_stop_halts_at_the_next_batch_boundary(self, scratch: Path):
+    async def test_stop_halts_at_the_next_batch_boundary(self, scratch: Path, chapter_of):
         """One batch of overshoot is the designed granularity, not a bug."""
         predictor = CountingPredictor()
         # Reports: 1 = phase start, 2 = batch 1 done.
         client = ScriptedClient("stop", at=2)
 
         with pytest.raises(JobAbandonedError):
-            await _do_detect("job1", scratch, client, FakeStorage(), predictor, 2)
+            await _detect(scratch, client, FakeStorage(), predictor, chapter_of)
 
         assert predictor.batches_run == 1
 
-    async def test_hand_off_halts_the_same_way(self, scratch: Path):
+    async def test_hand_off_halts_the_same_way(self, scratch: Path, chapter_of):
         predictor = CountingPredictor()
         client = ScriptedClient("hand_off", at=2)
 
         with pytest.raises(JobHandedOffError):
-            await _do_detect("job1", scratch, client, FakeStorage(), predictor, 2)
+            await _detect(scratch, client, FakeStorage(), predictor, chapter_of)
 
         assert predictor.batches_run == 1
 
-    async def test_the_batch_it_announced_is_still_published(self, scratch: Path):
+    async def test_the_batch_it_announced_is_still_published(self, scratch: Path, chapter_of):
         """The reader was told batch 1 landed, so batch 1 must be fetchable."""
         storage = FakeStorage()
         client = ScriptedClient("hand_off", at=2)
 
         with pytest.raises(JobHandedOffError):
-            await _do_detect("job1", scratch, client, storage, CountingPredictor(), 2)
+            await _detect(scratch, client, storage, CountingPredictor(), chapter_of)
 
         manifest = json.loads(storage.blobs[keys.manifest_key("job1")])
         detected = [p for p in manifest["pages"] if not p.get("pending")]
         assert len(detected) == 2
         assert manifest["complete"] is False
 
-    async def test_an_uncontended_job_runs_every_batch(self, scratch: Path):
+    async def test_an_uncontended_job_runs_every_batch(self, scratch: Path, chapter_of):
         predictor = CountingPredictor()
 
-        await _do_detect("job1", scratch, ScriptedClient(), FakeStorage(), predictor, 2)
+        await _detect(scratch, ScriptedClient(), FakeStorage(), predictor, chapter_of)
 
         assert predictor.batches_run == 4
 
 
-class TestRestoreScratch:
-    """A continuation may land on a worker that has never seen the chapter."""
-
-    async def test_pages_and_preds_both_come_back(self, tmp_path: Path):
-        from svr_api.storage import LocalStorage
-        from svr_worker.pipeline import _restore_scratch
-
-        storage = LocalStorage(tmp_path / "bucket")
-        storage.put_bytes(keys.page_key("job1", "001.png"), b"png", "image/png")
-        storage.put_bytes(keys.page_key("job1", "002.png"), b"png", "image/png")
-        storage.put_bytes(
-            keys.pred_key("job1", "001.json"), b"{}", "application/json"
-        )
-
-        scratch = tmp_path / "scratch"
-        await _restore_scratch("job1", scratch, ScriptedClient(), storage)
-
-        assert sorted(p.name for p in (scratch / "pages").iterdir()) == [
-            "001.png",
-            "002.png",
-        ]
-        # Restoring pages alone would republish every earlier batch as
-        # pending and walk the reader back to the start of the chapter.
-        assert [p.name for p in (scratch / "preds").iterdir()] == ["001.json"]
-
-
 class TestResume:
-    async def test_a_continuation_picks_up_where_it_stopped(self, scratch: Path):
+    """Rebuilding a continuation's scratch is `test_assembly.py`'s subject:
+    a continuation runs the same assembly a fresh job does. What is left
+    here is what detection makes of a scratch that is already half full."""
+
+    async def test_a_continuation_picks_up_where_it_stopped(self, scratch: Path, chapter_of):
         """The half-detected chapter is the input to the next run.
 
         Same scratch stands in for one rebuilt from storage — what the
@@ -227,79 +221,70 @@ class TestResume:
         """
         first = CountingPredictor()
         with pytest.raises(JobHandedOffError):
-            await _do_detect(
-                "job1", scratch, ScriptedClient("hand_off", at=2), FakeStorage(), first, 2
+            await _detect(
+                scratch, ScriptedClient("hand_off", at=2), FakeStorage(), first, chapter_of
             )
         assert first.pages_seen == ["001.png", "002.png"]
 
         second = CountingPredictor()
-        await _do_detect("job1", scratch, ScriptedClient(), FakeStorage(), second, 2)
+        await _detect(scratch, ScriptedClient(), FakeStorage(), second, chapter_of)
 
         assert second.batches_run == 3  # not 4 — batch 1 is not redone
         assert second.pages_seen == [
             "003.png", "004.png", "005.png", "006.png", "007.png", "008.png",
         ]
 
-    async def test_the_resumed_chapter_completes(self, scratch: Path):
+    async def test_the_resumed_chapter_completes(self, scratch: Path, chapter_of):
         with pytest.raises(JobHandedOffError):
-            await _do_detect(
-                "job1",
+            await _detect(
                 scratch,
                 ScriptedClient("hand_off", at=2),
                 FakeStorage(),
                 CountingPredictor(),
-                2,
+                chapter_of,
             )
 
         storage = FakeStorage()
-        await _do_detect(
-            "job1", scratch, ScriptedClient(), storage, CountingPredictor(), 2
-        )
+        await _detect(scratch, ScriptedClient(), storage, CountingPredictor(), chapter_of)
 
         manifest = json.loads(storage.blobs[keys.manifest_key("job1")])
         assert manifest["complete"] is True
         assert not any(p.get("pending") for p in manifest["pages"])
         assert len(manifest["pages"]) == 8
 
-    async def test_the_batch_counter_does_not_walk_backwards(self, scratch: Path):
+    async def test_the_batch_counter_does_not_walk_backwards(self, scratch: Path, chapter_of):
         """A resumed run announcing 0/4 would reset the reader's batch bar."""
         with pytest.raises(JobHandedOffError):
-            await _do_detect(
-                "job1",
+            await _detect(
                 scratch,
                 ScriptedClient("hand_off", at=2),
                 FakeStorage(),
                 CountingPredictor(),
-                2,
+                chapter_of,
             )
 
         client = ScriptedClient()
-        await _do_detect(
-            "job1", scratch, client, FakeStorage(), CountingPredictor(), 2
-        )
+        await _detect(scratch, client, FakeStorage(), CountingPredictor(), chapter_of)
 
         counters = [r["batches"] for r in client.reports if r.get("batches")]
         assert [(b.current, b.total) for b in counters] == [(1, 4), (2, 4), (3, 4), (4, 4)]
 
     async def test_the_resume_report_is_not_read_as_a_batch_boundary(
-        self, scratch: Path
+        self, scratch: Path, chapter_of
     ):
         """Otherwise a continuation hands straight back to the lane it came
         from, and the chapter ping-pongs without ever finishing."""
         with pytest.raises(JobHandedOffError):
-            await _do_detect(
-                "job1",
+            await _detect(
                 scratch,
                 ScriptedClient("hand_off", at=2),
                 FakeStorage(),
                 CountingPredictor(),
-                2,
+                chapter_of,
             )
 
         client = ScriptedClient()
-        await _do_detect(
-            "job1", scratch, client, FakeStorage(), CountingPredictor(), 2
-        )
+        await _detect(scratch, client, FakeStorage(), CountingPredictor(), chapter_of)
 
         from svr_api.schemas import JobStatusUpdate
 
