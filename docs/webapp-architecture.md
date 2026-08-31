@@ -1494,6 +1494,23 @@ the bytes, because keeping them is the thing the pivot ruled out.
 - ⚠️ No shared header/nav between home shell and reader. That's actually fine for our UX — the reader is meant to be immersive.
 - ⚠️ Can't easily overlay React UI (settings modal, back button) on the reader. The predicted solution is the one that was taken: there is a post-message contract in both directions (`svr-reader-cmd` and `svr-reader-pages` in, reader events out), and React draws over the iframe where it has to — the Home chip in the letterbox space, and the "not on this device" overlay. No React port was needed.
 
+**The page layer must never be promoted unbounded.** Learned on a real phone
+(2026-08-31): `will-change` on the page element gave it a permanently
+composited layer, and Blink rasterises a promoted transform node with an
+unbounded cull rect — the whole page at the current zoom, not the visible
+crop. At panel zoom that demanded ~56 megapixels from a screen that shows
+2.6, past mobile texture limits, and the GPU answered by dropping tiles:
+chunks of artwork missing, popping in on movement, gone again. Desktop GPUs
+absorb it and devtools emulation uses the desktop GPU, so only real hardware
+shows it. The rule this leaves behind: the crop is an ancestor
+`overflow: hidden` box positioned in screen coordinates (a real clip rect the
+compositor intersects into the layer's bounds), the page element itself is
+never `will-change`-promoted, and the preload window is device-aware (radius
+1 on coarse pointers or low-memory devices, 4 on desktop) because nine
+decoded 2000×3000 pages are a phone's entire image budget. Overlay geometry
+is untouched by all of this — the page keeps its intrinsic-pixel coordinate
+space and the crop is expressed outside it.
+
 ### 5.8 Dev proxy
 
 `vite.config.ts` proxies API paths to `http://localhost:8000`:

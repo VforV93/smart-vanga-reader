@@ -4,16 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Smart Vanga Reader</title>
-  <link rel="stylesheet" href="reader.css?v=22">
+  <link rel="stylesheet" href="reader.css?v=23">
 </head>
 <body>
   <div id="viewport">
     <!-- Carries the book-style page-turn rotation, so it never collides
          with the fit/zoom transform #page-canvas manages itself. -->
     <div id="flip">
-      <div id="page-canvas">
-        <img id="page-image" alt="">
-        <!-- .cover / .overlay boxes inserted dynamically -->
+      <!-- The crop, in *screen* coordinates: a plain overflow clip sized to
+           wherever the current panel lands on the glass. It exists so the
+           compositor is asked to rasterise only what fits the screen — a
+           clip applied inside #page-canvas instead (clip-path, its old
+           home) does not bound the layer, and a page scaled up to fill the
+           screen with one small panel is tens of megapixels of layer. See
+           updateTransform() in reader.js. -->
+      <div id="page-clip">
+        <div id="page-canvas">
+          <img id="page-image" alt="" decoding="async">
+          <!-- .cover / .overlay boxes inserted dynamically -->
+        </div>
       </div>
     </div>
     <!-- Shown over a page that is downloaded but not yet panelled. The
@@ -119,6 +128,6 @@
     </span>
   </div>
   <div id="error" hidden></div>
-  <script src="reader.js?v=24" type="module"></script>
+  <script src="reader.js?v=25" type="module"></script>
 </body>
 </html>

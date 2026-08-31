@@ -48,16 +48,53 @@ html, body {
   filter: blur(14px) grayscale(.4) brightness(.62);
 }
 
+/* The crop. Positioned and sized in screen pixels by updateTransform() to
+   the rectangle the current panel occupies on the glass, so neighbouring
+   panels don't bleed into the letterbox around it.
+
+   This used to be `clip-path: inset()` on #page-canvas, which drew the
+   same picture but bought nothing from the compositor: a clip applied
+   *inside* an element's own transform still leaves the whole page as the
+   layer's bounds, and animating clip-path repainted that whole page every
+   frame on the main thread. An ancestor overflow clip is a plain clip rect
+   in the property tree — the compositor intersects it into the layer's
+   visible rect and rasterises only the part that can be on screen. It is
+   also the containing block for #page-canvas, which is what makes the clip
+   apply to an absolutely positioned child at all. */
+#page-clip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  transition:
+    left 380ms cubic-bezier(.4, 0, .2, 1),
+    top 380ms cubic-bezier(.4, 0, .2, 1),
+    width 380ms cubic-bezier(.4, 0, .2, 1),
+    height 380ms cubic-bezier(.4, 0, .2, 1);
+}
+
+/* No will-change here on purpose. It promoted a layer whose bounds are the
+   page's *intrinsic* pixel size, and Blink gives a permanently-promoted
+   transform an unbounded cull rect — so a 1400x2100 page zoomed to a small
+   panel asked the compositor for ~56 megapixels of raster on a screen that
+   can show 2.6. Phones answer that by dropping tiles, which is what the
+   missing rectangles of artwork were. The transform transition promotes
+   the layer for the 380ms it runs, which is the bounded case we want. */
 #page-canvas {
   position: absolute;
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  transition:
-    transform 380ms cubic-bezier(.4, 0, .2, 1),
-    clip-path 380ms cubic-bezier(.4, 0, .2, 1);
-  will-change: transform, clip-path;
+  transition: transform 380ms cubic-bezier(.4, 0, .2, 1);
 }
+
+/* Set for one flushed frame while the reader re-fits itself to a changed
+   viewport (see writeLayout in reader.js) — a resize should land, not
+   animate. */
+#viewport.no-anim #page-clip,
+#viewport.no-anim #page-canvas { transition: none; }
 
 #page-image {
   display: block;

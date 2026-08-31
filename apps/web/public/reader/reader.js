@@ -50,6 +50,7 @@ const state = {
 
 const els = {
   canvas: document.getElementById("page-canvas"),
+  clip: document.getElementById("page-clip"),
   flip: document.getElementById("flip"),
   image: document.getElementById("page-image"),
   viewport: document.getElementById("viewport"),
@@ -568,7 +569,7 @@ async function boot() {
     // that can do something about that, so it gets told.
     els.image.addEventListener("error", () =>
       emit("missing", { page: currentPage().image }));
-    window.addEventListener("resize", updateTransform);
+    window.addEventListener("resize", () => updateTransform(true));
     narrowUI.addEventListener("change", updateHUD);
     document.addEventListener("keydown", onKey);
     els.viewport.addEventListener("click", onViewportClick);
@@ -698,7 +699,20 @@ function isBridgeRevealed(ownerIdx, bubble) {
 // where each page is a redirect to object storage. Warm the neighbours
 // instead: nearest pages first, both directions, and hold a reference so
 // the browser keeps them cached and decoded.
-const PRELOAD_RADIUS = 4;
+//
+// How many is a memory decision, not a bandwidth one. A decoded 1400x2100
+// page is ~11MB of bitmap and a 2000x3000 one ~23MB, and these are held
+// deliberately alive; eight neighbours plus the page on screen is over
+// 100MB of decoded images. A laptop absorbs that. A phone's whole image
+// decode budget is around that size, so overrunning it makes Chrome evict
+// decodes and raster tiles *while you read* — which looks like parts of a
+// page not being there until you nudge the view. Keep the window to the
+// two pages a turn can reach where memory is tight; that is still enough
+// for the page-turn ghost, which only ever previews an immediate
+// neighbour. deviceMemory is Chromium-only and absent elsewhere, hence the
+// pointer check alongside it.
+const PRELOAD_RADIUS =
+  touchUI.matches || (navigator.deviceMemory || 8) <= 4 ? 1 : 4;
 const preloadedPages = new Map(); // src -> Image, kept alive while in window
 
 function preloadNeighbours() {
@@ -788,7 +802,7 @@ function toggleDebug() {
   // the flag changes which classes count as enabled, so the panel's reveal
   // sequence grows on the way in and shrinks on the way out — textIdx has
   // to be re-clamped and the settings checkboxes re-synced, on top of the
-  // re-render that clip-path, cover visibility and overlay labels need.
+  // re-render that the crop, cover visibility and overlay labels need.
   onLayersChanged();
 }
 
@@ -902,11 +916,43 @@ function bridgeBox() {
   ];
 }
 
-function updateTransform() {
+// The layout last written to the DOM. Compared before every write because
+// updateTransform() runs on every state change *and* on every resize, and
+// on a phone `resize` is a stream: Chrome fires it through the whole URL-bar
+// collapse animation, and the React app sizes the iframe with `h-dvh`, which
+// tracks that. Re-writing an identical transform would restart the 380ms
+// zoom transition on each one.
+let lastLayout = "";
+
+/** Rounded to a thousandth of a pixel: far below anything that can show,
+ *  and it keeps a float that drifted in its last digits from counting as a
+ *  new layout. Also the reason no value ever reaches CSS in exponent
+ *  notation, which CSS would reject. */
+function px(v) { return v.toFixed(3) + "px"; }
+
+function writeLayout(cl, ct, cw, ch, transform, immediate) {
+  const key = `${cl}|${ct}|${cw}|${ch}|${transform}`;
+  if (key === lastLayout) return;
+  lastLayout = key;
+  // A resize is not a navigation: the view should follow the new viewport
+  // straight away rather than animate to it over 380ms.
+  if (immediate) els.viewport.classList.add("no-anim");
+  els.clip.style.left = px(cl);
+  els.clip.style.top = px(ct);
+  els.clip.style.width = px(cw);
+  els.clip.style.height = px(ch);
+  els.canvas.style.transform = transform;
+  if (immediate) {
+    void els.clip.offsetWidth; // flush, so the new values are the start state
+    els.viewport.classList.remove("no-anim");
+  }
+}
+
+function updateTransform(immediate) {
   const page = currentPage();
   // Debug mode forces a full-page view — colour-coded boxes are only
-  // meaningful when you can see the whole page at once, and the clip-
-  // path used by the panel view would hide most of them.
+  // meaningful when you can see the whole page at once, and the crop
+  // used by the panel view would hide most of them.
   const showFullPage =
     state.fullPage || state.debugBoxes || isSequenceless(page);
   const [vx1, vy1, vx2, vy2] = showFullPage
@@ -917,25 +963,39 @@ function updateTransform() {
   const boxW = vx2 - vx1;
   const boxH = vy2 - vy1;
   const margin = 24;
-  const vw = els.viewport.clientWidth - margin * 2;
-  const vh = els.viewport.clientHeight - margin * 2;
+  const vpW = els.viewport.clientWidth;
+  const vpH = els.viewport.clientHeight;
+  const vw = vpW - margin * 2;
+  const vh = vpH - margin * 2;
   if (boxW <= 0 || boxH <= 0 || vw <= 0 || vh <= 0) return;
   const scale = Math.min(vw / boxW, vh / boxH);
-  const dx = (els.viewport.clientWidth - boxW * scale) / 2 - vx1 * scale;
-  const dy = (els.viewport.clientHeight - boxH * scale) / 2 - vy1 * scale;
-  els.canvas.style.transform = `translate(${dx}px, ${dy}px) scale(${scale})`;
-  // Clip the canvas to the current panel so adjacent panels don't bleed
-  // into the letterbox space around it. inset() values are in the
-  // canvas's local (image-pixel) coordinate space.
-  if (showFullPage) {
-    els.canvas.style.clipPath = "none";
-  } else {
-    const t = vy1;
-    const r = page.width - vx2;
-    const b = page.height - vy2;
-    const l = vx1;
-    els.canvas.style.clipPath = `inset(${t}px ${r}px ${b}px ${l}px)`;
-  }
+  // Where the page's top-left corner lands on the glass, such that the
+  // chosen box ends up centred. Unchanged from when the canvas carried
+  // this translate directly.
+  const dx = (vpW - boxW * scale) / 2 - vx1 * scale;
+  const dy = (vpH - boxH * scale) / 2 - vy1 * scale;
+  // Crop to the current panel so adjacent panels don't bleed into the
+  // letterbox around it. The crop is #page-clip, an ancestor overflow box
+  // in *screen* coordinates — so it is exactly the box's on-screen
+  // rectangle, and #page-canvas is then translated relative to the crop's
+  // origin rather than the viewport's. The page keeps its image-pixel
+  // coordinate space either way, which is what every cover and overlay is
+  // positioned in; the two translates differ by the crop's origin and
+  // nothing else, so the picture is identical to the clip-path it replaces.
+  //
+  // Full page (and debug, and filler/pending pages) crops to the whole
+  // viewport: the page already fits inside it, so nothing is cut — but the
+  // compositor still gets a bound, and debug labels that overhang the top
+  // of the page survive.
+  const cl = showFullPage ? 0 : dx + vx1 * scale;
+  const ct = showFullPage ? 0 : dy + vy1 * scale;
+  const cw = showFullPage ? vpW : boxW * scale;
+  const ch = showFullPage ? vpH : boxH * scale;
+  writeLayout(
+    cl, ct, cw, ch,
+    `translate(${px(dx - cl)}, ${px(dy - ct)}) scale(${scale})`,
+    immediate
+  );
 }
 
 function updateHUD() {
