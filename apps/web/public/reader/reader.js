@@ -934,13 +934,51 @@ function bridgeBox() {
   ];
 }
 
-// The layout last written to the DOM. Compared before every write because
-// updateTransform() runs on every state change *and* on every resize, and
-// on a phone `resize` is a stream: Chrome fires it through the whole URL-bar
-// collapse animation, and the React app sizes the iframe with `h-dvh`, which
-// tracks that. Re-writing an identical transform would restart the 380ms
-// zoom transition on each one.
-let lastLayout = "";
+// ── The zoom glide ───────────────────────────────────────────────────────
+// Moving between panels changes two things at once: where the artwork sits
+// (a transform on #page-canvas) and which rectangle of the glass shows it
+// (#page-clip). They have to arrive together. Left to a CSS transition they
+// do not — they are separate properties, interpolated independently, and
+// the crop reaches the destination panel's width while the artwork is still
+// on its way, cutting a rectangle out of the page.
+//
+// So neither is transitioned. One rAF loop drives a single progress value
+// through the same 380ms and the same easing curve the CSS transition used,
+// and *derives* both the crop and the transform from it every frame. There
+// is one source of truth — the view: the box of the page being looked at,
+// in image pixels — and everything on screen is computed from it, so the
+// panel's edges are glued to the artwork for the whole glide and there is
+// nothing left to tighten afterwards.
+//
+// It is also cheaper than a compositor transition. Blink gives a transform
+// node with a *running animation* an unbounded cull rect, so a CSS glide
+// repaints the whole page every frame; a transform restyled per frame from
+// script is an ordinary style change, and the cull rect stays inside the
+// crop — which now tracks the panel rather than being held open across it.
+
+const ZOOM_MS = 380;
+
+/** cubic-bezier(.4, 0, .2, 1) — the curve the CSS transition used, so the
+ *  glide keeps exactly the motion it had. Newton's method to invert x, then
+ *  the matching y; well inside a pixel over this duration. */
+function cubicBezierEase(x1, y1, x2, y2) {
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+  const atX = (t) => ((ax * t + bx) * t + cx) * t;
+  const slopeX = (t) => (3 * ax * t + 2 * bx) * t + cx;
+  return (x) => {
+    let t = x;
+    for (let i = 0; i < 6; i++) {
+      const err = atX(t) - x;
+      if (Math.abs(err) < 1e-6) break;
+      const s = slopeX(t);
+      if (Math.abs(s) < 1e-6) break;
+      t -= err / s;
+    }
+    return ((ay * t + by) * t + cy) * t;
+  };
+}
+const easeZoom = cubicBezierEase(.4, 0, .2, 1);
 
 /** Rounded to a thousandth of a pixel: far below anything that can show,
  *  and it keeps a float that drifted in its last digits from counting as a
@@ -948,67 +986,97 @@ let lastLayout = "";
  *  notation, which CSS would reject. */
 function px(v) { return v.toFixed(3) + "px"; }
 
-// The crop currently on the element, the one this layout is heading for,
-// and the timer that tightens onto the latter once the zoom has stopped
-// moving. The settle is a little longer than the transition so it lands
-// after it rather than during.
-let appliedCrop = null;
-let cropTarget = null;
-let cropSettleTimer = null;
-const CROP_SETTLE_MS = 420;
-
-function setCrop(l, t, w, h) {
-  appliedCrop = [l, t, w, h];
-  els.clip.style.left = px(l);
-  els.clip.style.top = px(t);
-  els.clip.style.width = px(w);
-  els.clip.style.height = px(h);
+/**
+ * Everything on screen, computed from one view.
+ *
+ * `open` is how far the crop has let go of the box and spread to the whole
+ * viewport: 0 in panel view, where the crop is exactly the box's on-screen
+ * rectangle, and 1 for the full page, where it is the viewport (the page
+ * already fits inside it, so nothing is cut, and debug labels that overhang
+ * the top of the page survive). In between it is a blend of the two, which
+ * always contains the box — so a glide in or out of the full page cannot
+ * cut either, even though only `open === 0` is glued to the panel edges.
+ */
+function fitView(view) {
+  const margin = 24;
+  const vpW = els.viewport.clientWidth;
+  const vpH = els.viewport.clientHeight;
+  const boxW = view.vx2 - view.vx1;
+  const boxH = view.vy2 - view.vy1;
+  if (boxW <= 0 || boxH <= 0 || vpW - margin * 2 <= 0 || vpH - margin * 2 <= 0) {
+    return null;
+  }
+  const scale = Math.min((vpW - margin * 2) / boxW, (vpH - margin * 2) / boxH);
+  // Where the page's top-left corner lands on the glass, such that the
+  // chosen box ends up centred.
+  const dx = (vpW - boxW * scale) / 2 - view.vx1 * scale;
+  const dy = (vpH - boxH * scale) / 2 - view.vy1 * scale;
+  const bl = dx + view.vx1 * scale;
+  const bt = dy + view.vy1 * scale;
+  const o = view.open;
+  const cl = bl * (1 - o);
+  const ct = bt * (1 - o);
+  const cw = boxW * scale * (1 - o) + vpW * o;
+  const ch = boxH * scale * (1 - o) + vpH * o;
+  // #page-canvas is positioned inside the crop, so its translate is
+  // relative to the crop's origin rather than the viewport's. The page
+  // keeps its image-pixel coordinate space either way, which is what every
+  // cover and overlay is positioned in.
+  return { cl, ct, cw, ch, tx: dx - cl, ty: dy - ct, scale };
 }
 
-function writeLayout(cl, ct, cw, ch, transform, immediate) {
-  const key = `${cl}|${ct}|${cw}|${ch}|${transform}`;
-  if (key === lastLayout) return;
-  lastLayout = key;
-  // A resize is not a navigation: the view should follow the new viewport
-  // straight away rather than animate to it over 380ms.
-  if (immediate) els.viewport.classList.add("no-anim");
-  // The crop and the transform are separate properties, so a transition
-  // interpolates them independently — and they do not travel together. The
-  // crop reaches the new panel's width long before the artwork has finished
-  // sliding under it, and for the rest of the zoom it cuts a rectangle out
-  // of the page: solid background, straight edges, sitting over the
-  // artwork. Holding the crop open across both the old rectangle and the
-  // new one for the length of the zoom makes that impossible, because the
-  // union is never smaller than either end. It shows a little neighbouring
-  // art mid-zoom, which is what the clip-path this replaced did anyway, and
-  // the timer tightens onto the exact rectangle once nothing is moving.
-  //
-  // The union is taken against the crop that is actually on the element,
-  // not against the last target: steps arriving faster than the settle
-  // leave the crop already opened for a zoom still in flight, and narrowing
-  // to the new pair would cut the artwork that zoom is still moving. Every
-  // crop is inside the viewport, so unioning them can never exceed it.
-  const prev = appliedCrop;
-  cropTarget = [cl, ct, cw, ch];
-  const zooming =
-    !immediate && prev &&
-    parseFloat(getComputedStyle(els.canvas).transitionDuration) > 0;
-  clearTimeout(cropSettleTimer);
-  if (zooming) {
-    const l = Math.min(prev[0], cl);
-    const t = Math.min(prev[1], ct);
-    setCrop(l, t,
-      Math.max(prev[0] + prev[2], cl + cw) - l,
-      Math.max(prev[1] + prev[3], ct + ch) - t);
-    cropSettleTimer = setTimeout(() => setCrop(...cropTarget), CROP_SETTLE_MS);
-  } else {
-    setCrop(cl, ct, cw, ch);
+function applyView(view) {
+  const f = fitView(view);
+  if (!f) return;
+  els.clip.style.left = px(f.cl);
+  els.clip.style.top = px(f.ct);
+  els.clip.style.width = px(f.cw);
+  els.clip.style.height = px(f.ch);
+  els.canvas.style.transform =
+    `translate(${px(f.tx)}, ${px(f.ty)}) scale(${f.scale})`;
+  appliedView = view;
+}
+
+function lerpView(a, b, e) {
+  return {
+    vx1: a.vx1 + (b.vx1 - a.vx1) * e,
+    vy1: a.vy1 + (b.vy1 - a.vy1) * e,
+    vx2: a.vx2 + (b.vx2 - a.vx2) * e,
+    vy2: a.vy2 + (b.vy2 - a.vy2) * e,
+    open: a.open + (b.open - a.open) * e,
+  };
+}
+
+// The view currently on screen — the interpolated one while a glide runs,
+// which is what makes an interrupted glide continue from where the eye last
+// saw it rather than snapping back to its start.
+let appliedView = null;
+let zoomRaf = 0;
+// The target the last call asked for, so a repeated request for the view we
+// are already showing (or already gliding towards) is ignored rather than
+// restarting the glide. The viewport is part of it because the fit depends
+// on it: a resize genuinely is a new target.
+let zoomKey = "";
+
+function stopZoom() {
+  if (zoomRaf) cancelAnimationFrame(zoomRaf);
+  zoomRaf = 0;
+}
+
+function glideTo(view, immediate) {
+  stopZoom();
+  if (immediate || !appliedView || reducedMotion()) {
+    applyView(view);
+    return;
   }
-  els.canvas.style.transform = transform;
-  if (immediate) {
-    void els.clip.offsetWidth; // flush, so the new values are the start state
-    els.viewport.classList.remove("no-anim");
-  }
+  const from = appliedView;
+  const start = performance.now();
+  const step = (now) => {
+    const t = Math.min(1, (now - start) / ZOOM_MS);
+    applyView(t >= 1 ? view : lerpView(from, view, easeZoom(t)));
+    zoomRaf = t < 1 ? requestAnimationFrame(step) : 0;
+  };
+  zoomRaf = requestAnimationFrame(step);
 }
 
 function updateTransform(immediate) {
@@ -1023,42 +1091,19 @@ function updateTransform(immediate) {
     : state.bridgeTo >= 0
       ? bridgeBox()
       : currentPanel().xyxy;
-  const boxW = vx2 - vx1;
-  const boxH = vy2 - vy1;
-  const margin = 24;
-  const vpW = els.viewport.clientWidth;
-  const vpH = els.viewport.clientHeight;
-  const vw = vpW - margin * 2;
-  const vh = vpH - margin * 2;
-  if (boxW <= 0 || boxH <= 0 || vw <= 0 || vh <= 0) return;
-  const scale = Math.min(vw / boxW, vh / boxH);
-  // Where the page's top-left corner lands on the glass, such that the
-  // chosen box ends up centred. Unchanged from when the canvas carried
-  // this translate directly.
-  const dx = (vpW - boxW * scale) / 2 - vx1 * scale;
-  const dy = (vpH - boxH * scale) / 2 - vy1 * scale;
-  // Crop to the current panel so adjacent panels don't bleed into the
-  // letterbox around it. The crop is #page-clip, an ancestor overflow box
-  // in *screen* coordinates — so it is exactly the box's on-screen
-  // rectangle, and #page-canvas is then translated relative to the crop's
-  // origin rather than the viewport's. The page keeps its image-pixel
-  // coordinate space either way, which is what every cover and overlay is
-  // positioned in; the two translates differ by the crop's origin and
-  // nothing else, so the picture is identical to the clip-path it replaces.
-  //
-  // Full page (and debug, and filler/pending pages) crops to the whole
-  // viewport: the page already fits inside it, so nothing is cut — but the
-  // compositor still gets a bound, and debug labels that overhang the top
-  // of the page survive.
-  const cl = showFullPage ? 0 : dx + vx1 * scale;
-  const ct = showFullPage ? 0 : dy + vy1 * scale;
-  const cw = showFullPage ? vpW : boxW * scale;
-  const ch = showFullPage ? vpH : boxH * scale;
-  writeLayout(
-    cl, ct, cw, ch,
-    `translate(${px(dx - cl)}, ${px(dy - ct)}) scale(${scale})`,
-    immediate
-  );
+  const view = { vx1, vy1, vx2, vy2, open: showFullPage ? 1 : 0 };
+  // updateTransform() runs on every state change *and* on every resize, and
+  // on a phone `resize` is a stream: Chrome fires it through the whole
+  // URL-bar collapse, and the React app sizes the iframe with `h-dvh`,
+  // which tracks that. Asking again for the view already on its way would
+  // restart the glide on each one.
+  const key = `${vx1}|${vy1}|${vx2}|${vy2}|${view.open}|` +
+    `${els.viewport.clientWidth}|${els.viewport.clientHeight}`;
+  if (key === zoomKey) return;
+  zoomKey = key;
+  // A resize is not a navigation: the view should follow the new viewport
+  // straight away rather than glide to it.
+  glideTo(view, immediate);
 }
 
 function updateHUD() {

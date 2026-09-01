@@ -62,11 +62,11 @@ html, body {
    also the containing block for #page-canvas, which is what makes the clip
    apply to an absolutely positioned child at all.
 
-   The crop is never transitioned. writeLayout() drives it in two steps
-   instead — open across both rectangles for the length of the zoom, then
-   tightened onto the exact one — because a crop that interpolates on its
-   own reaches the destination before the artwork does and cuts into the
-   page on the way. */
+   Neither the crop nor the transform is transitioned. Both are driven
+   frame by frame from one progress value by the zoom glide in reader.js,
+   because as separate CSS properties they interpolate independently: the
+   crop arrives at the destination panel's width while the artwork is still
+   travelling, and cuts a rectangle out of the page on the way. */
 #page-clip {
   position: absolute;
   left: 0;
@@ -76,35 +76,20 @@ html, body {
   overflow: hidden;
 }
 
-/* No will-change here on purpose. It promoted a layer whose bounds are the
-   page's *intrinsic* pixel size, and Blink gives a permanently-promoted
-   transform an unbounded cull rect — so a 1400x2100 page zoomed to a small
-   panel asked the compositor for ~56 megapixels of raster on a screen that
-   can show 2.6. Phones answer that by dropping tiles, which is what the
-   missing rectangles of artwork were. The transform transition promotes
-   the layer for the 380ms it runs, which is the bounded case we want. */
+/* No will-change, and no transition either. will-change promoted a layer
+   whose bounds are the page's *intrinsic* pixel size, and Blink gives a
+   permanently-promoted transform an unbounded cull rect — so a 1400x2100
+   page zoomed to a small panel asked the compositor for ~56 megapixels of
+   raster on a screen that can show 2.6. A transform node with a *running*
+   animation gets the same unbounded cull rect for as long as it runs, which
+   is why the glide is restyled per frame from script instead: an ordinary
+   style change keeps the cull rect inside the crop. */
 #page-canvas {
   position: absolute;
   top: 0;
   left: 0;
   transform-origin: 0 0;
-  transition: transform 380ms cubic-bezier(.4, 0, .2, 1);
 }
-
-/* The zoom animation runs on touch devices too, by the owner's explicit
-   call (2026-09-01) after testing the bounded-crop fixes on a real phone:
-   it is a cost decision, not a correctness one. A *running* transform
-   animation still repaints the page with an unbounded cull rect for its
-   380ms (measured 333 vs 63 raster tasks over a phone panel walk), so if
-   low-end devices ever report jank again, the first lever is
-   `@media (pointer: coarse) { #page-canvas { transition: none; } }` —
-   safe to add back at any time, since the crop's two-step settle
-   (writeLayout) keeps the animation correct rather than depending on it. */
-
-/* Set for one flushed frame while the reader re-fits itself to a changed
-   viewport (see writeLayout in reader.js) — a resize should land, not
-   animate. The crop needs no rule here: it is never transitioned. */
-#viewport.no-anim #page-canvas { transition: none; }
 
 /* Sized to the box rather than left at its own intrinsic size. Whatever
    frame is on screen then fills the page box exactly, which matters twice:
