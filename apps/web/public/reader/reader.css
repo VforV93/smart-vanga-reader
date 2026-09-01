@@ -91,19 +91,15 @@ html, body {
   transition: transform 380ms cubic-bezier(.4, 0, .2, 1);
 }
 
-/* Touch devices give up the zoom animation, for raster cost rather than for
-   correctness. Dropping will-change stopped the page layer being
-   permanently promoted, but a *running* transform animation still gets an
-   unbounded cull rect, so for the 380ms of the transition the whole page is
-   painted again — and because the animation changes the scale, every one of
-   those pixels is a fresh rasterisation. Measured over a panel walk on a
-   simulated phone that is 333 raster tasks with the transition against 63
-   without. Desktop keeps the animation; it has the budget for it, and the
-   crop's two-step settle (writeLayout) is what keeps it correct there.
-   Delete this block to put the animation back everywhere. */
-@media (pointer: coarse) {
-  #page-canvas { transition: none; }
-}
+/* The zoom animation runs on touch devices too, by the owner's explicit
+   call (2026-09-01) after testing the bounded-crop fixes on a real phone:
+   it is a cost decision, not a correctness one. A *running* transform
+   animation still repaints the page with an unbounded cull rect for its
+   380ms (measured 333 vs 63 raster tasks over a phone panel walk), so if
+   low-end devices ever report jank again, the first lever is
+   `@media (pointer: coarse) { #page-canvas { transition: none; } }` —
+   safe to add back at any time, since the crop's two-step settle
+   (writeLayout) keeps the animation correct rather than depending on it. */
 
 /* Set for one flushed frame while the reader re-fits itself to a changed
    viewport (see writeLayout in reader.js) — a resize should land, not
