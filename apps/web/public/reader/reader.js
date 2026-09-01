@@ -742,6 +742,24 @@ function preloadNeighbours() {
   }
 }
 
+/**
+ * Can this page's artwork be shown in the very next frame?
+ *
+ * A page turn slides the current page out and a ghost of the neighbour in.
+ * If the neighbour's image has not arrived, the ghost is an empty box: the
+ * page you were reading leaves and nothing takes its place, so the screen
+ * goes black for the length of the slide. An instant turn is much better
+ * than that, so the callers fall back to one. The preloader keeps the
+ * immediate neighbours warm, so this is the exception — a cold jump, a slow
+ * connection, or turning faster than the pages load.
+ */
+function pageImageReady(page) {
+  const src = pageSrc(page);
+  if (els.image.getAttribute("src") === src && els.image.complete) return true;
+  const warm = preloadedPages.get(src);
+  return !!(warm && warm.complete && warm.naturalWidth > 0);
+}
+
 function render() {
   const page = currentPage();
   const src = pageSrc(page);
@@ -930,6 +948,23 @@ let lastLayout = "";
  *  notation, which CSS would reject. */
 function px(v) { return v.toFixed(3) + "px"; }
 
+// The crop currently on the element, the one this layout is heading for,
+// and the timer that tightens onto the latter once the zoom has stopped
+// moving. The settle is a little longer than the transition so it lands
+// after it rather than during.
+let appliedCrop = null;
+let cropTarget = null;
+let cropSettleTimer = null;
+const CROP_SETTLE_MS = 420;
+
+function setCrop(l, t, w, h) {
+  appliedCrop = [l, t, w, h];
+  els.clip.style.left = px(l);
+  els.clip.style.top = px(t);
+  els.clip.style.width = px(w);
+  els.clip.style.height = px(h);
+}
+
 function writeLayout(cl, ct, cw, ch, transform, immediate) {
   const key = `${cl}|${ct}|${cw}|${ch}|${transform}`;
   if (key === lastLayout) return;
@@ -937,10 +972,38 @@ function writeLayout(cl, ct, cw, ch, transform, immediate) {
   // A resize is not a navigation: the view should follow the new viewport
   // straight away rather than animate to it over 380ms.
   if (immediate) els.viewport.classList.add("no-anim");
-  els.clip.style.left = px(cl);
-  els.clip.style.top = px(ct);
-  els.clip.style.width = px(cw);
-  els.clip.style.height = px(ch);
+  // The crop and the transform are separate properties, so a transition
+  // interpolates them independently — and they do not travel together. The
+  // crop reaches the new panel's width long before the artwork has finished
+  // sliding under it, and for the rest of the zoom it cuts a rectangle out
+  // of the page: solid background, straight edges, sitting over the
+  // artwork. Holding the crop open across both the old rectangle and the
+  // new one for the length of the zoom makes that impossible, because the
+  // union is never smaller than either end. It shows a little neighbouring
+  // art mid-zoom, which is what the clip-path this replaced did anyway, and
+  // the timer tightens onto the exact rectangle once nothing is moving.
+  //
+  // The union is taken against the crop that is actually on the element,
+  // not against the last target: steps arriving faster than the settle
+  // leave the crop already opened for a zoom still in flight, and narrowing
+  // to the new pair would cut the artwork that zoom is still moving. Every
+  // crop is inside the viewport, so unioning them can never exceed it.
+  const prev = appliedCrop;
+  cropTarget = [cl, ct, cw, ch];
+  const zooming =
+    !immediate && prev &&
+    parseFloat(getComputedStyle(els.canvas).transitionDuration) > 0;
+  clearTimeout(cropSettleTimer);
+  if (zooming) {
+    const l = Math.min(prev[0], cl);
+    const t = Math.min(prev[1], ct);
+    setCrop(l, t,
+      Math.max(prev[0] + prev[2], cl + cw) - l,
+      Math.max(prev[1] + prev[3], ct + ch) - t);
+    cropSettleTimer = setTimeout(() => setCrop(...cropTarget), CROP_SETTLE_MS);
+  } else {
+    setCrop(cl, ct, cw, ch);
+  }
   els.canvas.style.transform = transform;
   if (immediate) {
     void els.clip.offsetWidth; // flush, so the new values are the start state
@@ -1350,6 +1413,13 @@ function settleDrag(drag, commit) {
   const target = dir > 0 ? drag.negIdx : drag.posIdx;
   if (ghostOut) ghostOut.remove();
   if (commit && ghostIn && target >= 0) {
+    // The ghost was stamped when the drag began; its art may still not have
+    // arrived. Land the turn now rather than slide onto an empty screen.
+    if (!pageImageReady(state.manifest.pages[target])) {
+      cleanupSlide();
+      applyPage(target);
+      return;
+    }
     const swap = () => applyPage(target);
     pendingTurnSwap = swap;
     slideAnim(ghostIn, drag.delta + dir * drag.extent, 0);
@@ -1625,7 +1695,7 @@ function applyPage(target) {
 
 /** Button/key/tap-edge page turns: the same slide, without the finger. */
 function animatePageTurn(dir, target, swap) {
-  if (reducedMotion()) {
+  if (reducedMotion() || !pageImageReady(state.manifest.pages[target])) {
     swap();
     return;
   }

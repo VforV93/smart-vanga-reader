@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Smart Vanga Reader</title>
-  <link rel="stylesheet" href="reader.css?v=23">
+  <link rel="stylesheet" href="reader.css?v=24">
 </head>
 <body>
   <div id="viewport">
@@ -20,7 +20,12 @@
            updateTransform() in reader.js. -->
       <div id="page-clip">
         <div id="page-canvas">
-          <img id="page-image" alt="" decoding="async">
+          <!-- No decoding="async" on purpose: it lets the browser keep
+               presenting the *previous* page's frame while the new one
+               decodes, which on a chapter of mixed page sizes paints the
+               old art inside the new page's box. The preloader decodes
+               neighbours off-screen instead, so the swap is already warm. -->
+          <img id="page-image" alt="">
           <!-- .cover / .overlay boxes inserted dynamically -->
         </div>
       </div>
@@ -128,6 +133,6 @@
     </span>
   </div>
   <div id="error" hidden></div>
-  <script src="reader.js?v=25" type="module"></script>
+  <script src="reader.js?v=26" type="module"></script>
 </body>
 </html>

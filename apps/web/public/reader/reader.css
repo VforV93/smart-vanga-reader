@@ -60,7 +60,13 @@ html, body {
    in the property tree — the compositor intersects it into the layer's
    visible rect and rasterises only the part that can be on screen. It is
    also the containing block for #page-canvas, which is what makes the clip
-   apply to an absolutely positioned child at all. */
+   apply to an absolutely positioned child at all.
+
+   The crop is never transitioned. writeLayout() drives it in two steps
+   instead — open across both rectangles for the length of the zoom, then
+   tightened onto the exact one — because a crop that interpolates on its
+   own reaches the destination before the artwork does and cuts into the
+   page on the way. */
 #page-clip {
   position: absolute;
   left: 0;
@@ -68,11 +74,6 @@ html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  transition:
-    left 380ms cubic-bezier(.4, 0, .2, 1),
-    top 380ms cubic-bezier(.4, 0, .2, 1),
-    width 380ms cubic-bezier(.4, 0, .2, 1),
-    height 380ms cubic-bezier(.4, 0, .2, 1);
 }
 
 /* No will-change here on purpose. It promoted a layer whose bounds are the
@@ -90,14 +91,38 @@ html, body {
   transition: transform 380ms cubic-bezier(.4, 0, .2, 1);
 }
 
+/* Touch devices give up the zoom animation, for raster cost rather than for
+   correctness. Dropping will-change stopped the page layer being
+   permanently promoted, but a *running* transform animation still gets an
+   unbounded cull rect, so for the 380ms of the transition the whole page is
+   painted again — and because the animation changes the scale, every one of
+   those pixels is a fresh rasterisation. Measured over a panel walk on a
+   simulated phone that is 333 raster tasks with the transition against 63
+   without. Desktop keeps the animation; it has the budget for it, and the
+   crop's two-step settle (writeLayout) is what keeps it correct there.
+   Delete this block to put the animation back everywhere. */
+@media (pointer: coarse) {
+  #page-canvas { transition: none; }
+}
+
 /* Set for one flushed frame while the reader re-fits itself to a changed
    viewport (see writeLayout in reader.js) — a resize should land, not
-   animate. */
-#viewport.no-anim #page-clip,
+   animate. The crop needs no rule here: it is never transitioned. */
 #viewport.no-anim #page-canvas { transition: none; }
 
+/* Sized to the box rather than left at its own intrinsic size. Whatever
+   frame is on screen then fills the page box exactly, which matters twice:
+   during a swap between pages of different dimensions the browser may still
+   be painting the previous page, and that frame would otherwise sit at its
+   own smaller size in the new page's box, leaving the background showing
+   through as a rectangular notch in the artwork. It also means the manifest's
+   declared page size, not the image file's, is what the artwork is fitted to
+   — and the manifest is the space every cover and overlay is positioned in,
+   so the two can no longer disagree. */
 #page-image {
   display: block;
+  width: 100%;
+  height: 100%;
   user-select: none;
   -webkit-user-drag: none;
 }
