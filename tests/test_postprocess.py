@@ -1,5 +1,6 @@
 import numpy as np
 
+from svr.core.schema import Box
 from svr.detect.postprocess import (
     classify_balloon_shape,
     expand_text_to_balloon,
@@ -7,8 +8,6 @@ from svr.detect.postprocess import (
     refine_text_boxes,
     suppress_contained_boxes,
 )
-from svr.core.schema import Box
-
 
 # --- NMS ------------------------------------------------------------------
 

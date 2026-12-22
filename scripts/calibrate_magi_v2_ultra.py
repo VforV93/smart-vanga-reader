@@ -38,14 +38,13 @@ from pathlib import Path
 
 from svr.core.geometry import iou
 from svr.core.schema import Annotation, Box
-from svr.detect.magi_v2_ultra import MagiV2UltraPredictor, _CLASS_REMAP
+from svr.detect.magi_v2_ultra import _CLASS_REMAP, MagiV2UltraPredictor
 from svr.finetune.train.magiv2_dataset import (
     CorpusSpec,
     MagiV2UltraDataConfig,
     load_samples,
     train_val_split,
 )
-
 
 # Sweep grid — coarse enough to be fast, fine enough for detection F1
 # to peak on a plateau rather than a single spike. Adjust via --step
@@ -154,7 +153,14 @@ def _sweep_class(
         precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
         recall = tp / n_gt if n_gt > 0 else 0.0
         f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
-        rows.append({"threshold": round(t, 3), "tp": tp, "fp": fp, "precision": precision, "recall": recall, "f1": f1})
+        rows.append({
+            "threshold": round(t, 3),
+            "tp": tp,
+            "fp": fp,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+        })
     return rows
 
 
@@ -238,16 +244,18 @@ def main() -> int:
 
     picks: dict[str, dict] = {}
     print()
-    print(f"{'class':<16s} | {'best T':>7s} | {'precision':>9s} | {'recall':>7s} | {'F1':>6s} | {'n_gt':>5s}")
+    print(
+        f"{'class':<16s} | {'best T':>7s} | {'precision':>9s} | "
+        f"{'recall':>7s} | {'F1':>6s} | {'n_gt':>5s}"
+    )
     print("-" * 68)
     for cls in targets:
         # Aggregate (score, is_tp) across every image + count total GT.
         all_scored: list[tuple[float, bool]] = []
         total_gt = 0
         for name, gt in gt_by_name.items():
-            scored, n_gt = _match_per_class(
-                gt.boxes, pred_by_name.get(name, Annotation(image=name, width=0, height=0)).boxes, cls
-            )
+            pred = pred_by_name.get(name, Annotation(image=name, width=0, height=0))
+            scored, n_gt = _match_per_class(gt.boxes, pred.boxes, cls)
             all_scored.extend(scored)
             total_gt += n_gt
         if total_gt == 0:
@@ -273,7 +281,10 @@ def main() -> int:
     payload = {
         "score_thresholds": {cls: p["threshold"] for cls, p in picks.items()},
         "metadata": {
-            "calibrated_on": f"manga109-s val (n={len(val_paths)}, seed={args.seed}, val_fraction={args.val_fraction})",
+            "calibrated_on": (
+                f"manga109-s val (n={len(val_paths)}, seed={args.seed}, "
+                f"val_fraction={args.val_fraction})"
+            ),
             "metric": "f1",
             "match_iou": _MATCH_IOU,
             "sweep": {"low": args.low, "high": args.high, "step": args.step},

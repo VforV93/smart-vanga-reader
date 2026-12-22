@@ -49,7 +49,7 @@ def test_labelme_loader_accepts_text_class(tmp_path):
 
 
 def test_page_flag_vocabulary():
-    assert PAGE_FLAGS == frozenset({"splash", "double_spread"})
+    assert frozenset({"splash", "double_spread"}) == PAGE_FLAGS
 
 
 def test_box_rejects_unknown_class():

@@ -60,9 +60,8 @@ Note `apps/api/openapi.json` is gitignored — always regenerate, never trust th
 
 # Style & process
 
-- Ruff is the linter (`line-length = 100`, py310, `E,F,I,UP,B,SIM`). It is not in CI and the
-  repo has pre-existing violations — run `ruff check` **on the files you touched only** and
-  leave the rest alone.
+- Ruff is the linter (`line-length = 100`, py310, `E,F,I,UP,B,SIM`). It is not in CI,
+  so run `make lint` yourself: it checks **the whole repo**, not just the files you touched.
 - No speculative flexibility: no "optional for older callers" kwargs, no back-compat
   `__post_init__` shims, no try/except around in-repo imports. If only one caller exists,
   write for that caller. `cleanup-check` will flag violations.

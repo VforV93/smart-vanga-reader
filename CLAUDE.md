@@ -19,7 +19,7 @@ make dev                                        # api (:8000) + worker + web (:5
 .venv/bin/python -m pytest apps/worker/tests -q # worker suite (~93 tests)
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
-git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check   # lint changed files
+make lint                                       # ruff over every Python file in the repo
 
 make deploy-api | deploy-web | deploy-worker    # build+push+roll out one component
 make deploy                                     # all three, one rollout
@@ -29,8 +29,8 @@ make deploy-status                              # what's actually running
 - The three pytest suites can NEVER run in one invocation — each app has a
   `tests/__init__.py`, so they collide as same-named packages during collection. Always
   run them separately (`make test` does this for you).
-- Ruff is configured in pyproject.toml but `main` carries pre-existing violations — lint
-  only the files you touched.
+- Always lint the whole repo (`make lint`), not just the files you touched. Ruff is
+  configured in pyproject.toml; it covers Python only and is not in CI.
 - Frontend package manager is **npm** (`package-lock.json` is committed).
 
 ## Architecture invariants

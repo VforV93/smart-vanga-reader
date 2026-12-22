@@ -4,6 +4,7 @@
 #   make install    # bring every app to a runnable state
 #   make dev        # start api + worker + web together (Ctrl+C stops all)
 #   make test       # run every test suite in the repo
+#   make lint       # ruff over every Python file in the repo
 #   make codegen    # regenerate frontend types from FastAPI's OpenAPI schema
 #
 # Fine-grained targets exist for the per-app case (dev-api, dev-web,
@@ -11,7 +12,7 @@
 
 .PHONY: help install install-python install-web \
         dev dev-api dev-worker dev-web \
-        test test-svr test-api test-worker build-web \
+        test test-svr test-api test-worker lint build-web \
         images images-push deploy-spec \
         deploy deploy-api deploy-web deploy-worker deploy-status \
         registry-prune \
@@ -69,6 +70,11 @@ test-api:  ## FastAPI service tests (registry, storage, endpoints, SSE, queue).
 
 test-worker:  ## ML worker tests (api client, claim loop).
 	$(PY) -m pytest apps/worker/tests -q
+
+# ── Lint ─────────────────────────────────────────────────────────────────
+
+lint:  ## Ruff over the whole repo (make lint ARGS=--fix to auto-fix).
+	$(PY) -m ruff check . $(ARGS)
 
 # ── Frontend ─────────────────────────────────────────────────────────────
 

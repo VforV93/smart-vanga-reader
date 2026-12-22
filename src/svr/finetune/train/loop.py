@@ -51,7 +51,8 @@ class TrainConfig:
     # eval_gt_dir is None. The v2 sweep proved val LM loss is a lossy
     # proxy for real detection quality — this closes the gap.
     eval_gt_dir: Path | None = None      # labelme dir (e.g. data/labels/mha/chapter-1)
-    eval_pages_dir: Path | None = None   # raw pages dir matching the GT (e.g. data/raw/mha/chapter-1)
+    # Raw pages dir matching the GT (e.g. data/raw/mha/chapter-1).
+    eval_pages_dir: Path | None = None
     eval_num_beams: int = 3
     # If True, run detection eval at every save_every checkpoint AND at
     # final. If False, only at final. Detection eval on ~10 pages costs
@@ -59,7 +60,9 @@ class TrainConfig:
     eval_at_checkpoints: bool = True
 
 
-def _init_wandb(train_cfg: TrainConfig, model_cfg: MagiV3ModelConfig, data_cfg: Manga109sTrainConfig):
+def _init_wandb(
+    train_cfg: TrainConfig, model_cfg: MagiV3ModelConfig, data_cfg: Manga109sTrainConfig
+):
     """Best-effort wandb init. Returns the run or None.
 
     We don't gate on ``WANDB_API_KEY`` because wandb can pick up creds
@@ -185,20 +188,19 @@ def run(
 
     for epoch in range(train_cfg.epochs):
         print(f"[train] epoch {epoch + 1}/{train_cfg.epochs}")
-        micro_step = 0
         optimizer.zero_grad(set_to_none=True)
-        for batch in _iter_batches(
+        batches = _iter_batches(
             train_ds,
             collator,
             train_cfg.batch_size,
             shuffle=True,
             seed=train_cfg.seed + epoch,
-        ):
+        )
+        for micro_step, batch in enumerate(batches, start=1):
             loss = compute_loss(model, batch, device)
             (loss / train_cfg.grad_accum_steps).backward()
             accum_loss += loss.item()
             accum_count += 1
-            micro_step += 1
 
             if micro_step % train_cfg.grad_accum_steps == 0:
                 torch.nn.utils.clip_grad_norm_(trainable, max_norm=1.0)
@@ -302,8 +304,14 @@ def _log_detection_eval(model, processor, device, train_cfg, step, run, tag_pref
     if not metrics:
         return
     tag_prefixed = {f"{tag_prefix}{k}" if tag_prefix else k: v for k, v in metrics.items()}
-    text_mAP = tag_prefixed.get(f"{tag_prefix}eval/text_any/mAP") or metrics.get("eval/text_any/mAP")
-    balloon_mAP = tag_prefixed.get(f"{tag_prefix}eval/balloon_any/mAP") or metrics.get("eval/balloon_any/mAP")
+    text_mAP = (
+        tag_prefixed.get(f"{tag_prefix}eval/text_any/mAP")
+        or metrics.get("eval/text_any/mAP")
+    )
+    balloon_mAP = (
+        tag_prefixed.get(f"{tag_prefix}eval/balloon_any/mAP")
+        or metrics.get("eval/balloon_any/mAP")
+    )
     print(
         f"[det-eval step {step}] text-any mAP={text_mAP:.3f}  "
         f"balloon-any mAP={balloon_mAP:.3f}  ({time.time() - t0:.0f}s)",

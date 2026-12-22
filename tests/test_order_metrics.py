@@ -7,7 +7,6 @@ import json
 from svr.core.schema import Annotation, Box, load_labelme
 from svr.eval.order_metrics import evaluate_order, kendall_tau
 
-
 # ── Kendall τ ──────────────────────────────────────────────────────────
 
 def test_kendall_tau_sorted_is_one():
@@ -133,7 +132,11 @@ def _pred_page(shuffle_texts=False):
     balloon_a = _balloon(295, 105, 375, 175)  # top-left panel, right side
     balloon_b = _balloon(25, 105, 95, 175)     # top-left panel, left side
     balloon_c = _balloon(605, 605, 695, 695)   # bottom-right panel
-    texts = [balloon_b, balloon_a, balloon_c] if shuffle_texts else [balloon_a, balloon_b, balloon_c]
+    texts = (
+        [balloon_b, balloon_a, balloon_c]
+        if shuffle_texts
+        else [balloon_a, balloon_b, balloon_c]
+    )
     return Annotation(image="p.jpg", width=1000, height=1000, boxes=panels + texts)
 
 
