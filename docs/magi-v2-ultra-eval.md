@@ -86,6 +86,10 @@ precision for better character detection and region-level recall.
 
 ## Reproducing
 
+Only `magi-v2-ultra-merged-v2/step-12000` is still on disk. The other
+checkpoints in these tables, including `merged-v2/final`, were deleted on
+2026-12-22, so the command below needs them retrained first.
+
 Run comparison end-to-end:
 
 ```bash
