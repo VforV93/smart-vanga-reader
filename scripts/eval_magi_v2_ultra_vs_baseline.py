@@ -22,11 +22,7 @@ from __future__ import annotations
 
 import argparse
 import gc
-import json
-from dataclasses import replace
 from pathlib import Path
-
-from PIL import Image
 
 from svr.core.schema import Annotation, Box, load_dir
 from svr.eval.collapse import collapse_balloon_like, collapse_text_like
@@ -37,7 +33,6 @@ from svr.finetune.train.magiv2_dataset import (
     load_samples,
     train_val_split,
 )
-
 
 # ── Loading ────────────────────────────────────────────────────────────────
 
@@ -218,9 +213,13 @@ def main() -> int:
     parser.add_argument("--ms92-root", type=Path, default=Path("data/finetune/ms92"))
     parser.add_argument("--mha-gt-dir", type=Path, default=Path("data/labels/mha/chapter-1"))
     parser.add_argument("--mha-pages-dir", type=Path, default=Path("data/raw/mha/chapter-1"))
-    parser.add_argument("--checkpoints-root", type=Path, default=Path("models/finetune/magi-v2-ultra-v1"))
     parser.add_argument(
-        "--checkpoints", nargs="+", default=["step-2000", "step-4000", "step-6000", "step-8000", "step-10000", "final"],
+        "--checkpoints-root", type=Path, default=Path("models/finetune/magi-v2-ultra-v1")
+    )
+    parser.add_argument(
+        "--checkpoints",
+        nargs="+",
+        default=["step-2000", "step-4000", "step-6000", "step-8000", "step-10000", "final"],
     )
     parser.add_argument(
         "--checkpoint-path", action="append", default=[],

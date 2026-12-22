@@ -35,7 +35,6 @@ def load_magiv3(cfg: MagiV3ModelConfig) -> tuple[Any, Any, Any, Any]:
     ``PeftModel`` whose only trainable parameters are the LoRA deltas
     plus the newly-added token embeddings.
     """
-    import torch
     from transformers import AutoModel, AutoProcessor
 
     device = resolve_device(cfg.device)
@@ -161,11 +160,8 @@ def compute_loss(model, batch: dict, device) -> Any:
     ``language_model(..., labels=...)`` directly to get standard
     encoder-decoder cross-entropy.
     """
-    import torch
-
     pixel_values = batch["pixel_values"].to(device)
     input_ids = batch["input_ids"].to(device)
-    attention_mask = batch["attention_mask"].to(device)
     decoder_input_ids = batch["decoder_input_ids"].to(device)
     decoder_attention_mask = batch["decoder_attention_mask"].to(device)
     labels = batch["labels"].to(device)

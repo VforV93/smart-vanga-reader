@@ -100,10 +100,12 @@ def prepare(cfg: MS92Config) -> dict[str, int]:
                 continue
 
             svr_stem = f"{book}__{page_idx:03d}"
-            if manga109_labels is not None:
-                if not (manga109_labels / f"{svr_stem}.json").exists():
-                    counts["skipped_no_upstream"] += 1
-                    continue
+            if (
+                manga109_labels is not None
+                and not (manga109_labels / f"{svr_stem}.json").exists()
+            ):
+                counts["skipped_no_upstream"] += 1
+                continue
 
             image_ext = Path(file_name).suffix.lower() or ".jpg"
             payload = {

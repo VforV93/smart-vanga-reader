@@ -20,6 +20,7 @@ DETR training recipe (matches the ConditionalDETR paper):
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import time
@@ -69,7 +70,11 @@ class MagiV2UltraTrainConfig:
     eval_score_threshold: float = 0.3
 
 
-def _init_wandb(train_cfg: MagiV2UltraTrainConfig, model_cfg: MagiV2UltraModelConfig, data_cfg: MagiV2UltraDataConfig):
+def _init_wandb(
+    train_cfg: MagiV2UltraTrainConfig,
+    model_cfg: MagiV2UltraModelConfig,
+    data_cfg: MagiV2UltraDataConfig,
+):
     """Best-effort wandb init. Mirrors :func:`svr.finetune.train.loop._init_wandb`."""
     if os.environ.get("WANDB_MODE") == "disabled":
         print("[wandb] disabled via WANDB_MODE=disabled.")
@@ -158,8 +163,6 @@ def _iter_batches(dataset, collator, batch_size: int, shuffle: bool, seed: int):
 
 
 def _move_batch(batch: dict, device, dtype):
-    import torch
-
     out = {
         "pixel_values": batch["pixel_values"].to(device=device, dtype=dtype),
         "pixel_mask": batch["pixel_mask"].to(device=device),
@@ -229,20 +232,19 @@ def run(
 
     for epoch in range(train_cfg.epochs):
         print(f"[train] epoch {epoch + 1}/{train_cfg.epochs}")
-        micro_step = 0
         optimizer.zero_grad(set_to_none=True)
-        for batch in _iter_batches(
+        batches = _iter_batches(
             train_ds,
             collator,
             train_cfg.batch_size,
             shuffle=True,
             seed=train_cfg.seed + epoch,
-        ):
+        )
+        for micro_step, batch in enumerate(batches, start=1):
             loss = _compute_loss(model, batch, device, dtype)
             (loss / train_cfg.grad_accum_steps).backward()
             accum_loss += loss.item()
             accum_count += 1
-            micro_step += 1
 
             if micro_step % train_cfg.grad_accum_steps == 0:
                 torch.nn.utils.clip_grad_norm_(
@@ -388,8 +390,14 @@ def _log_detection_eval(
     if not metrics:
         return
     tag_prefixed = {f"{tag_prefix}{k}" if tag_prefix else k: v for k, v in metrics.items()}
-    text_mAP = tag_prefixed.get(f"{tag_prefix}eval/text_any/mAP") or metrics.get("eval/text_any/mAP")
-    balloon_mAP = tag_prefixed.get(f"{tag_prefix}eval/balloon_any/mAP") or metrics.get("eval/balloon_any/mAP")
+    text_mAP = (
+        tag_prefixed.get(f"{tag_prefix}eval/text_any/mAP")
+        or metrics.get("eval/text_any/mAP")
+    )
+    balloon_mAP = (
+        tag_prefixed.get(f"{tag_prefix}eval/balloon_any/mAP")
+        or metrics.get("eval/balloon_any/mAP")
+    )
     print(
         f"[det-eval step {step}] text-any mAP={text_mAP:.3f}  "
         f"balloon-any mAP={balloon_mAP:.3f}  ({time.time() - t0:.0f}s)",
@@ -482,7 +490,7 @@ def _write_training_config(
         "data": _sanitize(data_cfg),
     }
     if wandb_run is not None:
-        try:
+        with contextlib.suppress(Exception):  # wandb may be a no-op stub
             payload["wandb"] = {
                 "project": wandb_run.project,
                 "entity": wandb_run.entity,
@@ -490,7 +498,5 @@ def _write_training_config(
                 "run_name": wandb_run.name,
                 "url": wandb_run.get_url(),
             }
-        except Exception:  # noqa: BLE001 — wandb may be a no-op stub
-            pass
 
     (out_dir / "training_config.json").write_text(json.dumps(payload, indent=2))

@@ -36,7 +36,6 @@ from tqdm import tqdm
 
 from svr.detect.magi_v3 import MagiV3Predictor
 
-
 _IMAGE_EXTS: tuple[str, ...] = (".webp", ".jpg", ".jpeg", ".png")
 
 

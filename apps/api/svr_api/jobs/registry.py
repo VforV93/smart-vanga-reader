@@ -23,6 +23,7 @@ Design notes:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection
@@ -473,10 +474,8 @@ class JobRegistry:
                 # polls the manifest — without this touch that handover
                 # looks like abandonment.
                 self.touch(job_id)
-                try:
+                with contextlib.suppress(ValueError):
                     self._subs[job_id].remove(queue)
-                except ValueError:
-                    pass
 
     async def _broadcast(self, job_id: str, status: JobStatus) -> None:
         for q in list(self._subs[job_id]):

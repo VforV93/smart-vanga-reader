@@ -210,7 +210,9 @@ class MagiV2UltraPredictor:
     _model: object = field(default=None, init=False, repr=False)
     _processor: object = field(default=None, init=False, repr=False)
     _device: object = field(default=None, init=False, repr=False)
-    _effective_score: float | Mapping[str, float] = field(default=_DEFAULT_SCORE_THRESHOLD, init=False, repr=False)
+    _effective_score: float | Mapping[str, float] = field(
+        default=_DEFAULT_SCORE_THRESHOLD, init=False, repr=False
+    )
     _effective_nms: float | Mapping[str, float] | None = field(default=None, init=False, repr=False)
 
     def _ensure_loaded(self) -> None:

@@ -90,7 +90,11 @@ def _build_hf_detr(magi_detection_cfg, num_queries: int):
     # ``ConditionalDetrConfig.from_dict``. This keeps every default
     # (d_model, layer counts, loss coefficients, etc.) identical to
     # what the checkpoint was trained under.
-    cfg_dict = deepcopy(magi_detection_cfg.to_dict()) if hasattr(magi_detection_cfg, "to_dict") else deepcopy(magi_detection_cfg)
+    cfg_dict = deepcopy(
+        magi_detection_cfg.to_dict()
+        if hasattr(magi_detection_cfg, "to_dict")
+        else magi_detection_cfg
+    )
     cfg_dict.update(
         num_labels=len(CLASS_ORDER),
         id2label=ID2LABEL,
@@ -143,10 +147,12 @@ def _transfer_weights(magi, hf_detr) -> None:
     )
     if incompat.missing_keys:
         print(f"[magi_v2_ultra] backbone/decoder missing keys: {incompat.missing_keys[:5]}"
-              f"{'…' if len(incompat.missing_keys) > 5 else ''} ({len(incompat.missing_keys)} total)")
+              f"{'…' if len(incompat.missing_keys) > 5 else ''} "
+              f"({len(incompat.missing_keys)} total)")
     if incompat.unexpected_keys:
         print(f"[magi_v2_ultra] backbone/decoder unexpected keys: {incompat.unexpected_keys[:5]}"
-              f"{'…' if len(incompat.unexpected_keys) > 5 else ''} ({len(incompat.unexpected_keys)} total)")
+              f"{'…' if len(incompat.unexpected_keys) > 5 else ''} "
+              f"({len(incompat.unexpected_keys)} total)")
 
     # 2. Class classifier — copy Magi's 4 rows into our first 4. Rest
     #    stays at HF init. Bias too. Wrap in no_grad so the copy

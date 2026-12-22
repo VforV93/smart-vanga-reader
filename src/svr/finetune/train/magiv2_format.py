@@ -28,7 +28,8 @@ from __future__ import annotations
 # weight copy on these positions.
 CLASS_ORDER: tuple[str, ...] = (
     "panel",      # 0 — matches Magi v2 LABEL_0
-    "text",       # 1 — matches Magi v2 LABEL_1 (flat text; balloon-in-text mapping happens downstream)
+    # Flat text; the balloon-in-text mapping happens downstream.
+    "text",       # 1 — matches Magi v2 LABEL_1
     "character",  # 2 — matches Magi v2 LABEL_2
     "tail",       # 3 — matches Magi v2 LABEL_3
     "face",       # 4 — new

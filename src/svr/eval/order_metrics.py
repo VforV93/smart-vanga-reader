@@ -39,7 +39,6 @@ from svr.core.geometry import iou
 from svr.core.order import assign_texts_to_panels, order_panels
 from svr.core.schema import ORDER_TEXT_CLASSES, Annotation, Box
 
-
 # ── Kendall τ ──────────────────────────────────────────────────────────
 
 def kendall_tau(seq: list[int]) -> float:
@@ -174,8 +173,10 @@ class OrderReport:
         lines = [
             f"{'metric':<32} {'value':>7}  pages",
             "-" * 52,
-            f"{'panel order (Kendall τ)':<32} {fmt(self.panel_kendall_tau)}  {pages_with_panels:>5}",
-            f"{'text→panel assignment acc':<32} {fmt(self.text_panel_assignment_acc)}  {pages_with_texts:>5}",
+            f"{'panel order (Kendall τ)':<32} {fmt(self.panel_kendall_tau)}"
+            f"  {pages_with_panels:>5}",
+            f"{'text→panel assignment acc':<32} {fmt(self.text_panel_assignment_acc)}"
+            f"  {pages_with_texts:>5}",
             f"{'text order (Kendall τ)':<32} {fmt(self.text_kendall_tau)}  {pages_with_texts:>5}",
         ]
         return "\n".join(lines)

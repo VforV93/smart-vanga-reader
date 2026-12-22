@@ -35,9 +35,9 @@ from tqdm import tqdm
 def _load_magi_v2(device: str):
     """Minimal Magi v2 loader — same patches as svr.detect.magi_v2 uses."""
     import torch
+    from transformers import AutoConfig, AutoModel
 
     from svr.detect.magi_v2 import _magiv2_load_patches
-    from transformers import AutoConfig, AutoModel
 
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -83,7 +83,9 @@ def _pages_by_book(labels_dir: Path, images_dir: Path) -> dict[str, list[tuple[s
     return out
 
 
-def _run_magi_on_batch(model, images_paths: list[Path]) -> list[list[tuple[float, float, float, float]]]:
+def _run_magi_on_batch(
+    model, images_paths: list[Path]
+) -> list[list[tuple[float, float, float, float]]]:
     """Return per-page list of tail xyxy boxes for a batch of page paths."""
     import torch
 
@@ -124,12 +126,14 @@ def _write_tail_overlay(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True,
-                        help="Output dir of `svr-finetune prepare manga109s` (contains labels/ + images/).")
+                        help="Output dir of `svr-finetune prepare manga109s` "
+                             "(contains labels/ + images/).")
     parser.add_argument("--out", type=Path, required=True,
                         help="Destination for tail overlay (writes labels/<stem>.json).")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     parser.add_argument("--batch-size", type=int, default=8,
-                        help="Pages per Magi forward pass (memory-bound; 8 fits comfortably on 24 GB).")
+                        help="Pages per Magi forward pass "
+                             "(memory-bound; 8 fits comfortably on 24 GB).")
     parser.add_argument("--limit-per-book", type=int, default=None,
                         help="Sanity-check subset: cap pages per book.")
     parser.add_argument("--resume", action="store_true",
@@ -162,7 +166,9 @@ def main() -> int:
         for start in range(0, len(page_list), args.batch_size):
             batch = page_list[start : start + args.batch_size]
             if args.resume:
-                batch = [(stem, p) for stem, p in batch if not (out_labels / f"{stem}.json").exists()]
+                batch = [
+                    (stem, p) for stem, p in batch if not (out_labels / f"{stem}.json").exists()
+                ]
             if not batch:
                 pbar.update(len(page_list[start : start + args.batch_size]))
                 continue

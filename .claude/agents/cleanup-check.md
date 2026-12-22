@@ -120,13 +120,12 @@ introduce abstractions beyond what the task requires."
     `api.generated.ts` must never be hand-edited: if the branch diffs it without a
     corresponding `schemas.py` change, flag it.
 
-13. **Ruff violations in changed files.** Ruff is configured (`[tool.ruff]` in
-    pyproject.toml) but not wired into CI, and `main` carries pre-existing violations.
-    Scope strictly to the branch:
+13. **Ruff violations, repo-wide.** Ruff is configured (`[tool.ruff]` in
+    pyproject.toml) but not wired into CI. Lint everything, not just the branch:
     ```
-    git diff --name-only main...HEAD -- '*.py' | xargs .venv/bin/ruff check
+    make lint
     ```
-    Only report errors in files the branch touched; never report repo-wide counts.
+    Report every error, including ones in files the branch did not touch.
 
 # Method
 
@@ -185,7 +184,7 @@ Return a markdown report. Structure:
 ## Verification
 - svr tests: <N passed | N failed>
 - api tests: <N passed | N failed>
-- ruff (changed files only): <clean | N errors>
+- ruff (whole repo): <clean | N errors>
 - web build: <passed | failed | not touched>
 - Codegen: <in sync | drifted — schemas changed but api.generated.ts unchanged>
 - Branch: <M commits ahead of main, N files changed>
@@ -209,7 +208,8 @@ Rules for the report:
 - **Never modify files.** Report and stop.
 - **Don't propose implementations** — the pattern of fix, not the code diff.
 - **Don't flag pre-existing issues** from before the branch diverged from main. Use
-  `git blame` if unsure whether a finding is new.
+  `git blame` if unsure whether a finding is new. Ruff (check 13) is the exception:
+  it is always repo-wide.
 - **Don't run costly operations** (retraining, large downloads, browser E2E). If a
   check would take more than ~30s, describe how the parent could run it manually
   instead of running it yourself.

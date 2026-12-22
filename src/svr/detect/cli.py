@@ -69,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     p_ultra.add_argument("--out", type=Path, required=True, help="Output directory for JSON")
     p_ultra.add_argument(
         "--weights", type=Path, required=True,
-        help="HF save directory written by `svr-finetune train-magiv2` (e.g. models/finetune/magi-v2-ultra-v1/final).",
+        help="HF save directory written by `svr-finetune train-magiv2` "
+             "(e.g. models/finetune/magi-v2-ultra-v1/final).",
     )
     p_ultra.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     p_ultra.add_argument(
