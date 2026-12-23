@@ -225,6 +225,11 @@ smart-vanga-reader/
 >
 > **And two things this tree never grew.** `apps/worker/` (package `svr_worker`)
 > is a third app and is not drawn here at all — §2 and §4.5 describe it.
+> `apps/labeler/` (package `svr_labeler`) is a fourth, and not part of the webapp: a
+> local page and CLI that labels pages with Claude and SAM 2.1 and scores the result
+> against the hand labels. Balloon tails get a second request per panel, on an
+> enlarged crop, because they are too small to find on the whole page. It is never
+> deployed and nothing here depends on it.
 > `apps/web/src/lib/library/` is the library: the source interface, the local
 > provider, the `svr:library` catalogue, the scan, the covers and the reading
 > rules (§5.10, §5.11), with its screens under `components/library/` and
