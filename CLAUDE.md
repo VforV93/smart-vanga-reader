@@ -1,9 +1,10 @@
 # smart-vanga-reader
 
 Smart online reader for comics **the user supplies**: parse pages into panels + text
-regions, render intelligently. Four parts: the `svr` Python library (`src/svr`), a
+regions, render intelligently. Five parts: the `svr` Python library (`src/svr`), a
 FastAPI service (`apps/api`, package `svr_api`), an ML worker (`apps/worker`, package
-`svr_worker`), and a React webapp (`apps/web`) that opens the user's CBZ or folder
+`svr_worker`), a local-only labelling tool (`apps/labeler`, package `svr_labeler`,
+never deployed), and a React webapp (`apps/web`) that opens the user's CBZ or folder
 in the browser and embeds a vanilla-JS reader (`apps/web/public/reader/`, no build
 step — also served standalone by `svr-reader serve`). The webapp is also a **library
 over folders the user connects**: one file at a time for a visitor, a browsable shelf
@@ -17,6 +18,8 @@ make dev                                        # api (:8000) + worker + web (:5
 .venv/bin/python -m pytest tests -q             # svr suite (~95 tests, torch-free, fast)
 .venv/bin/python -m pytest apps/api/tests -q    # API suite (~237 tests, torch-free)
 .venv/bin/python -m pytest apps/worker/tests -q # worker suite (~93 tests)
+.venv/bin/python -m pytest apps/labeler/tests -q # labeler suite (no network, no GPU)
+make labeler                                    # label pages with Claude + SAM (:8100)
 make codegen                                    # OpenAPI dump → apps/web TS types
 cd apps/web && npm run build                    # tsc -b + vite build (the FE's only gate)
 make lint                                       # ruff over every Python file in the repo
@@ -26,7 +29,7 @@ make deploy                                     # all three, one rollout
 make deploy-status                              # what's actually running
 ```
 
-- The three pytest suites can NEVER run in one invocation — each app has a
+- The four pytest suites can NEVER run in one invocation — each app has a
   `tests/__init__.py`, so they collide as same-named packages during collection. Always
   run them separately (`make test` does this for you).
 - Always lint the whole repo (`make lint`), not just the files you touched. Ruff is
@@ -215,6 +218,22 @@ Nine things follow that are easy to misread:
 10. **Container images must set `SVR_REPO_ROOT`.** `svr.core.paths` infers the repo root
    from the package location, which lands on the Python prefix once installed into
    site-packages — a relative `SVR_DATA_DIR=data` then resolves outside the app.
+11. **`apps/labeler` is a local tool and stays out of the product.** It sends a page the
+   user picked to Claude and stores the boxes as training labels. SAM 2.1 adds balloon
+   outlines under a separate `polygon` key, which the box trainers ignore. Tails come only
+   from a second request per panel (`svr_labeler/tails.py`); those in the whole-page
+   answer are dropped because most were wrong. Nothing else imports it, it has no image
+   and no deploy target, and it listens on loopback only because whoever reaches it can
+   use up the plan's limits. It runs `claude -p` on the owner's subscription, with every
+   `ANTHROPIC_*` variable removed from the child process because a key there would switch
+   it to API billing, and never `--bare`, which ignores the subscription login. When the
+   plan's limit is reached it stops; it must not fall back to the API. (It first used its
+   own API key so that a login on the machine was never used unasked. The owner then asked
+   for the plan, on 2026-12-23, to stop paying per page.) Its prompt follows the
+   conventions of the hand labels in `data/labels/`, so changing one means checking the
+   other. Review mode writes corrected labels to `<labels dir>-reviewed` in the native
+   format and scoring prefers a finished page from there; it never writes to the
+   originals, which CI scores against.
 
 ## Style rules
 

@@ -1,0 +1,109 @@
+"""``svr-labeler``: serve the page, label files, or score Claude on the hand labels."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+from svr_labeler.claude import EFFORTS, MODELS, LabelerError
+from svr_labeler.config import LabelerSettings, get_settings
+from svr_labeler.labeler import Labeler, Options
+from svr_labeler.masks import BalloonSegmenter
+from svr_labeler.prompt import CLASSES, DEFAULT_INSTRUCTIONS
+from svr_labeler.scoring import SCORED_CLASSES
+
+
+def _build_parser(settings: LabelerSettings) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="svr-labeler", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    serve = commands.add_parser("serve", help="Open the drag-and-drop page.")
+    serve.add_argument("--port", type=int, default=8100)
+
+    asking = argparse.ArgumentParser(add_help=False)
+    asking.add_argument("--model", choices=list(MODELS), default=settings.model)
+    asking.add_argument("--effort", choices=EFFORTS, default=settings.effort)
+    asking.add_argument("--classes", nargs="+", choices=CLASSES, default=list(CLASSES))
+    asking.add_argument("--prompt", type=Path, help="Text file replacing the instructions.")
+    asking.add_argument("--no-outlines", action="store_true", help="Skip SAM; boxes only.")
+    asking.add_argument(
+        "--no-tails", action="store_true", help="Skip the extra request per panel for tails."
+    )
+
+    label = commands.add_parser("label", parents=[asking], help="Label image files.")
+    label.add_argument("pages", nargs="+", type=Path)
+
+    evaluate = commands.add_parser(
+        "eval", parents=[asking], help="Label the hand-labelled pages and print the score."
+    )
+    evaluate.add_argument("--limit", type=int, help="Only the first N pages.")
+    evaluate.add_argument("--force", action="store_true", help="Ask Claude again for saved pages.")
+    return parser
+
+
+def _options(args: argparse.Namespace) -> Options:
+    return Options(
+        model=args.model,
+        effort=args.effort,
+        classes=[c for c in CLASSES if c in args.classes],
+        instructions=args.prompt.read_text() if args.prompt else DEFAULT_INSTRUCTIONS,
+        outlines=not args.no_outlines,
+        find_tails=not args.no_tails,
+    )
+
+
+def _report(page: dict) -> None:
+    seconds = page["claude"]["seconds"] + page.get("tails", {}).get("seconds", 0)
+    source = "saved" if page["reused"] else f"{seconds:.1f} s"
+    print(f"{page['image']}: {len(page['boxes'])} boxes ({source}) -> {page['saved_to']}")
+
+
+def format_scores(scores: dict) -> str:
+    lines = [
+        f"{scores['pages']} pages scored. {scores['reviewed']} pages have reviewed labels.",
+        "Precision / recall at IoU 0.5:",
+        "",
+        f"{'':<24}" + "".join(f"{cls:>13}" for cls in SCORED_CLASSES) + f"{'mean F1':>10}",
+    ]
+    for row in scores["rows"]:
+        cells = "".join(
+            f"{c['precision']:>7.2f} /{c['recall']:>4.2f}"
+            for c in (row["classes"][cls] for cls in SCORED_CLASSES)
+        )
+        lines.append(f"{row['name']:<24}{cells}{row['mean_f1']:>10.2f}")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    settings = get_settings()
+    args = _build_parser(settings).parse_args()
+    labeler = Labeler(settings, BalloonSegmenter(settings.sam_model))
+
+    if args.command == "serve":
+        import uvicorn
+
+        from svr_labeler.server import create_app
+
+        # Loopback only: anyone who can reach the page can use up the plan's limits.
+        print(f"Labeler on http://localhost:{args.port}")
+        uvicorn.run(create_app(settings, labeler), host="127.0.0.1", port=args.port)
+        return
+
+    options = _options(args)
+    try:
+        if args.command == "label":
+            for path in args.pages:
+                _report(labeler.label_file(Image.open(path), path.name, options))
+        else:
+            for name in sorted(labeler.truth)[: args.limit]:
+                _report(labeler.label_eval_page(name, options, force=args.force))
+            print("\n" + format_scores(labeler.scores(options)))
+    except LabelerError as exc:
+        sys.exit(str(exc))
+
+
+if __name__ == "__main__":
+    main()
