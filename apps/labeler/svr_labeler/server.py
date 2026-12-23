@@ -88,8 +88,8 @@ def create_app(settings: LabelerSettings, labeler: Labeler) -> FastAPI:
         return JSONResponse({"detail": str(exc)}, status_code=502)
 
     def known_page(name: str) -> str:
-        if name not in labeler.truth:
-            raise HTTPException(404, f"{name} is not a hand-labelled page")
+        if name not in labeler.truth and name not in labeler.new_pages:
+            raise HTTPException(404, f"{name} is not a page of this chapter")
         return name
 
     @app.get("/")
@@ -108,16 +108,17 @@ def create_app(settings: LabelerSettings, labeler: Labeler) -> FastAPI:
             "scored_classes": list(SCORED_CLASSES),
             "instructions": DEFAULT_INSTRUCTIONS,
             "eval_pages": sorted(labeler.truth),
+            "new_pages": sorted(labeler.new_pages),
             "reviewed": sorted(labeler.reviewed),
         }
 
     @app.get("/api/eval/{name}/image")
     def eval_image(name: str) -> FileResponse:
-        return FileResponse(labeler.eval_page(known_page(name)))
+        return FileResponse(labeler.page_path(known_page(name)))
 
     @app.get("/api/eval/{name}/labels")
     def eval_labels(name: str) -> dict:
-        truth = collapse_balloon_like(labeler.truth[known_page(name)])
+        truth = collapse_balloon_like(labeler.labels(known_page(name)))
         return {
             "width": truth.width,
             "height": truth.height,
@@ -135,7 +136,7 @@ def create_app(settings: LabelerSettings, labeler: Labeler) -> FastAPI:
 
     @app.post("/api/eval/label")
     def label_eval_page(body: LabelEvalIn) -> dict:
-        return labeler.label_eval_page(
+        return labeler.label_page(
             known_page(body.page), body.options.to_options(), force=body.force
         )
 

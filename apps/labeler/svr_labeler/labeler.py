@@ -26,6 +26,8 @@ from svr_labeler.review import suggest
 from svr_labeler.scoring import compare
 from svr_labeler.tails import TAIL_PROMPT_ID, find_tails
 
+_IMAGE_SUFFIXES = {".webp", ".png", ".jpg", ".jpeg"}
+
 
 @dataclass(frozen=True)
 class Options:
@@ -67,10 +69,27 @@ class Labeler:
             if path.exists() and json.loads(path.read_text())["done"]:
                 self.truth[name] = load_predictions(path)
                 self.reviewed.add(name)
+        # The rest of the chapter, for training. Kept out of ``truth``: these are never
+        # scored, and the hand-labelled pages never become training data.
+        self.new_pages: dict[str, Annotation] = {}
+        for path in sorted(settings.eval_pages_dir.iterdir()):
+            if path.suffix.lower() in _IMAGE_SUFFIXES and path.name not in self._originals:
+                with Image.open(path) as image:
+                    self.new_pages[path.name] = Annotation(path.name, *image.size, [])
+                review = self._review_path(path.name)
+                if review.exists() and json.loads(review.read_text())["done"]:
+                    self.reviewed.add(path.name)
 
-    def eval_page(self, name: str) -> Path:
-        """Path of a hand-labelled page. ``KeyError`` for any other name."""
-        return self._settings.eval_pages_dir / self.truth[name].image
+    def page_path(self, name: str) -> Path:
+        """Path of a page of the chapter. ``KeyError`` for any other name."""
+        return self._settings.eval_pages_dir / self._blank(name).image
+
+    def labels(self, name: str) -> Annotation:
+        """The labels to show for a page; a new page has none until it is reviewed."""
+        if name in self.truth:
+            return self.truth[name]
+        path = self._review_path(name)
+        return load_predictions(path) if path.exists() else self.new_pages[name]
 
     def run_dir(self, options: Options) -> Path:
         root = self._settings.predictions_dir / "claude" / options.run_name()
@@ -84,47 +103,70 @@ class Labeler:
         stem = re.sub(r"[^\w.-]+", "_", Path(filename).stem)
         name = f"{stem}-{digest}.png"
 
-        page = self._label(rgb, name, options)
         images = self._settings.output_dir / "images"
         images.mkdir(parents=True, exist_ok=True)
         rgb.save(images / name)
-        labels = self._settings.output_dir / "labels"
-        result = self._save(page, labels)
-        if self._needs_tails(page, options):
-            self._add_tails(page, rgb, options)
-            result = self._save(page, labels)
-        return result
+        return self.label_into(rgb, name, self._settings.output_dir / "labels", options, force=True)
 
-    def label_eval_page(self, name: str, options: Options, *, force: bool = False) -> dict:
-        """Label one hand-labelled page, reusing the saved answer unless ``force``."""
-        image = Image.open(self.eval_page(name))
+    def label_page(self, name: str, options: Options, *, force: bool = False) -> dict:
+        """Label one page of the chapter, reusing the saved answer unless ``force``."""
         run_dir = self.run_dir(options)
-        saved = run_dir / f"{Path(name).stem}.json"
+        page = self.label_into(
+            Image.open(self.page_path(name)), name, run_dir, options, force=force
+        )
+        if not page["reused"]:
+            settings = {
+                "model": options.model,
+                "effort": options.effort,
+                "classes": list(options.classes),
+                "instructions": options.instructions,
+            }
+            (run_dir.parent / "run.json").write_text(json.dumps(settings, indent=2))
+        return page
+
+    def label_into(
+        self, image: Image.Image, name: str, folder: Path, options: Options, *, force: bool = False
+    ) -> dict:
+        """Label a page into ``folder``, asking only for what a saved answer lacks."""
+        saved = folder / f"{Path(name).stem}.json"
         if saved.exists() and not force:
             page = _load_answer(saved)
+            result = {**page, "saved_to": str(saved), "reused": True}
             has_outlines = any("polygon" in b for b in page["boxes"] if b["cls"] == "balloon")
             if options.outlines and not has_outlines:
                 self._add_outlines(page, image)
-                self._save(page, run_dir)
-            if self._needs_tails(page, options):
-                self._add_tails(page, image, options)
-                return self._save(page, run_dir)
-            return {**page, "saved_to": str(saved), "reused": True}
-
-        page = self._label(image, name, options)
-        result = self._save(page, run_dir)
-        settings = {
-            "model": options.model,
-            "effort": options.effort,
-            "classes": list(options.classes),
-            "instructions": options.instructions,
-        }
-        (run_dir.parent / "run.json").write_text(json.dumps(settings, indent=2))
-        # After saving, so reaching the plan's limit here does not lose the first answer.
+                self._save(page, folder)
+        else:
+            page = self._label(image, name, options)
+            # Before looking for tails, so reaching the plan's limit there does not lose it.
+            result = self._save(page, folder)
         if self._needs_tails(page, options):
             self._add_tails(page, image, options)
-            result = self._save(page, run_dir)
+            result = self._save(page, folder)
         return result
+
+    def is_labelled(self, name: str, folder: Path, options: Options) -> bool:
+        """Whether ``folder`` holds a complete answer for a page."""
+        saved = folder / f"{Path(name).stem}.json"
+        return saved.exists() and not self._needs_tails(_load_answer(saved), options)
+
+    def export_new_pages(self, out: Path, prefix: str, skip: set[str], options: Options) -> int:
+        """Copy the chapter's new pages into a corpus; a finished review wins over Claude."""
+        count = 0
+        for name in self.new_pages:
+            stem = Path(name).stem
+            path = self.run_dir(options) / f"{stem}.json"
+            if stem in skip or (name not in self.reviewed and not path.exists()):
+                continue
+            reviewed = name in self.reviewed
+            page = (
+                json.loads(self._review_path(name).read_text()) if reviewed else _load_answer(path)
+            )
+            image = f"{prefix}__{name}"
+            self._save({**page, "image": image}, out / "labels")
+            link(self.page_path(name), out / "images" / image)
+            count += 1
+        return count
 
     def saved_page(self, name: str, options: Options) -> dict | None:
         """The answer already on disk for a page, without asking Claude.
@@ -155,7 +197,7 @@ class Labeler:
         """Labels of a page as they stand, plus what Claude found that they lack."""
         path = self._review_path(name)
         saved = json.loads(path.read_text()) if path.exists() else None
-        labels = load_predictions(path) if saved else self._originals[name]
+        labels = load_predictions(path) if saved else self._blank(name)
         rejected = [Box(r["cls"], tuple(r["xyxy"])) for r in saved["rejected"]] if saved else []
 
         page = self.saved_page(name, options)
@@ -183,14 +225,14 @@ class Labeler:
         """How many suggestions of each class every page still has."""
         return {
             name: Counter(s["cls"] for s in self.review(name, options)["suggestions"])
-            for name in self._originals
+            for name in [*self._originals, *self.new_pages]
         }
 
     def save_review(
         self, name: str, labels: Sequence[dict], rejected: Sequence[dict], *, done: bool
     ) -> None:
-        """Store a review, finished or not. Only finished pages are used for scoring."""
-        original = self._originals[name]
+        """Store a review, finished or not. Only finished test pages are used for scoring."""
+        original = self._blank(name)
         annotation = Annotation(
             image=original.image,
             width=original.width,
@@ -206,15 +248,20 @@ class Labeler:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({**page, "rejected": list(rejected), "done": done}, indent=2))
         if done:
-            self.truth[name] = annotation
             self.reviewed.add(name)
         else:
-            self.truth[name] = original
             self.reviewed.discard(name)
+        if name in self.truth:
+            self.truth[name] = annotation if done else original
+
+    def _blank(self, name: str) -> Annotation:
+        """What a page's review starts from: the hand labels, or nothing."""
+        return self._originals[name] if name in self._originals else self.new_pages[name]
 
     def _review_path(self, name: str) -> Path:
         labels = self._settings.eval_labels_dir
-        return labels.with_name(f"{labels.name}-reviewed") / f"{Path(name).stem}.json"
+        kind = "reviewed" if name in self._originals else "train"
+        return labels.with_name(f"{labels.name}-{kind}") / f"{Path(name).stem}.json"
 
     def _runs(self) -> list[Path]:
         """Page folders of every saved run, newest first."""
@@ -227,7 +274,7 @@ class Labeler:
         return {
             **result,
             "run_dir": str(run_dir),
-            "reviewed": len(self.reviewed),
+            "reviewed": len(self.reviewed & self.truth.keys()),
         }
 
     def _label(self, image: Image.Image, name: str, options: Options) -> dict:
@@ -290,8 +337,18 @@ class Labeler:
     def _save(page: dict, folder: Path) -> dict:
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{Path(page['image']).stem}.json"
-        path.write_text(json.dumps(page, indent=2))
+        # Replaced in one step: a run stopped halfway must not leave half a file.
+        partial = path.with_suffix(".partial")
+        partial.write_text(json.dumps(page, indent=2))
+        partial.replace(path)
         return {**page, "saved_to": str(path), "reused": False}
+
+
+def link(image: Path, target: Path) -> None:
+    """Point ``target`` at a page image instead of copying it."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        target.symlink_to(image.resolve())
 
 
 def _without_tails(boxes: list[dict]) -> list[dict]:

@@ -12,8 +12,18 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from svr_labeler.claude import Answer, LabelerError, ask_claude_code, detect, parse_boxes
+from svr_labeler.claude import (
+    Answer,
+    LabelerError,
+    PlanLimitReached,
+    PlanWindow,
+    ask_claude_code,
+    detect,
+    parse_boxes,
+    read_result,
+)
 from svr_labeler.config import LabelerSettings
+from svr_labeler.corpus import PlanGuard, label_corpus, page_list
 from svr_labeler.imaging import resized_size
 from svr_labeler.labeler import Labeler, Options
 from svr_labeler.masks import mask_to_polygon
@@ -36,7 +46,7 @@ ANSWER = {"panel": [[0, 0, 100, 0, 100, 200, 0, 180]], "balloon": [[10, 10, 50, 
 
 
 def message(answer: dict) -> Answer:
-    return Answer(answer, input_tokens=1000, output_tokens=2000)
+    return Answer(answer, input_tokens=1000, output_tokens=2000, plan=())
 
 
 class FakeClient:
@@ -216,10 +226,10 @@ def test_a_dropped_page_is_saved_in_the_training_layout(settings):
 def test_saved_eval_pages_are_not_asked_for_twice(settings):
     client = FakeClient(message(ANSWER), message(ANSWER))
     labeler = make_labeler(settings, client)
-    assert labeler.label_eval_page("001.png", OPTIONS)["reused"] is False
-    assert labeler.label_eval_page("001.png", OPTIONS)["reused"] is True
+    assert labeler.label_page("001.png", OPTIONS)["reused"] is False
+    assert labeler.label_page("001.png", OPTIONS)["reused"] is True
     assert len(client.requests) == 1
-    labeler.label_eval_page("001.png", OPTIONS, force=True)
+    labeler.label_page("001.png", OPTIONS, force=True)
     assert len(client.requests) == 2
 
 
@@ -227,7 +237,7 @@ def test_saved_answers_come_back_after_a_reload(settings):
     labeler = make_labeler(settings, FakeClient(message(ANSWER)))
     assert labeler.saved_page("001.png", OPTIONS) is None
     assert labeler.saved_scores() is None
-    labeler.label_eval_page("001.png", OPTIONS)
+    labeler.label_page("001.png", OPTIONS)
 
     client = FakeClient()  # any request to Claude would fail
     reloaded = make_labeler(settings, client)
@@ -248,7 +258,7 @@ def test_scores_compare_claude_with_available_baselines(settings):
     labeler = make_labeler(settings, FakeClient(message(ANSWER)))
     assert labeler.scores(OPTIONS)["pages"] == 0
 
-    labeler.label_eval_page("001.png", OPTIONS)
+    labeler.label_page("001.png", OPTIONS)
     scores = labeler.scores(OPTIONS)
     claude, magi = scores["rows"]
     assert claude["classes"]["panel"]["f1"] == 1.0
@@ -294,16 +304,16 @@ def test_tails_come_from_panel_crops_not_the_whole_page(settings):
         return message(whole_page if len(asked) == 1 else {"tail": [[40, 80, 80, 120]]})
 
     labeler = Labeler(settings, FakeSegmenter(), ask=ask)
-    without = labeler.label_eval_page("001.png", replace(WITH_TAILS, find_tails=False))
+    without = labeler.label_page("001.png", replace(WITH_TAILS, find_tails=False))
     assert not [b for b in without["boxes"] if b["cls"] == "tail"]
 
-    page = labeler.label_eval_page("001.png", WITH_TAILS)
+    page = labeler.label_page("001.png", WITH_TAILS)
     assert len(asked) == 3  # the saved page is kept; only its two panels are asked about
     assert "400 pixels wide and 404 pixels high" in asked[1]
     tails = [b["xyxy"] for b in page["boxes"] if b["cls"] == "tail"]
     assert tails == [[10, 20, 20, 30], [10, 119, 20, 129]]
 
-    assert labeler.label_eval_page("001.png", WITH_TAILS)["reused"] is True
+    assert labeler.label_page("001.png", WITH_TAILS)["reused"] is True
     assert labeler.waiting(WITH_TAILS)["001.png"]["tail"] == 2
 
 
@@ -315,7 +325,7 @@ def test_the_first_answer_survives_a_failed_tail_search(settings):
 
     labeler = Labeler(settings, FakeSegmenter(), ask=ask)
     with pytest.raises(LabelerError):
-        labeler.label_eval_page("001.png", WITH_TAILS)
+        labeler.label_page("001.png", WITH_TAILS)
     assert labeler.saved_page("001.png", WITH_TAILS) is not None
 
 
@@ -358,7 +368,7 @@ def test_a_finished_review_replaces_the_truth_but_not_the_original_file(settings
     before = original.read_bytes()
     answer = {"panel": [], "balloon": [[10, 10, 50, 60], [60, 100, 90, 150]]}
     labeler = make_labeler(settings, FakeClient(message(answer)))
-    labeler.label_eval_page("001.png", OPTIONS)
+    labeler.label_page("001.png", OPTIONS)
     client = TestClient(create_app(settings, labeler))
 
     asked = {
@@ -395,7 +405,7 @@ def test_a_finished_review_replaces_the_truth_but_not_the_original_file(settings
 def test_a_rejected_suggestion_stays_away(settings):
     answer = {"panel": [], "balloon": [[60, 100, 90, 150]]}
     labeler = make_labeler(settings, FakeClient(message(answer)))
-    labeler.label_eval_page("001.png", OPTIONS)
+    labeler.label_page("001.png", OPTIONS)
     opened = labeler.review("001.png", OPTIONS)
     assert len(opened["suggestions"]) == 1
     labeler.save_review("001.png", opened["labels"], opened["suggestions"], done=False)
@@ -414,3 +424,138 @@ def test_only_hand_labelled_pages_are_served(settings):
     assert client.get("/api/eval/001.png/image").status_code == 200
     assert client.get("/api/eval/..%2Fsecret.png/image").status_code == 404
     assert client.get("/api/eval/002.png/labels").status_code == 404
+
+
+def test_new_pages_are_reviewed_apart_from_the_test_pages(settings):
+    Image.new("RGB", (100, 200)).save(settings.eval_pages_dir / "002.png")
+    labeler = make_labeler(settings, FakeClient(message(ANSWER)))
+    client = TestClient(create_app(settings, labeler))
+    config = client.get("/api/config").json()
+    assert (config["eval_pages"], config["new_pages"]) == (["001.png"], ["002.png"])
+    assert client.get("/api/eval/002.png/labels").json()["boxes"] == []
+
+    labeler.label_page("002.png", OPTIONS)
+    opened = labeler.review("002.png", OPTIONS)
+    assert opened["labels"] == []  # nothing counts until the user accepts it
+    assert [s["cls"] for s in opened["suggestions"]] == ["panel", "balloon"]
+    labeler.save_review("002.png", opened["suggestions"], [], done=True)
+
+    labels = settings.eval_labels_dir
+    (saved,) = load_dir(labels.with_name("chapter-1-train"), kind="predictions").values()
+    assert [b.cls for b in saved.boxes] == ["panel", "balloon"]
+    assert not labels.with_name("chapter-1-reviewed").exists()
+
+    reloaded = make_labeler(settings, FakeClient())
+    assert reloaded.reviewed == {"002.png"}
+    assert list(reloaded.truth) == ["001.png"]  # so it is never scored
+    assert reloaded.scores(OPTIONS)["reviewed"] == 0
+    assert len(reloaded.labels("002.png").boxes) == 2
+
+
+def limits(status: str, *used: float) -> dict:
+    windows = {str(i): {"utilization": u, "resetsAt": 1000 * (i + 1)} for i, u in enumerate(used)}
+    info = {"status": status, "resetsAt": 1000, "unifiedWindows": windows}
+    return {"type": "rate_limit_event", "rate_limit_info": info}
+
+
+def test_plan_usage_and_a_reached_limit_are_read_from_the_output():
+    usage = {"input_tokens": 1, "output_tokens": 1}
+    fine = {"type": "result", "structured_output": {}, "usage": usage}
+    lines = [json.dumps(limits("allowed", 0.1, 0.4)), json.dumps(fine)]
+    assert read_result("\n".join(lines), "").plan == (PlanWindow(0.1, 1000), PlanWindow(0.4, 2000))
+
+    refused = {"type": "result", "is_error": True, "result": "You've hit your limit"}
+    lines = [json.dumps(limits("rejected", 1.0)), json.dumps(refused)]
+    with pytest.raises(PlanLimitReached) as caught:
+        read_result("\n".join(lines), "")
+    assert caught.value.resets_at == 1000
+
+
+def test_the_guard_pauses_near_a_limit_and_retries_after_one():
+    now = [0.0]
+    replies = [
+        Answer({}, 1, 1, (PlanWindow(0.5, 100), PlanWindow(0.85, 500))),
+        PlanLimitReached("limit", 2000),
+        Answer({"n": 3}, 1, 1, (PlanWindow(0.0, 9000),)),
+    ]
+    asked_at = []
+
+    def ask():
+        asked_at.append(now[0])
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    guard = PlanGuard(ask, 0.8, clock=lambda: now[0], sleep=sleep)
+    guard()
+    assert guard().data == {"n": 3}  # the refused request is asked again, not lost
+    assert asked_at == [0, 560, 2060]
+
+
+@pytest.fixture
+def corpus(tmp_path):
+    source = tmp_path / "corpus"
+    for folder in ("images", "labels"):
+        (source / folder).mkdir(parents=True)
+    for stem in ("a__1", "a__2", "b__1"):
+        Image.new("RGB", (100, 200)).save(source / "images" / f"{stem}.png")
+        page = {"image": f"{stem}.png", "width": 100, "height": 200, "boxes": []}
+        (source / "labels" / f"{stem}.json").write_text(json.dumps(page))
+    return source
+
+
+def test_a_corpus_run_mixes_series_and_resumes(settings, corpus, tmp_path):
+    assert page_list(corpus) == ["a__1.png", "b__1.png", "a__2.png"]
+    client, out = FakeClient(*[message(ANSWER)] * 3), tmp_path / "out"
+    guard = PlanGuard(client, 0.8)
+    labeler = make_labeler(settings, guard)
+    label_corpus(labeler, guard, corpus, out, OPTIONS, parallel=1, limit=2)
+    assert {p.stem for p in (out / "labels").iterdir()} == {"a__1", "b__1"}
+
+    assert label_corpus(labeler, guard, corpus, out, OPTIONS, parallel=1, limit=None) == []
+    assert len(client.requests) == 3
+    assert set(load_dir(out / "labels", kind="predictions")) == set(page_list(corpus))
+    assert all((out / "images" / name).exists() for name in page_list(corpus))
+
+    other = replace(OPTIONS, instructions="Find other things.")
+    with pytest.raises(LabelerError, match="other settings"):
+        label_corpus(labeler, guard, corpus, out, other, parallel=1, limit=None)
+
+
+def test_a_corpus_run_stops_when_every_page_fails(settings, corpus, tmp_path):
+    def ask(*_request):
+        raise LabelerError("not signed in")
+
+    guard = PlanGuard(ask, 0.8)
+    failed = label_corpus(
+        make_labeler(settings, guard),
+        guard,
+        corpus,
+        tmp_path / "out",
+        OPTIONS,
+        parallel=1,
+        limit=None,
+    )
+    assert len(failed) == 3
+
+
+def test_a_finished_review_is_exported_instead_of_claudes_answer(settings, tmp_path):
+    for name in ("002.png", "003.png", "004.png"):
+        Image.new("RGB", (100, 200)).save(settings.eval_pages_dir / name)
+    labeler = make_labeler(settings, FakeClient(*[message(ANSWER)] * 3))
+    for name in ("002.png", "003.png", "004.png"):
+        labeler.label_page(name, OPTIONS)
+    labeler.save_review("003.png", [{"cls": "sfx", "xyxy": [1, 1, 9, 9]}], [], done=True)
+
+    assert labeler.export_new_pages(tmp_path / "out", "mha__1", {"004"}, OPTIONS) == 2
+    pages = load_dir(tmp_path / "out/labels", kind="predictions")
+    assert [b.cls for b in pages["mha__1__002.png"].boxes] == ["panel", "balloon"]
+    assert [b.cls for b in pages["mha__1__003.png"].boxes] == ["sfx"]
+    assert (
+        "pseudo_labeled"
+        in json.loads((tmp_path / "out/labels/mha__1__002.json").read_text())["flags"]
+    )

@@ -32,11 +32,28 @@ class LabelerError(RuntimeError):
     """A failure worth showing to the user as it is."""
 
 
+class PlanLimitReached(LabelerError):
+    """The plan refuses more work until ``resets_at`` (Unix seconds)."""
+
+    def __init__(self, message: str, resets_at: float) -> None:
+        super().__init__(message)
+        self.resets_at = resets_at
+
+
+@dataclass(frozen=True)
+class PlanWindow:
+    """How full one of the plan's limits is, as Claude Code reports it."""
+
+    used: float  # 0 to 1
+    resets_at: float
+
+
 @dataclass(frozen=True)
 class Answer:
     data: dict
     input_tokens: int
     output_tokens: int
+    plan: tuple[PlanWindow, ...]
 
 
 @dataclass(frozen=True)
@@ -99,15 +116,19 @@ def ask_claude_code(image: str, prompt: str, schema: dict, model: str, effort: s
             )
         except subprocess.TimeoutExpired as exc:
             raise LabelerError("Claude Code took too long to answer.") from exc
-    return _read_result(run.stdout, run.stderr)
+    return read_result(run.stdout, run.stderr)
 
 
-def _read_result(stdout: str, stderr: str) -> Answer:
+def read_result(stdout: str, stderr: str) -> Answer:
     """The final ``result`` event. Login and limit errors arrive there too."""
     events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
     if result is None:
         raise LabelerError(f"Claude Code failed: {stderr.strip() or 'no answer'}")
+    limits = next(
+        (e["rate_limit_info"] for e in reversed(events) if e.get("type") == "rate_limit_event"),
+        {},
+    )
     if result.get("is_error"):
         reason = str(result.get("result") or result.get("subtype"))
         if "authenticate" in reason.lower() or "login" in reason.lower():
@@ -115,13 +136,27 @@ def _read_result(stdout: str, stderr: str) -> Answer:
                 f"Claude Code is not signed in ({reason}). Run `claude auth login` in a "
                 "terminal with your subscription account, then try again."
             )
+        if limits.get("status") == "rejected":
+            raise PlanLimitReached(f"Claude Code: {reason}", limits["resetsAt"])
         raise LabelerError(f"Claude Code: {reason}")
     data = result.get("structured_output")
     if not isinstance(data, dict):
         raise LabelerError("Claude answered without usable boxes. Try the page again.")
     usage = result["usage"]
     read = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-    return Answer(data, sum(usage.get(k) or 0 for k in read), usage["output_tokens"])
+    return Answer(
+        data, sum(usage.get(k) or 0 for k in read), usage["output_tokens"], _plan_windows(limits)
+    )
+
+
+def _plan_windows(limits: dict) -> tuple[PlanWindow, ...]:
+    """The 5-hour and weekly limits, then any narrower one, such as for one model."""
+    windows = [
+        PlanWindow(w["utilization"], w["resetsAt"])
+        for w in limits.get("unifiedWindows", {}).values()
+    ]
+    scopes = limits.get("usageScopes", {}).get("others", {}).values()
+    return (*windows, *(PlanWindow(s["utilization"], s["resets_at"]) for s in scopes))
 
 
 def parse_boxes(
