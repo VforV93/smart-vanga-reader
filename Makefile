@@ -11,8 +11,8 @@
 # test-api, test-svr, build-web, etc.).
 
 .PHONY: help install install-python install-web \
-        dev dev-api dev-worker dev-web \
-        test test-svr test-api test-worker lint build-web \
+        dev dev-api dev-worker dev-web labeler \
+        test test-svr test-api test-worker test-labeler lint build-web \
         images images-push deploy-spec \
         deploy deploy-api deploy-web deploy-worker deploy-status \
         registry-prune \
@@ -28,10 +28,11 @@ help:  ## Print available targets.
 
 install: install-python install-web  ## Install everything needed to run and test.
 
-install-python:  ## Install the svr + api + worker Python packages (editable) into .venv.
+install-python:  ## Install the svr + api + worker + labeler Python packages (editable) into .venv.
 	$(PIP) install -e '.[detect]'
 	$(PIP) install -e apps/api
 	$(PIP) install -e apps/worker
+	$(PIP) install -e apps/labeler
 
 install-web:  ## Install frontend deps (npm-compatible; bun install also works).
 	cd apps/web && npm install
@@ -56,11 +57,14 @@ dev-worker:  ## ML worker: claims jobs from the api on :8000.
 dev-web:  ## Vite dev server on :5173.
 	cd apps/web && npm run dev
 
+labeler:  ## Label pages with Claude + SAM on :8100 (local tool, uses your Claude plan).
+	$(PY) -m svr_labeler.cli serve
+
 # ── Tests ────────────────────────────────────────────────────────────────
 
-# The three suites can NEVER share one pytest invocation: each app has its
+# The four suites can NEVER share one pytest invocation: each app has its
 # own tests/ package, and same-named packages collide during collection.
-test: test-svr test-api test-worker  ## Run every test suite (separately).
+test: test-svr test-api test-worker test-labeler  ## Run every test suite (separately).
 
 test-svr:  ## Root-level svr tests (schema, order, metrics, reader manifest).
 	$(PY) -m pytest tests -q
@@ -70,6 +74,9 @@ test-api:  ## FastAPI service tests (registry, storage, endpoints, SSE, queue).
 
 test-worker:  ## ML worker tests (api client, claim loop).
 	$(PY) -m pytest apps/worker/tests -q
+
+test-labeler:  ## Labeler tests (no network, no GPU).
+	$(PY) -m pytest apps/labeler/tests -q
 
 # ── Lint ─────────────────────────────────────────────────────────────────
 
