@@ -1,0 +1,20 @@
+{
+  "image": "005.webp",
+  "width": 800,
+  "height": 1200,
+  "flags": [],
+  "boxes": [
+    {
+      "cls": "text",
+      "xyxy": [
+        189.0,
+        35.0,
+        759.0,
+        236.0
+      ],
+      "score": 1.0
+    }
+  ],
+  "rejected": [],
+  "done": true
+}
