@@ -233,7 +233,13 @@ Nine things follow that are easy to misread:
    conventions of the hand labels in `data/labels/`, so changing one means checking the
    other. Review mode writes corrected labels to `<labels dir>-reviewed` in the native
    format and scoring prefers a finished page from there; it never writes to the
-   originals, which CI scores against.
+   originals, which CI scores against. Pages of the chapter without hand labels are for
+   training: theirs go to `<labels dir>-train` and are never scored, and the hand-labelled
+   pages stay out of training because they are the test set. `svr-labeler corpus <source>
+   --out <new>` labels a whole training corpus unattended: it reads the source for its
+   page list only, pauses at 80% of a plan limit until the reset, and resumes when run
+   again. `svr-labeler export` adds the chapter's training pages to such a corpus. These
+   corpora already contain tails, so train on them without `--extra-tail-overlay-root`.
 
 ## Style rules
 

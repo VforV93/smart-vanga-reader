@@ -8,8 +8,9 @@ from pathlib import Path
 
 from PIL import Image
 
-from svr_labeler.claude import EFFORTS, MODELS, LabelerError
+from svr_labeler.claude import EFFORTS, MODELS, LabelerError, ask_claude_code
 from svr_labeler.config import LabelerSettings, get_settings
+from svr_labeler.corpus import PlanGuard, claim, label_corpus
 from svr_labeler.labeler import Labeler, Options
 from svr_labeler.masks import BalloonSegmenter
 from svr_labeler.prompt import CLASSES, DEFAULT_INSTRUCTIONS
@@ -36,11 +37,31 @@ def _build_parser(settings: LabelerSettings) -> argparse.ArgumentParser:
     label = commands.add_parser("label", parents=[asking], help="Label image files.")
     label.add_argument("pages", nargs="+", type=Path)
 
-    evaluate = commands.add_parser(
-        "eval", parents=[asking], help="Label the hand-labelled pages and print the score."
+    for name, text in (
+        ("eval", "Label the hand-labelled pages and print the score."),
+        ("new", "Label the rest of the chapter, ready for review."),
+    ):
+        chapter = commands.add_parser(name, parents=[asking], help=text)
+        chapter.add_argument("--limit", type=int, help="Only the first N pages.")
+        chapter.add_argument("--force", action="store_true", help="Ask again for saved pages.")
+
+    corpus = commands.add_parser(
+        "corpus", parents=[asking], help="Label every page of a training corpus into a new one."
     )
-    evaluate.add_argument("--limit", type=int, help="Only the first N pages.")
-    evaluate.add_argument("--force", action="store_true", help="Ask Claude again for saved pages.")
+    corpus.add_argument("source", type=Path, help="Corpus whose pages to label.")
+    corpus.add_argument("--out", type=Path, required=True)
+    corpus.add_argument("--limit", type=int, help="Only the next N unlabelled pages.")
+    corpus.add_argument("--parallel", type=int, default=3, help="Pages at the same time.")
+    corpus.add_argument(
+        "--pause-at", type=float, default=0.8, help="Pause at this share of a plan limit."
+    )
+
+    export = commands.add_parser(
+        "export", parents=[asking], help="Add the chapter's new pages to a training corpus."
+    )
+    export.add_argument("--out", type=Path, required=True)
+    export.add_argument("--prefix", required=True, help="Such as series__chapter-1.")
+    export.add_argument("--skip", nargs="*", default=[], help="Pages to leave out, such as 001.")
     return parser
 
 
@@ -80,7 +101,8 @@ def format_scores(scores: dict) -> str:
 def main() -> None:
     settings = get_settings()
     args = _build_parser(settings).parse_args()
-    labeler = Labeler(settings, BalloonSegmenter(settings.sam_model))
+    guard = PlanGuard(ask_claude_code, args.pause_at) if args.command == "corpus" else None
+    labeler = Labeler(settings, BalloonSegmenter(settings.sam_model), ask=guard or ask_claude_code)
 
     if args.command == "serve":
         import uvicorn
@@ -97,10 +119,27 @@ def main() -> None:
         if args.command == "label":
             for path in args.pages:
                 _report(labeler.label_file(Image.open(path), path.name, options))
+        elif guard is not None:
+            failed = label_corpus(
+                labeler,
+                guard,
+                args.source,
+                args.out,
+                options,
+                parallel=args.parallel,
+                limit=args.limit,
+            )
+            sys.exit(1 if failed else 0)
+        elif args.command == "export":
+            claim(args.out, options)
+            count = labeler.export_new_pages(args.out, args.prefix, set(args.skip), options)
+            print(f"{count} pages added to {args.out}")
         else:
-            for name in sorted(labeler.truth)[: args.limit]:
-                _report(labeler.label_eval_page(name, options, force=args.force))
-            print("\n" + format_scores(labeler.scores(options)))
+            pages = labeler.truth if args.command == "eval" else labeler.new_pages
+            for name in sorted(pages)[: args.limit]:
+                _report(labeler.label_page(name, options, force=args.force))
+            if args.command == "eval":
+                print("\n" + format_scores(labeler.scores(options)))
     except LabelerError as exc:
         sys.exit(str(exc))
 
