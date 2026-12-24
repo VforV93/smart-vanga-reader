@@ -2,7 +2,7 @@
 
 A smart online manga reader. Instead of scrolling raw scans, the app parses each
 page into its structural pieces (panels, speech balloons, narration boxes,
-SFX, …) and renders them one at a time — think guided reading with fade-in
+SFX, …) and renders them one at a time: think guided reading with fade-in
 bubbles, no manual scrolling required.
 
 ![Opening a CBZ in the web app, then reading it panel by panel as the speech balloons fade in](docs/assets/reader-demo.gif)
