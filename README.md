@@ -5,6 +5,12 @@ page into its structural pieces (panels, speech balloons, narration boxes,
 SFX, …) and renders them one at a time — think guided reading with fade-in
 bubbles, no manual scrolling required.
 
+![Opening a CBZ in the web app, then reading it panel by panel as the speech balloons fade in](docs/assets/reader-demo.gif)
+
+<sub>Shown: *Pepper&Carrot* episode 1 by [David Revoy](https://www.peppercarrot.com),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), cropped and animated by
+the reader. It is one of the chapters in [`samples/`](samples/).</sub>
+
 You bring the comics: the web app opens a CBZ or a folder of images
 entirely in your browser, uploads only the pages the detector hasn't seen
 before, and renders the chapter from your own copy.
