@@ -21,6 +21,9 @@
 
 PY := .venv/bin/python
 PIP := .venv/bin/pip
+# Only used by `make setup` to create .venv; override for a non-default
+# interpreter, e.g. PYTHON="$(uv python find --system 3.12)".
+PYTHON ?= python3
 
 help:  ## Print available targets.
 	@awk 'BEGIN {FS=":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -31,7 +34,11 @@ help:  ## Print available targets.
 # apps/worker/Dockerfile: PyPI's default wheel on Linux bundles CUDA and
 # weighs several GB, and `.[detect]` keeps whichever torch it finds.
 setup:  ## First run on a fresh clone: create .venv, install everything, write both .env files.
-	test -x $(PY) || python3 -m venv .venv
+	@test -x $(PY) || $(PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { \
+	  echo "make setup needs Python 3.10+, and $(PYTHON) is $$($(PYTHON) --version 2>&1)."; \
+	  echo "Point it at a newer one:  make setup PYTHON=python3.12"; \
+	  exit 1; }
+	test -x $(PY) || $(PYTHON) -m venv .venv
 	$(PIP) install --upgrade pip
 	$(PIP) install --index-url https://download.pytorch.org/whl/cpu torch torchvision
 	$(MAKE) --no-print-directory install

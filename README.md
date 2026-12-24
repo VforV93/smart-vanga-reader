@@ -21,6 +21,10 @@ make setup   # .venv, CPU-only torch, all Python apps, npm deps, both .env files
 make dev     # API on :8000, ML worker, web app on :5173 (Ctrl+C stops all three)
 ```
 
+If your `python3` is older than 3.10, point setup at a newer interpreter:
+`make setup PYTHON=python3.12`, or with [uv](https://docs.astral.sh/uv/),
+`make setup PYTHON="$(uv python find --system 3.12)"`.
+
 Open <http://localhost:5173> and open one of the sample chapters in
 [`samples/`](samples/), or connect the `samples/` folder itself to see the
 library shelf. The worker downloads the stock Magi v2 detector from Hugging
