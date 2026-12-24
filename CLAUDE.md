@@ -14,6 +14,7 @@ for someone who already keeps a comics folder (`apps/web/src/lib/library/`, §5.
 ## Commands
 
 ```bash
+make setup                                      # fresh clone: .venv, CPU torch, all apps, both .env files
 make dev                                        # api (:8000) + worker + web (:5173)
 .venv/bin/python -m pytest tests -q             # svr suite (~95 tests, torch-free, fast)
 .venv/bin/python -m pytest apps/api/tests -q    # API suite (~237 tests, torch-free)

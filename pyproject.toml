@@ -25,7 +25,9 @@ detect = [
   # Magi v2 baseline. Pinned to transformers 4.x because v5 dropped the
   # slow-tokenizer conversion path that Magi's bundled TrOCR processor
   # relies on. timm/pulp/sentencepiece are transitive requirements pulled
-  # in by the model's trust_remote_code modules.
+  # in by the model's trust_remote_code modules. Those modules also import
+  # einops, shapely and matplotlib at load time, so the model fails to
+  # load without them even though we never call the plotting helpers.
   "torch>=2.2",
   "torchvision>=0.17",
   "transformers>=4.40,<5",
@@ -33,6 +35,8 @@ detect = [
   "pulp>=2.7",
   "sentencepiece>=0.2",
   "einops>=0.7",
+  "shapely>=2.0",
+  "matplotlib>=3.8",
 ]
 finetune = [
   # Datasets are pulled from HuggingFace (Manga109-s, MS92) and prepared

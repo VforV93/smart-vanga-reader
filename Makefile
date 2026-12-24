@@ -1,6 +1,7 @@
 # Smart Vanga Reader — dev orchestration.
 #
 # One-shot commands the humans use most:
+#   make setup      # first run on a fresh clone: venv, deps, .env files
 #   make install    # bring every app to a runnable state
 #   make dev        # start api + worker + web together (Ctrl+C stops all)
 #   make test       # run every test suite in the repo
@@ -10,7 +11,7 @@
 # Fine-grained targets exist for the per-app case (dev-api, dev-web,
 # test-api, test-svr, build-web, etc.).
 
-.PHONY: help install install-python install-web \
+.PHONY: help setup install install-python install-web \
         dev dev-api dev-worker dev-web labeler \
         test test-svr test-api test-worker test-labeler lint build-web \
         images images-push deploy-spec \
@@ -20,11 +21,28 @@
 
 PY := .venv/bin/python
 PIP := .venv/bin/pip
+# Only used by `make setup` to create .venv; override for a non-default
+# interpreter, e.g. PYTHON="$(uv python find --system 3.12)".
+PYTHON ?= python3
 
 help:  ## Print available targets.
 	@awk 'BEGIN {FS=":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 # ── Setup ────────────────────────────────────────────────────────────────
+
+# CPU torch goes in first, from its own index, for the same reason as in
+# apps/worker/Dockerfile: PyPI's default wheel on Linux bundles CUDA and
+# weighs several GB, and `.[detect]` keeps whichever torch it finds.
+setup:  ## First run on a fresh clone: create .venv, install everything, write both .env files.
+	@test -x $(PY) || $(PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { \
+	  echo "make setup needs Python 3.10+, and $(PYTHON) is $$($(PYTHON) --version 2>&1)."; \
+	  echo "Point it at a newer one:  make setup PYTHON=python3.12"; \
+	  exit 1; }
+	test -x $(PY) || $(PYTHON) -m venv .venv
+	$(PIP) install --upgrade pip
+	$(PIP) install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+	$(MAKE) --no-print-directory install
+	./scripts/init-env.sh
 
 install: install-python install-web  ## Install everything needed to run and test.
 
