@@ -56,6 +56,7 @@ from PIL import Image
 
 from svr.core.schema import Annotation, Box
 from svr.detect.device import resolve_device
+from svr.detect.double_page import detect_page
 from svr.detect.postprocess import nms_per_class
 
 # Model output class name -> SVR canonical class name. See module
@@ -276,12 +277,27 @@ class MagiV2UltraPredictor:
         aspect ratio would balloon memory. Single-page keeps the CPU
         working set predictable.
 
+        A double page is detected one half at a time (:mod:`svr.detect.double_page`).
+
         Because pages are independent here, ``on_progress`` fires after
         each one.
         """
-        import torch
-
         self._ensure_loaded()
+        page_list = list(pages)
+        total = len(page_list)
+        anns: list[Annotation] = []
+        for done, path in enumerate(page_list, start=1):
+            image = Image.open(path).convert("RGB")
+            boxes = detect_page(image, self._detect)
+            anns.append(
+                Annotation(image=path.name, width=image.width, height=image.height, boxes=boxes)
+            )
+            if on_progress is not None:
+                on_progress(done, total)
+        return anns
+
+    def _detect(self, image: Image.Image) -> list[Box]:
+        import torch
 
         # Pass HF the FLOOR of the effective per-class thresholds as its
         # single cutoff, so its post-process still short-circuits on
@@ -292,27 +308,15 @@ class MagiV2UltraPredictor:
         else:
             hf_cutoff = float(self._effective_score)
 
-        page_list = list(pages)
-        total = len(page_list)
-        anns: list[Annotation] = []
-        for done, path in enumerate(page_list, start=1):
-            image = Image.open(path).convert("RGB")
-            w, h = image.size
-            with torch.no_grad():
-                proc = self._processor(images=[image], return_tensors="pt")
-                proc = {k: v.to(self._device) for k, v in proc.items()}
-                out = self._model(**proc)
-                target_sizes = torch.tensor([[h, w]], device=self._device)
-                post = self._processor.post_process_object_detection(
-                    out,
-                    threshold=hf_cutoff,
-                    target_sizes=target_sizes,
-                )[0]
-            boxes = hf_output_to_boxes(post, self._model.config.id2label)
-            # Apply per-class threshold + NMS on the mapped boxes.
-            boxes = _apply_score_thresholds(boxes, self._effective_score)
-            boxes = _apply_per_class_nms(boxes, self._effective_nms)
-            anns.append(Annotation(image=path.name, width=w, height=h, boxes=boxes))
-            if on_progress is not None:
-                on_progress(done, total)
-        return anns
+        with torch.no_grad():
+            proc = self._processor(images=[image], return_tensors="pt")
+            proc = {k: v.to(self._device) for k, v in proc.items()}
+            out = self._model(**proc)
+            target_sizes = torch.tensor([[image.height, image.width]], device=self._device)
+            post = self._processor.post_process_object_detection(
+                out, threshold=hf_cutoff, target_sizes=target_sizes
+            )[0]
+        boxes = hf_output_to_boxes(post, self._model.config.id2label)
+        # Apply per-class threshold + NMS on the mapped boxes.
+        boxes = _apply_score_thresholds(boxes, self._effective_score)
+        return _apply_per_class_nms(boxes, self._effective_nms)

@@ -2,7 +2,7 @@
 
 Complements the detection-focused metrics in :mod:`svr.eval.metrics` by
 scoring the reader's *sequencing* behaviour — i.e. how well
-:func:`svr.core.order.order_panels` and
+:func:`svr.core.order.order_page_panels` and
 :func:`svr.core.order.assign_texts_to_panels` reproduce the
 human-labelled reading path.
 
@@ -36,7 +36,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from svr.core.geometry import iou
-from svr.core.order import assign_texts_to_panels, order_panels
+from svr.core.order import assign_texts_to_panels, order_page_panels
 from svr.core.schema import ORDER_TEXT_CLASSES, Annotation, Box
 
 # ── Kendall τ ──────────────────────────────────────────────────────────
@@ -195,7 +195,7 @@ def evaluate_order(
     For each image present in both ``gt`` and ``pred``:
 
     1. Match GT panels to pred panels by IoU (greedy).
-    2. Run :func:`order_panels` on pred panels to derive the predicted
+    2. Run :func:`order_page_panels` on pred panels to derive the predicted
        panel sequence. Score panel-order Kendall τ over matched panels
        by looking up each GT panel's rank in the predicted sequence and
        comparing to its GT rank.
@@ -252,7 +252,9 @@ def _evaluate_page(
     panel_match = _greedy_match(gt_panels, pred_panels, iou_threshold)
     pm.n_matched_panels = len(panel_match)
 
-    predicted_panel_sequence = order_panels(pred_panels)
+    predicted_panel_sequence = order_page_panels(
+        pred_panels, pred_ann.width, pred_ann.height
+    )
     pred_panel_rank: dict[int, int] = {}
     for rank, box in enumerate(predicted_panel_sequence):
         # Map pred-panel index (in pred_panels list) via identity.

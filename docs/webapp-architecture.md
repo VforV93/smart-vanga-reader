@@ -868,7 +868,20 @@ detector+revision because the same page panelled by two model versions is two
 different answers, shared across users because coordinates are geometry about
 a page, not a copy of it. Changing `SVR_DETECTOR`/`SVR_MODEL_REVISION` starts
 a fresh namespace and orphans the old one — see docs/deployment.md for the
-cleanup.
+cleanup. A change to the detection *code* does not: a page already in the cache
+keeps the boxes it was first given.
+
+**Double pages are detected in halves.** `magi_v2_ultra` sees every image at about
+800x1333, so on two pages scanned as one everything is a third smaller and small
+lettering is missed. `svr.detect.double_page` therefore detects an image 1.2 to 1.8
+times as wide as it is high three times: whole, then each half, with the boxes moved
+back onto the whole image. If the first pass finds a panel across the middle, the page
+stays whole. That check comes before the search for a blank gap, which only picks where
+to cut, because a drawing over both pages can have a blank column too. The manifest
+still has one page per uploaded image. Reading order follows the same rule: the right
+page is finished before the left one unless a panel joins them
+(`svr.core.order.order_page_panels`). Pages cached before this change keep their old
+boxes, but get the new order when their manifest is next built.
 
 **Served manifest ≠ on-disk manifest.** The pipeline writes `manifest.json` with `pages_base: "pages"` (relative) so it stays compatible with `svr-reader serve`. The API rewrites `pages_base` to the absolute URL `/chapters/{jobId}/pages` on read, so the iframe can find images regardless of where the reader HTML is hosted.
 
