@@ -5,9 +5,11 @@ across to the left, then down to the next row. Within a panel, dialogue
 generally reads the same way, though we use a simpler top-to-bottom sort
 which handles the common cases and errs conservatively.
 
-Two functions live here:
+The functions that matter here:
 
     order_panels(panels)                       -> list ordered R->L, T->B
+    order_page_panels(panels, width, height)   -> same, right page of a double
+                                                  page before the left one
     assign_texts_to_panels(panels, texts)      -> list[list[Box]] per panel,
                                                   each already in reading order
 
@@ -28,6 +30,7 @@ top-edge — when no cut is separable.
 
 from __future__ import annotations
 
+from svr.core.double_page import crosses_middle, is_double_page
 from svr.core.schema import Box
 
 # Allowed overlap (in pixels) between two panel edges before we still
@@ -176,6 +179,19 @@ def _recursive_cut(panels: list[Box]) -> list[Box]:
 def order_panels(panels: list[Box]) -> list[Box]:
     """Return panels in manga reading order (right-to-left, top-to-bottom)."""
     return _recursive_cut(list(panels))
+
+
+def order_page_panels(panels: list[Box], width: int, height: int) -> list[Box]:
+    """Like :func:`order_panels`, but a double page is read one page at a time.
+
+    Rows usually line up across the fold, so cutting the whole image into rows would
+    jump to the left page before the right one is finished.
+    """
+    if not is_double_page(width, height) or crosses_middle(panels, width):
+        return order_panels(panels)
+    right = [p for p in panels if _cx(p) >= width / 2]
+    left = [p for p in panels if _cx(p) < width / 2]
+    return order_panels(right) + order_panels(left)
 
 
 def _order_texts(boxes: list[Box]) -> list[Box]:

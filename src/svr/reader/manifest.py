@@ -72,7 +72,7 @@ from pathlib import Path
 from PIL import Image
 
 from svr.core.geometry import containment
-from svr.core.order import assign_texts_with_bridges, order_panels
+from svr.core.order import assign_texts_with_bridges, order_page_panels
 from svr.core.schema import Annotation, Box, load_dir
 
 # Image extensions treated as chapter pages. Shared with the worker's
@@ -237,7 +237,7 @@ def reveal_boxes(boxes: list[Box]) -> list[Box]:
     bubble. Detectors that emit shells only (magi_v2) keep their shells;
     detectors that emit both (magi_v2_ultra) resolve to the tight boxes.
 
-    Order is not assigned here — :func:`svr.core.order.order_panels` and
+    Order is not assigned here — :func:`svr.core.order.order_page_panels` and
     friends do that once the boxes are bucketed per panel.
     """
     candidates = [b for b in boxes if b.cls in REVEAL_CLASSES]
@@ -272,7 +272,7 @@ def _pending_entry(spec: PageSpec) -> dict:
 def _page_entry(image_name: str, ann: Annotation) -> dict:
     panels = [b for b in ann.boxes if b.cls == "panel"]
 
-    ordered_panels = order_panels(panels)
+    ordered_panels = order_page_panels(panels, ann.width, ann.height)
     per_panel_texts = assign_texts_with_bridges(ordered_panels, reveal_boxes(ann.boxes))
     # A reveal candidate that landed in no panel (too little overlap with
     # any of them) is not revealable, so it stays an unordered overlay
