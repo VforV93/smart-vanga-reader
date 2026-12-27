@@ -3,8 +3,9 @@
 Hand-rolled loop (not HF ``Trainer``) so the shape mirrors
 :mod:`svr.finetune.train.loop` — same wandb wiring, same
 ``run_detection_eval`` hook, same save convention. HF's built-in loss
-lives inside ``ConditionalDetrForObjectDetection.forward`` so we don't
-need a custom ``compute_loss`` here; passing ``labels=…`` yields a
+(wrapped by :mod:`svr.finetune.train.magiv2_loss`) runs inside
+``ConditionalDetrForObjectDetection.forward``, so there is no
+``compute_loss`` here; passing ``labels=…`` yields a
 scalar ``.loss`` ready for backprop.
 
 DETR training recipe (matches the ConditionalDETR paper):
@@ -203,6 +204,8 @@ def run(
     val_ds = MagiV2UltraDataset(val_samples) if val_samples else None
 
     print(f"[model] building magi_v2_ultra from {model_cfg.magi_v2_id}")
+    # The new class rows start random and dropout draws from the same generator.
+    torch.manual_seed(train_cfg.seed)
     model, image_processor, device, dtype = load_magiv2_ultra(model_cfg)
     print(f"[model] device={device} dtype={dtype} num_queries={model_cfg.num_queries}")
 

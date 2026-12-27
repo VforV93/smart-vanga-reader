@@ -10,7 +10,8 @@ Magi v2's outer wrapper (``Magiv2Model``) bundles three sub-models:
 
 For fine-tuning we want a **standalone** HF
 ``ConditionalDetrForObjectDetection`` — that class has HF's built-in
-Hungarian matcher + focal-CE + L1 + GIoU loss wired into ``.forward``,
+Hungarian matcher + focal-CE + L1 + GIoU loss wired into ``.forward``
+(we wrap it to skip classes a page has no labels for, see ``magiv2_loss``),
 so plugging into ``Trainer``-style loops is trivial. Magi's outer
 wrapper implements its own matcher but only for association loss;
 plain detection loss lives in the HF sibling.
@@ -48,6 +49,7 @@ from svr.finetune.train.magiv2_format import (
     LABEL2ID,
     MAGI_V2_ROW_TRANSFER,
 )
+from svr.finetune.train.magiv2_loss import masked_detection_loss
 
 # Number of object queries. Set at Magi's native value (305) so the
 # pretrained query embeddings transfer verbatim; our p99 box count is
@@ -188,6 +190,7 @@ def load_magiv2_ultra(cfg: MagiV2UltraModelConfig) -> tuple[Any, Any, Any, Any]:
     magi = _load_magi_v2_stripped(cfg.magi_v2_id)
     hf_detr = _build_hf_detr(magi.config.detection_model_config, cfg.num_queries)
     _transfer_weights(magi, hf_detr)
+    hf_detr.loss_function = masked_detection_loss
     del magi  # free the ~500 MB wrapper before moving hf_detr to device
 
     hf_detr = hf_detr.to(device=device, dtype=dtype)

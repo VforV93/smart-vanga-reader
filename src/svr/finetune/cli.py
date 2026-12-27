@@ -156,8 +156,13 @@ def _add_train_magiv2(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--ms92-root", type=Path, default=None,
                    help="MS92 balloon overlay for the PRIMARY corpus.")
     p.add_argument("--tail-overlay-root", type=Path, default=None,
-                   help="Pseudo-tail overlay for the PRIMARY corpus (from "
-                        "scripts/generate_tail_pseudolabels.py).")
+                   help="Tail overlay for the PRIMARY corpus (from `svr-labeler corpus "
+                        "--tails-only` or scripts/generate_tail_pseudolabels.py). If it "
+                        "covers only some pages, add --unlabelled-class tail.")
+    p.add_argument("--unlabelled-class", action="append", default=[],
+                   help="Class the PRIMARY corpus never annotated; its pages are left "
+                        "out of that class's loss. Repeatable. Use `tail` for Manga109-s; "
+                        "pages --tail-overlay-root covers still teach tails.")
     p.add_argument(
         "--extra-data-root", type=Path, action="append", default=[],
         help="Additional corpus root to union with the primary one. Repeatable "
@@ -316,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
                 data_root=args.data_root,
                 ms92_root=args.ms92_root,
                 tail_overlay_root=args.tail_overlay_root,
+                unlabelled_classes=tuple(args.unlabelled_class),
             )
         ]
         for i, extra in enumerate(args.extra_data_root):
