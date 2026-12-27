@@ -239,8 +239,15 @@ Nine things follow that are easy to misread:
    pages stay out of training because they are the test set. `svr-labeler corpus <source>
    --out <new>` labels a whole training corpus unattended: it reads the source for its
    page list only, pauses at 80% of a plan limit until the reset, and resumes when run
-   again. `svr-labeler export` adds the chapter's training pages to such a corpus. These
-   corpora already contain tails, so train on them without `--extra-tail-overlay-root`.
+   again. With `--tails-only` it keeps the source's own panels, asks only for tails and
+   writes them as an overlay for `--tail-overlay-root`; that is how Manga109-s gets Claude
+   tails without its human labels being touched. `svr-labeler export` adds the chapter's
+   training pages to a fully labelled corpus. Those already contain tails, so train on them
+   without `--extra-tail-overlay-root`.
+   Manga109-s has no tails of its own: pass `--unlabelled-class tail`, or its pages teach
+   the model that there are none. Pass it together with a tail overlay that covers only some
+   pages: those teach tails, including the ones where none were found, and the rest are
+   left out of the tail loss.
 
 ## Style rules
 
