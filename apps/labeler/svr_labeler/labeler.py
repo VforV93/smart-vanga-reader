@@ -141,9 +141,27 @@ class Labeler:
             # Before looking for tails, so reaching the plan's limit there does not lose it.
             result = self._save(page, folder)
         if self._needs_tails(page, options):
-            self._add_tails(page, image, options)
+            panels = [box for box in page["boxes"] if box["cls"] == "panel"]
+            self._add_tails(page, image, panels, options)
             result = self._save(page, folder)
         return result
+
+    def tails_into(
+        self, image: Image.Image, labels: Annotation, folder: Path, options: Options
+    ) -> dict:
+        """Save only a page's tails, searching the panels its own labels already have.
+
+        For a corpus with good labels for everything else: the result is an overlay to
+        train on beside it, and the corpus itself is not touched.
+        """
+        page = annotation_to_json(
+            Annotation(
+                labels.image, labels.width, labels.height, [], frozenset({"pseudo_labeled"})
+            )
+        )
+        panels = [{"xyxy": box.xyxy} for box in labels.boxes if box.cls == "panel"]
+        self._add_tails(page, image, panels, options)
+        return self._save(page, folder)
 
     def is_labelled(self, name: str, folder: Path, options: Options) -> bool:
         """Whether ``folder`` holds a complete answer for a page."""
@@ -308,11 +326,13 @@ class Labeler:
     def _needs_tails(page: dict, options: Options) -> bool:
         return options.find_tails and "tail" in options.classes and "tails" not in page
 
-    def _add_tails(self, page: dict, image: Image.Image, options: Options) -> None:
+    def _add_tails(
+        self, page: dict, image: Image.Image, panels: Sequence[dict], options: Options
+    ) -> None:
         found = find_tails(
             self._ask,
             image,
-            [tuple(box["xyxy"]) for box in page["boxes"] if box["cls"] == "panel"],
+            [tuple(panel["xyxy"]) for panel in panels],
             model=options.model,
             effort=options.effort,
         )

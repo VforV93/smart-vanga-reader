@@ -1,7 +1,8 @@
 """Label a whole training corpus unattended, within the plan's limits.
 
 Reads an existing corpus (``images/`` + ``labels/``) for its page list only and writes a
-new one in the same layout, so both can be trained on and compared. Every page is saved
+new one in the same layout, so both can be trained on and compared. With ``tails_only``
+it also reads the panels, and writes an overlay holding nothing but tails. Every page is saved
 as it finishes; running the same command again carries on where it stopped.
 """
 
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from svr.core.schema import Annotation, load_predictions
 from svr_labeler.claude import Answer, Ask, LabelerError, PlanLimitReached
 from svr_labeler.labeler import Labeler, Options, link
 
@@ -89,10 +91,15 @@ def label_corpus(
     *,
     parallel: int,
     limit: int | None,
+    tails_only: bool,
 ) -> list[str]:
     """Label ``source`` into ``out`` and return the pages that failed."""
     claim(out, options)
     names = page_list(source)
+    if tails_only:
+        # A page the source left empty is not trained on. Tails alone would bring it in
+        # and teach that it has no panels, text or characters.
+        names = [name for name in names if _source_labels(source, name).boxes]
     todo = [name for name in names if not labeler.is_labelled(name, out / "labels", options)]
     log(f"{len(names) - len(todo)} of {len(names)} pages were already done.")
     todo = todo[:limit]
@@ -106,7 +113,11 @@ def label_corpus(
             return
         image = (source / "images" / name).resolve()
         try:
-            page = labeler.label_into(Image.open(image), name, out / "labels", options)
+            if tails_only:
+                labels = _source_labels(source, name)
+                page = labeler.tails_into(Image.open(image), labels, out / "labels", options)
+            else:
+                page = labeler.label_into(Image.open(image), name, out / "labels", options)
         except (LabelerError, OSError) as exc:
             with lock:
                 failed.append(name)
@@ -126,6 +137,10 @@ def label_corpus(
         log("Stopped: too many failures in a row. Run the command again to carry on.")
     log(f"Finished: {done} pages labelled, {len(failed)} failed.")
     return failed
+
+
+def _source_labels(source: Path, name: str) -> Annotation:
+    return load_predictions(source / "labels" / f"{Path(name).stem}.json")
 
 
 def claim(out: Path, options: Options) -> None:

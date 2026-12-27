@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from PIL import Image
@@ -15,6 +16,7 @@ from svr_labeler.labeler import Labeler, Options
 from svr_labeler.masks import BalloonSegmenter
 from svr_labeler.prompt import CLASSES, DEFAULT_INSTRUCTIONS
 from svr_labeler.scoring import SCORED_CLASSES
+from svr_labeler.tails import TAIL_INSTRUCTIONS
 
 
 def _build_parser(settings: LabelerSettings) -> argparse.ArgumentParser:
@@ -54,6 +56,11 @@ def _build_parser(settings: LabelerSettings) -> argparse.ArgumentParser:
     corpus.add_argument("--parallel", type=int, default=3, help="Pages at the same time.")
     corpus.add_argument(
         "--pause-at", type=float, default=0.8, help="Pause at this share of a plan limit."
+    )
+    corpus.add_argument(
+        "--tails-only",
+        action="store_true",
+        help="Find only tails, inside the panels the source already has, as an overlay.",
     )
 
     export = commands.add_parser(
@@ -120,6 +127,14 @@ def main() -> None:
             for path in args.pages:
                 _report(labeler.label_file(Image.open(path), path.name, options))
         elif guard is not None:
+            if args.tails_only:
+                options = replace(
+                    options,
+                    classes=["tail"],
+                    instructions=TAIL_INSTRUCTIONS,
+                    outlines=False,
+                    find_tails=True,
+                )
             failed = label_corpus(
                 labeler,
                 guard,
@@ -128,6 +143,7 @@ def main() -> None:
                 options,
                 parallel=args.parallel,
                 limit=args.limit,
+                tails_only=args.tails_only,
             )
             sys.exit(1 if failed else 0)
         elif args.command == "export":

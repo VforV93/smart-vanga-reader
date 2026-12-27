@@ -513,17 +513,45 @@ def test_a_corpus_run_mixes_series_and_resumes(settings, corpus, tmp_path):
     client, out = FakeClient(*[message(ANSWER)] * 3), tmp_path / "out"
     guard = PlanGuard(client, 0.8)
     labeler = make_labeler(settings, guard)
-    label_corpus(labeler, guard, corpus, out, OPTIONS, parallel=1, limit=2)
+    label_corpus(labeler, guard, corpus, out, OPTIONS, parallel=1, limit=2, tails_only=False)
     assert {p.stem for p in (out / "labels").iterdir()} == {"a__1", "b__1"}
 
-    assert label_corpus(labeler, guard, corpus, out, OPTIONS, parallel=1, limit=None) == []
+    assert not label_corpus(
+        labeler, guard, corpus, out, OPTIONS, parallel=1, limit=None, tails_only=False
+    )
     assert len(client.requests) == 3
     assert set(load_dir(out / "labels", kind="predictions")) == set(page_list(corpus))
     assert all((out / "images" / name).exists() for name in page_list(corpus))
 
     other = replace(OPTIONS, instructions="Find other things.")
     with pytest.raises(LabelerError, match="other settings"):
-        label_corpus(labeler, guard, corpus, out, other, parallel=1, limit=None)
+        label_corpus(labeler, guard, corpus, out, other, parallel=1, limit=None, tails_only=False)
+
+
+def test_a_tails_only_run_searches_the_sources_panels_and_skips_empty_pages(
+    settings, corpus, tmp_path
+):
+    labels = corpus / "labels/a__1.json"
+    page = json.loads(labels.read_text())
+    page["boxes"] = [
+        {"cls": "panel", "xyxy": [0, 0, 100, 100], "score": 1.0},
+        {"cls": "text", "xyxy": [10, 10, 30, 30], "score": 1.0},
+    ]
+    labels.write_text(json.dumps(page))
+    before = labels.read_text()
+    client, out = FakeClient(message({"tail": [[40, 40, 80, 80]]})), tmp_path / "tails"
+    guard = PlanGuard(client, 0.8)
+    options = replace(OPTIONS, classes=("tail",), outlines=False, find_tails=True)
+
+    for _ in range(2):  # the second run finds nothing left to ask
+        labeler = make_labeler(settings, guard)
+        assert not label_corpus(
+            labeler, guard, corpus, out, options, parallel=1, limit=None, tails_only=True
+        )
+    assert len(client.requests) == 1  # one panel, and the two empty pages are left out
+    saved = load_dir(out / "labels", kind="predictions")
+    assert {name: [b.cls for b in a.boxes] for name, a in saved.items()} == {"a__1.png": ["tail"]}
+    assert labels.read_text() == before
 
 
 def test_a_corpus_run_stops_when_every_page_fails(settings, corpus, tmp_path):
@@ -539,6 +567,7 @@ def test_a_corpus_run_stops_when_every_page_fails(settings, corpus, tmp_path):
         OPTIONS,
         parallel=1,
         limit=None,
+        tails_only=False,
     )
     assert len(failed) == 3
 
