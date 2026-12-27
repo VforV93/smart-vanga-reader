@@ -16,11 +16,14 @@ const EDGE_ROWS = 2;
 /** A row that varies less than this is a margin, and margins always match. */
 const MIN_CONTRAST = 8;
 /** How far apart two matching rows may be on average, out of 255. */
-const MAX_DIFFERENCE = 12;
-const MIN_CORRELATION = 0.9;
+const MAX_DIFFERENCE = 25;
+const MIN_CORRELATION = 0.85;
 
-/** A webtoon needs this many matching cuts, and this share of the drawn ones. */
-const MIN_MATCHES = 3;
+/**
+ * The share of drawn cuts that must match. One match is enough in a short upload,
+ * which may have only one cut; in a long one a single match is a coincidence, such
+ * as two black pages in a row.
+ */
 const MIN_SHARE = 0.2;
 
 /** The first and last row of one image, as red, green, blue for each sample. */
@@ -61,7 +64,7 @@ export function isWebtoon(edges: Edges[]): boolean {
     drawn++;
     if (continues(above.bottom, below.top)) matching++;
   }
-  return matching >= MIN_MATCHES && matching >= drawn * MIN_SHARE;
+  return matching > 0 && matching >= drawn * MIN_SHARE;
 }
 
 /** Average RGBA pixel rows into `SAMPLES` colours. */
