@@ -51,7 +51,7 @@ harbours, which is why the pivot happened. **Do not re-add server-side fetching 
 user-named URL** — not as a convenience, not behind a flag, not "just for dev".
 Both halves are built: `apps/web` opens a CBZ or a folder of images entirely in the
 browser (unpack, hash, measure, upload), and renders the chapter from its own copy.
-Nine things follow that are easy to misread:
+Ten things follow that are easy to misread:
    - **The page hash is the whole protocol.** Job identity is content-based
      (`chapter_id_for` over the ordered page hashes, `jobs/ids.py`), the cross-user
      prediction cache is keyed by page hash, and an upload's body is re-hashed
@@ -105,6 +105,12 @@ Nine things follow that are easy to misread:
      `svr-reader serve` and the bundled `/tutorial` demo, not dead code. The
      `local=1` query flag is what tells the reader to wait for the message before
      its first render, and `read.tsx` sets it only when it actually holds pages.
+   - **A webtoon's pages are not the images that were opened.** `apps/web` recognises
+     one, joins its images and cuts them again at blank gaps (`lib/webtoon.ts`,
+     `lib/webtoon-cut.ts`), and those pieces are what is hashed, uploaded, stored and
+     read. The reader shows them as one scroll (`scroll=1`, `reader/scroll.js`). That
+     flag lives in the browser's chapter store only; don't add it to the API (§5.7,
+     §5.9).
    - **`needed_pages` is a cache answer, not a diff of what you sent.** A page is
      unneeded if its prediction is already in `preds/{detector}/{revision}/` or its
      bytes are already uploaded against this job, so an empty list queues the job

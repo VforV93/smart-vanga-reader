@@ -134,7 +134,7 @@ export function useOpenChapter(): OpenMachine {
       // the prediction cache is never uploaded at all), so they must
       // survive a tab closed halfway through sending.
       try {
-        await saveChapter(jobId, chapter.meta, chapter.pages);
+        await saveChapter(jobId, chapter);
       } catch {
         // Out of quota, or private browsing. The chapter still opens
         // in this tab; it just won't reopen later, and the reader

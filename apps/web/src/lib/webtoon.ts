@@ -8,6 +8,8 @@
  * the next. Between two real pages that is close to never true.
  */
 
+import { whiteCanvas } from "@/lib/webtoon-cut";
+
 /** Each row is averaged down to this many colours, which evens out JPEG noise. */
 const SAMPLES = 256;
 /** Pixel rows averaged at each edge, for the same reason. */
@@ -26,9 +28,13 @@ const MIN_CORRELATION = 0.85;
  */
 const MIN_SHARE = 0.2;
 
+/** Height over width past which an image is a strip, not a page. */
+const STRIP_RATIO = 2.2;
+
 /** The first and last row of one image, as red, green, blue for each sample. */
 export interface Edges {
   width: number;
+  height: number;
   top: Float32Array;
   bottom: Float32Array;
 }
@@ -36,15 +42,12 @@ export interface Edges {
 export function readEdges(bitmap: ImageBitmap): Edges {
   const { width, height } = bitmap;
   const rows = Math.min(EDGE_ROWS, height);
-  const canvas = new OffscreenCanvas(width, rows * 2);
-  const context = canvas.getContext("2d", { willReadFrequently: true })!;
-  // A transparent PNG is shown on white, so that is what its edge looks like.
-  context.fillStyle = "white";
-  context.fillRect(0, 0, width, rows * 2);
+  const { context } = whiteCanvas(width, rows * 2);
   context.drawImage(bitmap, 0, 0, width, rows, 0, 0, width, rows);
   context.drawImage(bitmap, 0, height - rows, width, rows, 0, rows, width, rows);
   return {
     width,
+    height,
     top: averageRow(context.getImageData(0, 0, width, rows).data, width),
     bottom: averageRow(context.getImageData(0, rows, width, rows).data, width),
   };
@@ -52,6 +55,10 @@ export function readEdges(bitmap: ImageBitmap): Edges {
 
 /** `edges` in reading order. */
 export function isWebtoon(edges: Edges[]): boolean {
+  // Some sites and rips keep the whole drawing in one or a few very long images.
+  const strips = edges.filter((e) => e.height > e.width * STRIP_RATIO).length;
+  if (strips * 2 >= edges.length) return true;
+
   let drawn = 0;
   let matching = 0;
   for (let i = 1; i < edges.length; i++) {

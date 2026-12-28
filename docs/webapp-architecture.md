@@ -1482,7 +1482,7 @@ export function ReaderPage() {
 }
 ```
 
-**Serving the reader assets** from `apps/web`: the vanilla reader files live at `apps/web/public/reader/{reader.html,reader.css,reader.js}` — moved from the old root-level `web/` folder. Because Vite serves `public/` verbatim, `/reader/reader.html` is available in both dev and prod. Single source of truth, no symlink to maintain.
+**Serving the reader assets** from `apps/web`: the vanilla reader files live at `apps/web/public/reader/{reader.html,reader.css,reader.js,scroll.js}` — moved from the old root-level `web/` folder. Because Vite serves `public/` verbatim, `/reader/reader.html` is available in both dev and prod. Single source of truth, no symlink to maintain.
 
 **Manifest `pages_base` gotcha:** the reader used to construct every image URL as `${pages_base}/${page.image}`. Since `pages_base` is relative to `reader.html`'s origin, and the reader is served from `/reader/…` but images live at `/chapters/{id}/pages/…`, the API rewrites `pages_base` to the absolute path when serving the manifest. That rewrite is still there and still load-bearing — for pre-pivot chapters, which are the only ones the page route can answer for (§4.8).
 
@@ -1512,6 +1512,17 @@ This is the expected end of a post-pivot chapter's life rather than a fault: a l
 shared with someone else, a different browser, or a chapter aged out of the LRU (§5.9)
 all land here, and none of them is something the server could have prevented by keeping
 the bytes, because keeping them is the thing the pivot ruled out.
+
+**A webtoon scrolls.** `read.tsx` adds `scroll=1` when the stored chapter is marked as a
+webtoon (§5.9). The flag comes from the browser because only the browser saw what was
+opened; the API and the manifest know nothing about it. The reader then shows the pages
+as one strip without gaps (`public/reader/scroll.js`) and hides everything that turns
+pages or steps through panels. Text is covered until its middle rises above 65% of the
+screen height, and stays uncovered after that. All text is covered, including text
+outside every panel, which the panel view leaves alone because it has no turn in the
+sequence (§4.2). `skip` is ignored: a piece of a strip with one panel is not filler.
+Pages still being detected are blurred, and are shown plainly if detection stops.
+Progress is stored in the same entry as for pages, plus the position in the strip.
 
 **Trade-offs of the iframe:**
 - ✅ Zero port work; reader keeps evolving as vanilla JS.
@@ -1561,6 +1572,22 @@ says what it cannot open. Junk is skipped (`__MACOSX/`, dotfiles, `Thumbs.db`,
 zero-length entries) and the survivors are sorted naturally, so page 9 precedes page
 10.
 
+**A webtoon is cut again.** Webtoon sites cut one long drawing into images at a fixed
+height, through panels and balloons, so the detector sees halves of both. While the
+images are measured, the last rows of each are compared with the first rows of the next
+(`lib/webtoon.ts`): if the drawing carries on in one pair in five, or if half the images
+are far taller than wide, the chapter is a webtoon. Its images are then joined and cut
+only where nothing is drawn (`lib/webtoon-cut.ts`). A scene without a gap stays one
+tall piece, which the worker's sliding window handles (§4.8), up to the size a canvas
+can hold. Three things follow:
+
+* The pieces are the pages from there on: they are what is hashed, uploaded, stored
+  and read. The images that were opened are not kept.
+* They are JPEGs written by the browser, and browsers don't write identical ones. The
+  same episode opened in Chrome and in Safari can therefore be two jobs, detected
+  twice. Within one browser the cache works as usual.
+* An episode cut only at blank gaps to begin with is not recognised, and opens as pages.
+
 **What the chapter is called.** `ComicInfo.xml` wins where it has an answer, field by
 field, over a Kavita-style parse of the file or folder name (`lib/chapter-meta.ts`).
 The filename parse strips `(...)` and `[...]` scanlation groups, keeps `{...}` because
@@ -1580,7 +1607,7 @@ origins, so opening a file needs https or localhost. That is checked for and nam
 because the alternative is an unreadable error about `digest` of undefined.
 
 **Where the pages live.** IndexedDB, database `svr:chapters` (`lib/chapter-store.ts`):
-a `chapters` store keyed by job id holding `{meta, names, opened_at}`, and a `pages`
+a `chapters` store keyed by job id holding `{meta, names, webtoon, opened_at}`, and a `pages`
 store keyed `${job_id}/${name}`, so one chapter's pages are a contiguous key range and
 a bulk read or delete needs no second index. The write happens before the upload, for
 the reason in §5.3. `read.tsx` reads them back, turns each into a blob URL, revokes

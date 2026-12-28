@@ -12,6 +12,7 @@
  * but the URL.
  */
 
+import type { LocalChapter } from "@/lib/chapter-source";
 import type { ChapterMeta } from "@/types/api";
 
 const DB_NAME = "svr:chapters";
@@ -27,6 +28,8 @@ export interface StoredChapter {
   meta: ChapterMeta;
   /** Page names in reading order — the manifest's `image` fields. */
   names: string[];
+  /** Read by scrolling. Absent on chapters stored before webtoons were told apart. */
+  webtoon?: boolean;
   opened_at: number;
 }
 
@@ -77,8 +80,7 @@ function pageRange(jobId: string): IDBKeyRange {
  */
 export async function saveChapter(
   jobId: string,
-  meta: ChapterMeta,
-  pages: { name: string; blob: Blob }[]
+  { meta, pages, webtoon }: LocalChapter
 ): Promise<void> {
   const db = await open();
   const tx = db.transaction([CHAPTERS, PAGES], "readwrite");
@@ -86,6 +88,7 @@ export async function saveChapter(
     job_id: jobId,
     meta,
     names: pages.map((p) => p.name),
+    webtoon,
     opened_at: Date.now(),
   } satisfies StoredChapter);
   const store = tx.objectStore(PAGES);
@@ -94,13 +97,19 @@ export async function saveChapter(
   await evictOldest();
 }
 
+/** A chapter as this browser holds it: its images by name, and how it is read. */
+export interface HeldChapter {
+  pages: Map<string, Blob>;
+  webtoon: boolean;
+}
+
 /**
  * Every page of a chapter, by name, or `null` if this browser doesn't
  * hold it — never opened here, or evicted since.
  */
 export async function loadChapterPages(
   jobId: string
-): Promise<Map<string, Blob> | null> {
+): Promise<HeldChapter | null> {
   const db = await open();
   const tx = db.transaction([CHAPTERS, PAGES], "readonly");
   const record = await result<StoredChapter | undefined>(
@@ -116,7 +125,7 @@ export async function loadChapterPages(
     const blob = blobs[i];
     if (blob) pages.set(name, blob);
   });
-  return pages.size > 0 ? pages : null;
+  return pages.size > 0 ? { pages, webtoon: record.webtoon === true } : null;
 }
 
 /**

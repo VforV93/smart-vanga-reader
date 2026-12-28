@@ -14,6 +14,11 @@
 // Which classes are on screen at all is a per-user setting, persisted in
 // a cookie. See LAYER_COOKIE — and PREFS_COOKIE for the control
 // preferences (which side is forward, which way scrolling runs).
+//
+// A webtoon (`scroll=1`) uses none of the page turning: scroll.js shows it as
+// one long strip. Layers, settings, debug and progress are shared.
+
+import { createStrip } from "./scroll.js?v=1";
 
 const state = {
   manifest: null,
@@ -46,6 +51,7 @@ const state = {
                            // holds the chapter's images itself. Null under
                            // `svr-reader serve` and for the bundled demo,
                            // where pages_base serves them.
+  strip: null,             // the scrolling view; set only for a webtoon.
 };
 
 const els = {
@@ -149,6 +155,7 @@ function saveProgress() {
       shown_bridges: Array.from(state.shownBridges),
       total_pages: state.manifest.pages.length,
       updated_at: Date.now(),
+      ...state.strip?.place(),
     }));
   } catch { /* quota / private mode — skip */ }
 }
@@ -160,6 +167,7 @@ function loadProgress() {
     if (!raw) return;
     const d = JSON.parse(raw);
     if (!d || typeof d !== "object") return;
+    if (state.strip) { state.strip.restore(d); return; }
     const P = state.manifest.pages.length;
     if (typeof d.page_idx !== "number" || d.page_idx < 0 || d.page_idx >= P) return;
     state.pageIdx = d.page_idx;
@@ -244,6 +252,9 @@ function syncPrefRows() {
  *  the markup because two things move it: the arrow that means "forward",
  *  and whether debug is available at all in this build. */
 function hintText() {
+  if (state.strip) {
+    return state.debugAllowed ? "D: debug · S: settings" : "S: settings";
+  }
   const forward = state.prefs.invert ? "←" : "→";
   const backward = state.prefs.invert ? "→" : "←";
   const parts = [
@@ -484,7 +495,7 @@ window.addEventListener("message", (e) => {
     return;
   }
   if (d.type !== "svr-reader-cmd" || !state.manifest) return;
-  if (d.cmd === "fullpage") toggleFullPage();
+  if (d.cmd === "fullpage" && !state.strip) toggleFullPage();
   else if (d.cmd === "settings") toggleSettings(d.open);
   else if (d.cmd === "advanced") toggleAdvanced(d.open);
 });
@@ -539,7 +550,9 @@ async function fetchManifest(url) {
     err.status = res.status;
     throw err;
   }
-  return res.json();
+  const manifest = await res.json();
+  if (state.strip) coverAllText(manifest);
+  return manifest;
 }
 
 async function boot() {
@@ -547,6 +560,7 @@ async function boot() {
   const url = qs.get("manifest") || "./manifest.json";
   if (qs.get("debug") === "0") state.debugAllowed = false;
   if (state.debugAllowed && qs.get("debug") === "1") state.debugBoxes = true;
+  if (qs.get("scroll") === "1") openStrip();
   progressStorageKey = `svr:reader-progress:${url}`;
   state.manifestUrl = url;
   loadPrefs();
@@ -568,9 +582,17 @@ async function boot() {
     // that can do something about that, so it gets told.
     els.image.addEventListener("error", () =>
       emit("missing", { page: currentPage().image }));
-    window.addEventListener("resize", updateTransform);
     narrowUI.addEventListener("change", updateHUD);
     document.addEventListener("keydown", onKey);
+    const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+    els.settingsOpen.addEventListener("click", stop(() => toggleSettings()));
+    els.settingsClose.addEventListener("click", stop(() => toggleSettings(false)));
+    els.settingsReset.addEventListener("click", stop(resetSettings));
+    if (state.strip) {
+      state.strip.focus();
+      return; // the rest turns pages
+    }
+    window.addEventListener("resize", updateTransform);
     els.viewport.addEventListener("click", onViewportClick);
     // Not passive: a sideways trackpad scroll is the browser's own
     // back-gesture, and it has to be ours instead.
@@ -581,7 +603,6 @@ async function boot() {
     els.viewport.addEventListener("touchmove", onTouchMove, { passive: false });
     els.viewport.addEventListener("touchend", onTouchEnd, { passive: true });
     els.viewport.addEventListener("touchcancel", onTouchCancel, { passive: true });
-    const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
     els.hudPrev.addEventListener("click", stop(prevPage));
     els.hudNext.addEventListener("click", stop(nextPage));
     // The side arrows sit inside the click zones they advertise, so they
@@ -590,9 +611,6 @@ async function boot() {
     els.pageNavLeft.addEventListener("click", stop(() => sideTurn(-1)));
     els.pageNavRight.addEventListener("click", stop(() => sideTurn(1)));
     els.fullpageToggle.addEventListener("click", stop(toggleFullPage));
-    els.settingsOpen.addEventListener("click", stop(() => toggleSettings()));
-    els.settingsClose.addEventListener("click", stop(() => toggleSettings(false)));
-    els.settingsReset.addEventListener("click", stop(resetSettings));
     els.settingsAdvanced.addEventListener("click", stop(() => toggleAdvanced()));
     els.optInvert.addEventListener("change", () =>
       setPref("invert", els.optInvert.checked));
@@ -604,6 +622,45 @@ async function boot() {
     els.error.hidden = false;
     els.error.textContent = `Failed to load manifest from ${url}\n\n${err.message}`;
   }
+}
+
+// ── Webtoons ─────────────────────────────────────────────────────────────
+
+function openStrip() {
+  document.body.classList.add("is-strip");
+  state.strip = createStrip({
+    host: els.viewport,
+    pageSrc,
+    boxesOf: stripBoxes,
+    onMove: updateHUD,
+    onMissing: (page) => emit("missing", { page: page.image }),
+  });
+}
+
+/** The manifest marks text to be covered only when it belongs to a panel, since
+ *  panels are what a page is clicked through by. A strip has no such need, and
+ *  webtoon text often floats between panels. A detector that finds no text at
+ *  all covers whole balloons instead. */
+function coverAllText(manifest) {
+  const boxes = manifest.pages.flatMap((page) => page.boxes || []);
+  const hasText = boxes.some((b) => b.cls === "text");
+  for (const b of boxes) {
+    if (hasText ? b.cls === "text" : b.cls === "speech_balloon") b.reveal = true;
+  }
+}
+
+/** Same rule as the panel view: covers for reveal units, outlines for the rest,
+ *  and in debug outlines for everything. `skip` is ignored, because a piece of a
+ *  strip with one panel on it is not filler. */
+function stripBoxes(page) {
+  const covers = [];
+  const outlines = [];
+  for (const box of page.boxes || []) {
+    if (!classEnabled(box.cls)) continue;
+    if (box.reveal && !state.debugBoxes) covers.push({ el: makeCover(box, false), box });
+    else outlines.push({ el: makeOverlay(box), box });
+  }
+  return { covers, outlines };
 }
 
 // ── Progressive refresh ──────────────────────────────────────────────────
@@ -628,7 +685,7 @@ async function pollManifest() {
     // a redeploy — is worth retrying.
     if (err.status === 409 || err.status === 404) {
       state.stalled = true;
-      updateHUD();
+      render();
       return;
     }
   }
@@ -729,6 +786,15 @@ function preloadNeighbours() {
 }
 
 function render() {
+  if (state.strip) {
+    // Once detection has stopped nothing will ever cover the text, so waiting
+    // for it would only keep the art blurred.
+    state.strip.render(
+      state.manifest.pages, (page) => isPendingPage(page) && !state.stalled
+    );
+    updateHUD();
+    return;
+  }
   const page = currentPage();
   const src = pageSrc(page);
   if (els.image.getAttribute("src") !== src) {
@@ -760,23 +826,27 @@ function renderOverlays() {
   for (const b of currentPage().boxes || []) {
     if (b.reveal && coversShown) continue;
     if (!classEnabled(b.cls)) continue;
-    const el = document.createElement("div");
-    el.className = `overlay cls-${b.cls}`;
-    const [x1, y1, x2, y2] = b.xyxy;
-    Object.assign(el.style, {
-      left: x1 + "px",
-      top: y1 + "px",
-      width: (x2 - x1) + "px",
-      height: (y2 - y1) + "px",
-    });
-    if (state.debugBoxes) {
-      const label = document.createElement("span");
-      label.className = "overlay-label";
-      label.textContent = b.score < 1 ? `${b.cls} ${b.score.toFixed(2)}` : b.cls;
-      el.appendChild(label);
-    }
-    els.canvas.appendChild(el);
+    els.canvas.appendChild(makeOverlay(b));
   }
+}
+
+function makeOverlay(b) {
+  const el = document.createElement("div");
+  el.className = `overlay cls-${b.cls}`;
+  const [x1, y1, x2, y2] = b.xyxy;
+  Object.assign(el.style, {
+    left: x1 + "px",
+    top: y1 + "px",
+    width: (x2 - x1) + "px",
+    height: (y2 - y1) + "px",
+  });
+  if (state.debugBoxes) {
+    const label = document.createElement("span");
+    label.className = "overlay-label";
+    label.textContent = b.score < 1 ? `${b.cls} ${b.score.toFixed(2)}` : b.cls;
+    el.appendChild(label);
+  }
+  return el;
 }
 
 function toggleDebug() {
@@ -939,6 +1009,13 @@ function updateTransform() {
 }
 
 function updateHUD() {
+  if (state.strip) {
+    els.progress.textContent =
+      `${Math.round(state.strip.progress() * 100)}%` + (state.debugBoxes ? "  ·  debug" : "");
+    updateBatchBar();
+    saveProgress();
+    return;
+  }
   const p = state.pageIdx + 1;
   const P = state.manifest.pages.length;
   const page = currentPage();
@@ -1619,6 +1696,13 @@ function restartPanel() {
   updateHUD();
 }
 
+function onStripKey(e) {
+  const key = e.key.toLowerCase();
+  if (key === "d" && state.debugAllowed) toggleDebug();
+  else if (key === "s") toggleSettings();
+  else if (e.target.tagName !== "BUTTON") state.strip.focus();
+}
+
 // Which way each arrow points, before the controls have their say.
 const ARROW_DIR = {
   ArrowRight: 1,
@@ -1630,6 +1714,7 @@ const ARROW_DIR = {
 function onKey(e) {
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
   if (e.key === "Escape") { toggleSettings(false); return; }
+  if (state.strip) { onStripKey(e); return; }
   // An arrow key is a direction, so "forward is on the left" turns it
   // round exactly as it turns a click round: whichever key points the way
   // you read is the one that moves you on. Space has no direction and

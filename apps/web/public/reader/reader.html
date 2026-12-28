@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Smart Vanga Reader</title>
-  <link rel="stylesheet" href="reader.css?v=22">
+  <link rel="stylesheet" href="reader.css?v=23">
 </head>
 <body>
   <div id="viewport">
@@ -44,7 +44,11 @@
     </div>
 
     <h3 class="settings-title">Layers</h3>
-    <p class="settings-note">
+    <p class="settings-note strip-only">
+      Text is covered until you scroll to it. Everything else is drawn in
+      place, or hidden.
+    </p>
+    <p class="settings-note pages-only">
       Panels and text are revealed in reading order. Everything else is
       drawn in place, or hidden.
     </p>
@@ -119,6 +123,6 @@
     </span>
   </div>
   <div id="error" hidden></div>
-  <script src="reader.js?v=24" type="module"></script>
+  <script src="reader.js?v=25" type="module"></script>
 </body>
 </html>

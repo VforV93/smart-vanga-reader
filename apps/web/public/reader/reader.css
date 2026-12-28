@@ -511,6 +511,40 @@ html, body {
   .batch-cell.is-active { animation: none; }
 }
 
+/* ── Webtoons ───────────────────────────────────────────────────────────
+   One long strip that scrolls (scroll.js). Everything that turns pages or
+   steps through panels is hidden, because there are none. */
+.strip-only { display: none; }
+.is-strip .strip-only { display: block; }
+.is-strip .pages-only,
+.is-strip #flip,
+.is-strip .page-nav,
+.is-strip #hud-prev,
+.is-strip #hud-next,
+.is-strip #fullpage-toggle,
+.is-strip #settings #settings-advanced,
+.is-strip #settings #settings-controls { display: none; }
+
+#strip {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+#strip::after { content: ""; display: block; height: var(--strip-end); }
+
+.strip-page {
+  position: relative;
+  margin: 0 auto;
+  overflow: hidden;
+  background: #17171a;
+}
+.strip-page img { display: block; width: 100%; height: 100%; user-select: none; }
+/* Its text isn't covered yet, so the art waits too. */
+.strip-page.is-waiting img { filter: blur(14px) grayscale(.4) brightness(.62); }
+
 /* ── Touch / narrow screens ─────────────────────────────────────────────
    Portrait phones have no letterbox at the sides, so the desktop-sized
    page-nav slabs would sit on top of the artwork. Slim them down to bare

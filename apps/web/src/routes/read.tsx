@@ -35,6 +35,8 @@ import { onReaderEvent } from "@/lib/tutorial";
  * so the images come out of this browser's own store and are handed to
  * the iframe as blob URLs. `local=1` tells the reader to wait for them
  * instead of racing the manifest against a message that hasn't arrived.
+ * `scroll=1` opens a webtoon as one long scroll instead of pages to turn;
+ * only the store knows, because only the browser saw what was opened.
  */
 export function ReaderPage() {
   const { jobId } = useParams<{ jobId: string }>();
@@ -169,6 +171,7 @@ export function ReaderPage() {
   const src =
     `/reader/reader.html?manifest=${manifest}` +
     (pages ? "&local=1" : "") +
+    (pages?.webtoon ? "&scroll=1" : "") +
     (debugAllowed ? "" : "&debug=0");
 
   return (
@@ -190,7 +193,7 @@ export function ReaderPage() {
           if (!win) return;
           if (pages) {
             win.postMessage(
-              { type: "svr-reader-pages", urls: pages },
+              { type: "svr-reader-pages", urls: pages.urls },
               window.location.origin
             );
           }
@@ -286,6 +289,11 @@ function useReturn(jobId: string | null): { to: string; label: string } {
   return backTo(state?.from ?? found);
 }
 
+interface LocalPages {
+  urls: Record<string, string>;
+  webtoon: boolean;
+}
+
 /**
  * Blob URLs for every page this browser holds for a job.
  *
@@ -293,38 +301,36 @@ function useReturn(jobId: string | null): { to: string; label: string } {
  * hold nothing. The URLs are revoked on the way out — they pin the
  * blobs in memory for as long as they live.
  */
-function useLocalPages(jobId: string | null): Record<string, string> | null | undefined {
-  const [urls, setUrls] = useState<Record<string, string> | null | undefined>(
-    undefined
-  );
+function useLocalPages(jobId: string | null): LocalPages | null | undefined {
+  const [held, setHeld] = useState<LocalPages | null | undefined>(undefined);
 
   useEffect(() => {
     if (!jobId) {
-      setUrls(null);
+      setHeld(null);
       return;
     }
-    setUrls(undefined);
+    setHeld(undefined);
     let live = true;
     const created: string[] = [];
     loadChapterPages(jobId)
-      .then((pages) => {
+      .then((chapter) => {
         if (!live) return;
-        if (!pages) {
-          setUrls(null);
+        if (!chapter) {
+          setHeld(null);
           return;
         }
         const map: Record<string, string> = {};
-        for (const [name, blob] of pages) {
+        for (const [name, blob] of chapter.pages) {
           const url = URL.createObjectURL(blob);
           created.push(url);
           map[name] = url;
         }
-        setUrls(map);
+        setHeld({ urls: map, webtoon: chapter.webtoon });
         // Opening a chapter is what keeps it out of the eviction queue.
         void touchChapter(jobId).catch(() => {});
       })
       .catch(() => {
-        if (live) setUrls(null);
+        if (live) setHeld(null);
       });
     return () => {
       live = false;
@@ -332,7 +338,7 @@ function useLocalPages(jobId: string | null): Record<string, string> | null | un
     };
   }, [jobId]);
 
-  return urls;
+  return held;
 }
 
 /**

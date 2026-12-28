@@ -14,6 +14,10 @@
  * `001.jpg` next to `001.png` collide. A zero-padded index sidesteps
  * both, and since the manifest names pages by what was submitted, the
  * reader looks them up by the same index.
+ *
+ * A webtoon is the exception to "the pages are what was opened": its images are
+ * joined and cut again where nothing is drawn (`webtoon-cut.ts`), and those
+ * pieces are the pages from then on, for the server and the reader alike.
  */
 
 import type { ByteSource, Bytes } from "@/lib/byte-source";
@@ -22,6 +26,8 @@ import {
   parseComicInfo,
   type ChapterHint,
 } from "@/lib/chapter-meta";
+import { isWebtoon, readEdges, type Edges } from "@/lib/webtoon";
+import { cutAtGaps } from "@/lib/webtoon-cut";
 import { readZipDirectory, readZipEntry, ZipError } from "@/lib/zip";
 import type { ChapterMeta } from "@/types/api";
 
@@ -45,6 +51,8 @@ export interface LocalPage {
 export interface LocalChapter {
   meta: ChapterMeta;
   pages: LocalPage[];
+  /** One long drawing, read by scrolling. */
+  webtoon: boolean;
 }
 
 /** Progress while a chapter is being unpacked, for the open card. */
@@ -131,14 +139,14 @@ export async function readArchive(
     }
   }
 
-  const pages = await extract(
+  const extracted = await extract(
     images.map((entry) => ({
       path: entry.name,
       read: () => readZipEntry(source, entry),
     })),
     onProgress
   );
-  return { meta, pages };
+  return { meta, ...extracted };
 }
 
 /**
@@ -171,14 +179,14 @@ export async function readFolder(
     }
   }
 
-  const pages = await extract(
+  const extracted = await extract(
     images.map(({ source, path }) => ({
       path,
       read: () => source.bytes(),
     })),
     onProgress
   );
-  return { meta, pages };
+  return { meta, ...extracted };
 }
 
 /**
@@ -191,8 +199,9 @@ export async function readFolder(
 async function extract(
   entries: SourceEntry[],
   onProgress: (p: ExtractProgress) => void
-): Promise<LocalPage[]> {
+): Promise<{ pages: LocalPage[]; webtoon: boolean }> {
   const pages = new Array<LocalPage>(entries.length);
+  const edges = new Array<Edges>(entries.length);
   let next = 0;
   let done = 0;
   onProgress({ done: 0, total: entries.length });
@@ -202,15 +211,16 @@ async function extract(
       const entry = entries[i];
       const bytes = await entry.read();
       const blob = new Blob([bytes]);
-      const [hash, size] = await Promise.all([
+      const [hash, edge] = await Promise.all([
         sha256(bytes),
         measure(blob, entry.path),
       ]);
+      edges[i] = edge;
       pages[i] = {
-        name: `${String(i + 1).padStart(4, "0")}${suffix(entry.path)}`,
+        name: pageName(i, suffix(entry.path)),
         hash,
-        width: size.width,
-        height: size.height,
+        width: edge.width,
+        height: edge.height,
         blob,
       };
       onProgress({ done: ++done, total: entries.length });
@@ -220,7 +230,23 @@ async function extract(
   await Promise.all(
     Array.from({ length: Math.min(EXTRACT_CONCURRENCY, entries.length) }, worker)
   );
-  return pages;
+  if (!isWebtoon(edges)) return { pages, webtoon: false };
+
+  const pieces = await cutAtGaps(pages, onProgress);
+  return {
+    webtoon: true,
+    pages: await Promise.all(
+      pieces.map(async (piece, i) => ({
+        ...piece,
+        name: pageName(i, ".jpg"),
+        hash: await sha256(new Uint8Array(await piece.blob.arrayBuffer())),
+      }))
+    ),
+  };
+}
+
+function pageName(index: number, suffix: string): string {
+  return `${String(index + 1).padStart(4, "0")}${suffix}`;
 }
 
 async function sha256(bytes: Bytes): Promise<string> {
@@ -238,20 +264,20 @@ async function sha256(bytes: Bytes): Promise<string> {
   ).join("");
 }
 
-/** Decoded size. The wire wants it and the reader lays pages out with it. */
-async function measure(
-  blob: Blob,
-  path: string
-): Promise<{ width: number; height: number }> {
+/**
+ * Decoded size, which the wire wants and the reader lays pages out with, and the
+ * first and last rows, which tell a webtoon from pages.
+ */
+async function measure(blob: Blob, path: string): Promise<Edges> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(blob);
   } catch {
     throw new OpenError(`${basename(path)} isn't an image this browser can read.`);
   }
-  const { width, height } = bitmap;
+  const edges = readEdges(bitmap);
   bitmap.close();
-  return { width, height };
+  return edges;
 }
 
 /**
