@@ -883,6 +883,13 @@ page is finished before the left one unless a panel joins them
 (`svr.core.order.order_page_panels`). Pages cached before this change keep their old
 boxes, but get the new order when their manifest is next built.
 
+**Tall pages are detected through a sliding window.** A page more than 2.2 times as
+high as it is wide, such as a stretch of a webtoon, shrinks until almost nothing is
+found. `svr.detect.tall_page` slides a window twice as high as the page is wide down it,
+half a window at a time, and merges the results: a whole box replaces its parts, and a
+panel taller than the window is joined from them. The page itself is never cut, so its
+hash and its one manifest entry stay as they are.
+
 **Served manifest ≠ on-disk manifest.** The pipeline writes `manifest.json` with `pages_base: "pages"` (relative) so it stays compatible with `svr-reader serve`. The API rewrites `pages_base` to the absolute URL `/chapters/{jobId}/pages` on read, so the iframe can find images regardless of where the reader HTML is hosted.
 
 **Why keep `preds/`:** if we later add "re-detect with different postprocess knobs," we already have the raw magi output. Also useful for debugging bad manifests.

@@ -430,7 +430,8 @@ on Apple-silicon MPS), so roughly 70 s to detect a 52-page chapter. This
 line used to add "+ 40 s download" in front of that; there is no download
 stage any more (§6.1 of the design note). With `magi_v2_ultra` a double page
 costs about three times a single one: it is detected whole and then once per
-half (§4.8).
+half (§4.8). A tall page costs one detection for each page width of its height,
+minus one.
 
 Routing: `web` owns `/` as a catch-all and `api` owns the longer
 prefixes (`/chapters`, `/jobs`, `/healthz`), which win on longest-prefix

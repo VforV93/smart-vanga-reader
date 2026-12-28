@@ -58,6 +58,7 @@ from svr.core.schema import Annotation, Box
 from svr.detect.device import resolve_device
 from svr.detect.double_page import detect_page
 from svr.detect.postprocess import nms_per_class
+from svr.detect.tall_page import detect_tall_page, is_tall_page
 
 # Model output class name -> SVR canonical class name. See module
 # docstring for the rationale. Keep in sync with
@@ -277,7 +278,8 @@ class MagiV2UltraPredictor:
         aspect ratio would balloon memory. Single-page keeps the CPU
         working set predictable.
 
-        A double page is detected one half at a time (:mod:`svr.detect.double_page`).
+        A double page is detected one half at a time (:mod:`svr.detect.double_page`),
+        a tall one through a sliding window (:mod:`svr.detect.tall_page`).
 
         Because pages are independent here, ``on_progress`` fires after
         each one.
@@ -288,7 +290,10 @@ class MagiV2UltraPredictor:
         anns: list[Annotation] = []
         for done, path in enumerate(page_list, start=1):
             image = Image.open(path).convert("RGB")
-            boxes = detect_page(image, self._detect)
+            if is_tall_page(*image.size):
+                boxes = detect_tall_page(image, self._detect)
+            else:
+                boxes = detect_page(image, self._detect)
             anns.append(
                 Annotation(image=path.name, width=image.width, height=image.height, boxes=boxes)
             )

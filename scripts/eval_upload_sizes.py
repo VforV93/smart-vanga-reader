@@ -2,8 +2,9 @@
 
 Every held-out page is re-made as a different upload, then detected exactly as the
 worker does it. The detector resizes each image to about 800x1333 first, so what
-changes here is what survives that: a small upload arrives blurred, and a long
-strip leaves each page fewer pixels. A double page would too, so the detector splits it.
+changes here is what survives that: a small upload arrives blurred, while a
+double page or a long strip would leave each page fewer pixels if the detector did not
+take it in parts.
 
 Pages are the validation split the first checkpoint was trained with, rebuilt from its
 ``training_config.json``, plus any ``--extra-set``. Checkpoints compared with it must
