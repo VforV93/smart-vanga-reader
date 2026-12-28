@@ -18,7 +18,7 @@
 // A webtoon (`scroll=1`) uses none of the page turning: scroll.js shows it as
 // one long strip. Layers, settings, debug and progress are shared.
 
-import { createStrip } from "./scroll.js?v=1";
+import { createStrip } from "./scroll.js?v=2";
 
 const state = {
   manifest: null,

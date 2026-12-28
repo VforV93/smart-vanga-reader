@@ -100,9 +100,13 @@ export function createStrip({ host, pageSrc, boxesOf, onMove, onMissing }) {
       row.appendChild(el);
     }
     for (const { el, box } of drawn.covers) {
+      const at = index + (box.xyxy[1] + box.xyxy[3]) / 2 / page.height;
+      // Every manifest refresh redraws the covers. One that was already lifted
+      // has to start out lifted, or it shows again and fades each time.
+      el.classList.toggle("revealed", at <= furthest);
       place(el, box, page);
       row.appendChild(el);
-      covers.push({ el, at: index + (box.xyxy[1] + box.xyxy[3]) / 2 / page.height });
+      covers.push({ el, at });
     }
   }
 
